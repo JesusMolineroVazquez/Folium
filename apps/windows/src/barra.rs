@@ -1,0 +1,308 @@
+//! La barra de buscar: arriba a la derecha, encima del documento.
+use crate::api::*;
+use crate::ventana::{buscar, cierra_barra, salta, tecla};
+use std::cell::RefCell;
+use std::ptr::{null, null_mut};
+
+/// Medidas sin escalar.
+const ANCHO: i32 = 372;
+const ALTO: i32 = 44;
+const BOTON: i32 = 32;
+const RELOJ: usize = 1;
+
+struct Barra {
+    v: H,
+    campo: H,
+    de_antes: isize,
+    fuente: H,
+    pincel: H,
+    k: f64,
+    noche: bool,
+    cuenta: String,
+    /// El botón que tiene el ratón encima.
+    encima: Option<usize>,
+}
+thread_local! {
+    static BARRA: RefCell<Option<Barra>> = const { RefCell::new(None) };
+}
+fn con<R>(f: impl FnOnce(&mut Barra) -> R) -> Option<R> {
+    BARRA.with(|b| b.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
+}
+impl Barra {
+    fn e(&self, x: i32) -> i32 {
+        (x as f64 * self.k).round() as i32
+    }
+    /// Anterior, siguiente y cerrar.
+    fn boton(&self, i: usize) -> RECT {
+        let x = ANCHO - 6 - BOTON * (3 - i as i32);
+        RECT { x0: self.e(x), y0: self.e((ALTO - BOTON) / 2), x1: self.e(x + BOTON), y1: self.e((ALTO + BOTON) / 2) }
+    }
+    fn en(&self, x: i32, y: i32) -> Option<usize> {
+        (0..3).find(|i| {
+            let r = self.boton(*i);
+            (r.x0..r.x1).contains(&x) && (r.y0..r.y1).contains(&y)
+        })
+    }
+    /// Papel, letra, letra floja, borde y botón con el ratón encima.
+    fn colores(&self) -> [u32; 5] {
+        if self.noche {
+            [0x2B2928, 0xE8E8E8, 0xA8A4A0, 0x4A4644, 0x45413F]
+        } else {
+            [0xFFFFFF, 0x202020, 0x6E6A66, 0xD0CCC8, 0xEDEAE8]
+        }
+    }
+    unsafe fn pinta(&self, dc: H) {
+        let c = self.colores();
+        let mut r = RECT::default();
+        GetClientRect(self.v, &mut r);
+        let llena = |r: &RECT, c: u32| {
+            let p = CreateSolidBrush(c);
+            FillRect(dc, r, p);
+            DeleteObject(p);
+        };
+        llena(&r, c[3]);
+        let g = self.e(1).max(1);
+        llena(&RECT { x0: g, y0: 0, x1: r.x1 - g, y1: r.y1 - g }, c[0]);
+        if let Some(i) = self.encima {
+            llena(&self.boton(i), c[4]);
+        }
+        let viejo = SelectObject(dc, self.fuente);
+        SetBkMode(dc, 1);
+        SetTextColor(dc, c[2]);
+        let mut t = RECT { x0: self.e(176), y0: 0, x1: self.boton(0).x0 - self.e(8), y1: r.y1 };
+        DrawTextW(dc, ancho(&self.cuenta).as_ptr(), -1, &mut t, 0x26); // a la derecha, centrado a lo alto y en una línea
+        SelectObject(dc, viejo);
+        let pluma = CreatePen(0, self.e(2).max(1), c[1]);
+        let viejo = SelectObject(dc, pluma);
+        for i in 0..3 {
+            let b = self.boton(i);
+            let (x, y) = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+            let raya = |v: &[(i32, i32)]| {
+                let p: Vec<POINT> = v.iter().map(|q| POINT { x: x + self.e(q.0), y: y + self.e(q.1) }).collect();
+                Polyline(dc, p.as_ptr(), p.len() as i32);
+            };
+            match i {
+                0 => raya(&[(-5, 3), (0, -2), (6, 4)]),
+                1 => raya(&[(-5, -3), (0, 2), (6, -4)]),
+                _ => {
+                    raya(&[(-4, -4), (5, 5)]);
+                    raya(&[(-4, 4), (5, -5)]);
+                }
+            }
+        }
+        SelectObject(dc, viejo);
+        DeleteObject(pluma);
+    }
+}
+
+/// Lo escrito en el campo.
+fn escrito(campo: H) -> String {
+    let mut t = [0u16; 512];
+    let n = unsafe { GetWindowTextW(campo, t.as_mut_ptr(), 512) }.max(0) as usize;
+    String::from_utf16_lossy(&t[..n])
+}
+
+unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
+    let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
+    match m {
+        0x000F => {
+            let mut p: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(v, &mut p);
+            con(|b| b.pinta(dc));
+            EndPaint(v, &p);
+            return 0;
+        }
+        0x0014 => return 1,
+        // el campo ha cambiado: se busca cuando se deja de escribir
+        0x0111 if w >> 16 == 0x0300 => {
+            SetTimer(v, RELOJ, 180, null());
+            return 0;
+        }
+        0x0113 => {
+            KillTimer(v, RELOJ);
+            if let Some(c) = con(|b| b.campo) {
+                buscar(&escrito(c));
+            }
+            return 0;
+        }
+        // los colores del campo
+        0x0133 => {
+            if let Some(p) = con(|b| {
+                let c = b.colores();
+                SetTextColor(w as H, c[1]);
+                SetBkColor(w as H, c[0]);
+                b.pincel
+            }) {
+                return p as isize;
+            }
+        }
+        0x0200 | 0x02A3 => {
+            con(|b| {
+                let e = if m == 0x0200 { b.en(x, y) } else { None };
+                if e != b.encima {
+                    b.encima = e;
+                    InvalidateRect(v, null(), 0);
+                    let mut t = TRACKMOUSEEVENT { tam: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, que: 2, v, ms: 0 };
+                    TrackMouseEvent(&mut t);
+                }
+            });
+            return 0;
+        }
+        0x0201 | 0x0203 => {
+            match con(|b| b.en(x, y)).flatten() {
+                Some(2) => cierra_barra(),
+                Some(i) => salta_ya(v, i == 1),
+                None => {
+                    if let Some(c) = con(|b| b.campo) {
+                        SetFocus(c);
+                    }
+                }
+            }
+            return 0;
+        }
+        // la rueda, para el documento
+        0x020A | 0x020E => return SendMessageW(GetParent(v), m, w, l),
+        _ => {}
+    }
+    DefWindowProcW(v, m, w, l)
+}
+/// Si se acaba de escribir y aún no se ha buscado, primero se busca.
+unsafe fn salta_ya(v: H, adelante: bool) {
+    if KillTimer(v, RELOJ) != 0 && con(|b| b.cuenta.is_empty()) == Some(true) {
+        if let Some(c) = con(|b| b.campo) {
+            buscar(&escrito(c));
+        }
+    } else {
+        salta(adelante);
+    }
+}
+unsafe extern "system" fn campo(v: H, m: u32, w: usize, l: isize) -> isize {
+    let Some((antes, barra)) = con(|b| (b.de_antes, b.v)) else { return DefWindowProcW(v, m, w, l) };
+    let ctrl = GetKeyState(0x11) < 0;
+    match (m, w) {
+        (0x0100, 0x0D) => {
+            salta_ya(barra, GetKeyState(0x10) >= 0);
+            return 0;
+        }
+        (0x0100, 0x1B) => {
+            cierra_barra();
+            return 0;
+        }
+        (0x0100, 0x41) if ctrl => {
+            SendMessageW(v, 0x00B1, 0, -1);
+            return 0;
+        }
+        // lo que no es escribir va al documento
+        (0x0100, 0x21 | 0x22 | 0x26 | 0x28 | 0x70..=0x7B) => {
+            tecla(GetParent(barra), w);
+            return 0;
+        }
+        (0x0100, 0x46 | 0x47 | 0x4E | 0x4F | 0x57 | 0xBB | 0xBD | 0x6B | 0x6D | 0x30..=0x32) if ctrl => {
+            tecla(GetParent(barra), w);
+            return 0;
+        }
+        // sin pitidos
+        (0x0102, 0x0D | 0x1B | 1 | 6 | 7 | 14 | 15 | 23) => return 0,
+        (0x020A, _) => return SendMessageW(GetParent(barra), m, w, l),
+        _ => {}
+    }
+    CallWindowProcW(antes, v, m, w, l)
+}
+
+/// Enseña la barra y se pone a escribir en ella, con `ini` ya puesto si lo hay.
+pub fn abre(padre: H, k: f64, noche: bool, ini: &str) {
+    unsafe {
+        if con(|_| ()).is_none() {
+            let inst = GetModuleHandleW(null());
+            let clase = ancho("FoliumBuscar");
+            let c = WNDCLASSEXW {
+                tam: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                estilo: 0,
+                proc_,
+                mas_clase: 0,
+                mas_ventana: 0,
+                inst,
+                icono: null_mut(),
+                cursor: LoadCursorW(null_mut(), 32512),
+                fondo: null_mut(),
+                menu: null(),
+                nombre: clase.as_ptr(),
+                icono_peq: null_mut(),
+            };
+            RegisterClassExW(&c);
+            let v = CreateWindowExW(0, clase.as_ptr(), null(), 0x46000000, 0, 0, 10, 10, padre, null_mut(), inst, null_mut());
+            let e = CreateWindowExW(0, ancho("EDIT").as_ptr(), null(), 0x50000080, 0, 0, 10, 10, v, 10 as H, inst, null_mut());
+            SendMessageW(e, 0x00C5, 500, 0);
+            let de_antes = SetWindowLongPtrW(e, -4, campo as *const () as isize);
+            BARRA.with(|b| *b.borrow_mut() = Some(Barra { v, campo: e, de_antes, fuente: null_mut(), pincel: null_mut(), k: 0.0, noche, cuenta: String::new(), encima: None }));
+        }
+        pon(k, noche);
+        coloca();
+        let Some((v, c)) = con(|b| (b.v, b.campo)) else { return };
+        if !ini.is_empty() {
+            SetWindowTextW(c, ancho(ini).as_ptr());
+        }
+        ShowWindow(v, 5);
+        SetFocus(c);
+        SendMessageW(c, 0x00B1, 0, -1);
+        KillTimer(v, RELOJ);
+        buscar(&escrito(c));
+    }
+}
+pub fn abierta() -> bool {
+    con(|b| b.v).is_some_and(|v| unsafe { IsWindowVisible(v) } != 0)
+}
+pub fn esconde() {
+    if let Some(v) = con(|b| b.v) {
+        unsafe {
+            KillTimer(v, RELOJ);
+            ShowWindow(v, 0);
+            SetFocus(GetParent(v));
+        }
+    }
+}
+/// Pone la escala y los colores.
+pub fn pon(k: f64, noche: bool) {
+    let Some(Some((c, f))) = con(|b| unsafe {
+        if b.pincel.is_null() || b.noche != noche {
+            b.noche = noche;
+            if !b.pincel.is_null() {
+                DeleteObject(b.pincel);
+            }
+            b.pincel = CreateSolidBrush(b.colores()[0]);
+        }
+        let otra = b.k != k;
+        if otra {
+            b.k = k;
+            if !b.fuente.is_null() {
+                DeleteObject(b.fuente);
+            }
+            b.fuente = CreateFontW(-b.e(15), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
+        }
+        InvalidateRect(b.v, null(), 1);
+        InvalidateRect(b.campo, null(), 1);
+        otra.then_some((b.campo, b.fuente))
+    }) else {
+        return;
+    };
+    unsafe { SendMessageW(c, 0x0030, f as usize, 1) };
+}
+/// La lleva a su esquina, que se mueve con la ventana.
+pub fn coloca() {
+    let Some((v, c, w, h, campo)) = con(|b| (b.v, b.campo, b.e(ANCHO), b.e(ALTO), [b.e(14), b.e(12), b.e(166), b.e(22)])) else { return };
+    unsafe {
+        let mut r = RECT::default();
+        GetClientRect(GetParent(v), &mut r);
+        SetWindowPos(v, null_mut(), (r.x1 - w - h / 2).max(0), 0, w, h, 0x10);
+        SetWindowPos(c, null_mut(), campo[0], campo[1], campo[2], campo[3], 0x14);
+    }
+}
+/// Lo que pone al lado del campo.
+pub fn cuenta(t: String) {
+    con(|b| {
+        if b.cuenta != t {
+            b.cuenta = t;
+            unsafe { InvalidateRect(b.v, null(), 0) };
+        }
+    });
+}

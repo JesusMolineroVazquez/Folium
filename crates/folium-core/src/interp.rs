@@ -1,10 +1,12 @@
 //! Intérprete de contenidos: convierte los operadores de la página en una `Lista`.
+use crate::texto::{Armador, Suelta, Texto};
 use crate::cinta::{self, Cinta, Hecho, Orden};
 use crate::color::Cs;
 use crate::doc::{Doc, Pagina};
 use crate::filters::flate::{Estado as EstZ, Inflater};
 use crate::filters::Params;
 use crate::font::{Fuente, Letra, NADA};
+use crate::freno;
 use crate::function::Funcion;
 use crate::geom::{Rect, M};
 use crate::image;
@@ -15,7 +17,7 @@ use crate::shading::Degradado;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 static N: AtomicUsize = AtomicUsize::new(1);
@@ -36,6 +38,28 @@ pub struct Comun<'a> {
     directas: HashMap<usize, (Arc<Dict>, Arc<Fuente>)>,
     /// Y los espacios de color.
     espacios: HashMap<usize, (Obj, Option<Arc<Cs>>)>,
+    /// Si no se quiere el dibujo, sino las letras.
+    lector: Option<Box<Lector>>,
+    /// Se enciende si la página ya no hace falta.
+    cancela: Option<&'a AtomicBool>,
+}
+/// Lo que hace falta para sacar el texto de una página en vez de dibujarla.
+struct Lector {
+    base: M,
+    armador: Armador,
+    /// Letras que han pasado, aunque caigan fuera de la página.
+    vistas: usize,
+    /// Los formularios en los que no hay letras, y los bytes de los demás que ya se han leído.
+    mudos: HashSet<u32>,
+    gasto: usize,
+}
+const GASTO: usize = 1 << 29;
+/// Los operadores que cambian el texto o su sitio.
+fn de_texto(k: &[u8]) -> bool {
+    matches!(
+        k,
+        b"q" | b"Q" | b"cm" | b"gs" | b"Do" | b"BMC" | b"BDC" | b"EMC" | b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Tf" | b"Td" | b"TD" | b"Tm" | b"T*" | b"Tj" | b"'" | b"\"" | b"TJ"
+    )
 }
 
 #[derive(Clone)]
@@ -303,8 +327,26 @@ impl Vistos {
 }
 
 /// La lista de una página, en puntos de PDF (sin girar).
-pub fn pagina(doc: &Doc, p: &Pagina) -> Arc<Lista> {
-    let mut c = Comun {
+/// Si `cancela` se enciende a medias, da lo que lleve.
+pub fn pagina(doc: &Doc, p: &Pagina, cancela: Option<&AtomicBool>) -> Arc<Lista> {
+    let mut c = comun(doc);
+    c.cancela = cancela;
+    let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
+    i.contenido(p);
+    i.fin()
+}
+/// Las letras de una página de ese tamaño; `base` la pone derecha y con la y hacia abajo.
+pub fn texto(doc: &Doc, p: &Pagina, base: &M, ancho: f64, alto: f64) -> Texto {
+    let mut c = comun(doc);
+    c.lector = Some(Box::new(Lector { base: *base, armador: Armador::nuevo(ancho, alto), vistas: 0, mudos: HashSet::new(), gasto: 0 }));
+    let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
+    i.gs.ctm = *base;
+    i.contenido(p);
+    drop(i);
+    c.lector.map(|l| l.armador.acaba()).unwrap_or_default()
+}
+fn comun(doc: &Doc) -> Comun<'_> {
+    Comun {
         doc,
         formas: HashMap::new(),
         mascaras: HashMap::new(),
@@ -314,32 +356,9 @@ pub fn pagina(doc: &Doc, p: &Pagina) -> Arc<Lista> {
         en_curso: vec![],
         directas: HashMap::new(),
         espacios: HashMap::new(),
-    };
-    let v: Vec<Arc<crate::obj::Stream>> = match doc.at(&p.dict, "Contents") {
-        Obj::Stream(s) => vec![s],
-        Obj::Array(a) => a.iter().filter_map(|o| if let Obj::Stream(s) = doc.resolve(o) { Some(s) } else { None }).collect(),
-        _ => vec![],
-    };
-    let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
-    if crate::cinta::compensa(doc, &v) {
-        crate::cinta::Cinta::con(doc, &v, |c| i.corre_cinta(c));
-    } else {
-        let mut datos: Vec<u8> = vec![];
-        for s in &v {
-            let b = doc.stream(s);
-            if datos.is_empty() {
-                datos = b;
-            } else {
-                datos.push(b'\n');
-                datos.extend_from_slice(&b);
-            }
-        }
-        i.corre(&datos);
+        lector: None,
+        cancela: None,
     }
-    i.pila.clear();
-    i.gs = Gs::new();
-    i.anotaciones(p);
-    i.fin()
 }
 
 fn conocido(d: &Doc, o: &Obj, clave: &str) -> Obj {
@@ -423,6 +442,40 @@ impl<'a, 'b> Interp<'a, 'b> {
             ops: vec![],
             vistos: Vistos::default(),
         }
+    }
+    /// El contenido de la página y sus anotaciones.
+    fn contenido(&mut self, p: &Pagina) {
+        let doc = self.c.doc;
+        let v: Vec<Arc<crate::obj::Stream>> = match doc.at(&p.dict, "Contents") {
+            Obj::Stream(s) => vec![s],
+            Obj::Array(a) => a.iter().filter_map(|o| if let Obj::Stream(s) = doc.resolve(o) { Some(s) } else { None }).collect(),
+            _ => vec![],
+        };
+        if crate::cinta::compensa(doc, &v) {
+            crate::cinta::Cinta::con(doc, &v, |c| self.corre_cinta(c));
+        } else {
+            let mut datos: Vec<u8> = vec![];
+            for s in &v {
+                let b = doc.stream(s);
+                if datos.is_empty() {
+                    datos = b;
+                } else {
+                    datos.push(b'\n');
+                    datos.extend_from_slice(&b);
+                }
+            }
+            self.corre(&datos);
+        }
+        self.pila.clear();
+        self.gs = self.gs_nuevo();
+        self.anotaciones(p);
+    }
+    fn gs_nuevo(&self) -> Gs {
+        let mut g = Gs::new();
+        if let Some(l) = &self.c.lector {
+            g.ctm = l.base;
+        }
+        g
     }
     fn fin(mut self) -> Arc<Lista> {
         self.cierra_texto();
@@ -727,6 +780,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                     self.ops.clear();
                     self.en_linea(&mut lx);
                 }
+                Tok::Key(_) if freno::para_de_leer(self.c.cancela) => break,
                 Tok::Key(k) => {
                     match k {
                         b"true" => self.ops.push(Obj::Bool(true)),
@@ -756,6 +810,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         // lo que ha quedado a medias del bloque anterior
         let mut cola: Vec<u8> = vec![];
         while let Some((b, mut h)) = c.toma() {
+            if freno::para_de_leer(self.c.cancela) {
+                return;
+            }
             let mut d = std::borrow::Cow::Borrowed(b.datos());
             if !cola.is_empty() {
                 cola.extend_from_slice(b.datos());
@@ -784,6 +841,10 @@ impl<'a, 'b> Interp<'a, 'b> {
             match x {
                 Orden::Traza { o, p, act, ini } => {
                     let (o, p) = (o as usize, p as usize);
+                    if self.c.lector.is_some() {
+                        self.ops.clear();
+                        continue;
+                    }
                     // dos `m` seguidos: vale el último
                     if self.path.ops.last() == Some(&crate::path::MUEVE) {
                         self.path.ops.pop();
@@ -812,6 +873,9 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn operador(&mut self, k: &[u8]) {
+        if freno::para_de_leer(self.c.cancela) || self.c.lector.is_some() && !de_texto(k) {
+            return;
+        }
         match k {
             // trazados
             b"m" => {
@@ -1189,6 +1253,9 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn estado_ext(&mut self, e: &Arc<Dict>) {
         let doc = self.c.doc;
         for (k, v) in e.iter() {
+            if self.c.lector.is_some() && &**k != b"Font" {
+                continue;
+            }
             let r = doc.resolve(v);
             let n = r.num();
             match (&**k, n) {
@@ -1380,6 +1447,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let sub = doc.at(&s.dict, "Subtype");
         if sub.is_name("Image") {
+            if self.c.lector.is_some() {
+                return;
+            }
             let r = match self.c.imagenes.get(&s.id.0).filter(|_| s.id.0 != 0) {
                 Some(r) => r.clone(),
                 None => {
@@ -1456,6 +1526,9 @@ impl<'a, 'b> Interp<'a, 'b> {
     fn forma(&mut self, s: &Arc<Stream>, matriz: Option<M>) {
         let doc = self.c.doc;
         let m = matriz.unwrap_or_else(|| doc.nums(&doc.at(&s.dict, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID)).por(&self.gs.ctm);
+        if self.c.lector.is_some() {
+            return self.lee_forma(s, m);
+        }
         let gr = doc.at(&s.dict, "Group");
         let gr = gr.as_dict().filter(|g| doc.at(g, "S").is_name("Transparency"));
         let mut gs = self.gs.clone();
@@ -1506,7 +1579,84 @@ impl<'a, 'b> Interp<'a, 'b> {
             self.muestra(&f, &s);
         }
     }
+    /// Lo de `muestra`, cuando lo que se quiere son las letras.
+    fn lee(&mut self, f: &Fuente, s: &[u8]) {
+        let (cuerpo, th, tc, tw) = (self.gs.cuerpo, self.gs.th, self.gs.tc, self.gs.tw);
+        let oculto = self.n_ocultas > 0;
+        let mut letras = std::mem::take(&mut self.vistos.letras);
+        letras.clear();
+        for s in f.trozos(s) {
+            f.letras(s, |l| letras.push(l));
+            let Some(lec) = &mut self.c.lector else { return };
+            lec.vistas += letras.len();
+            let calla = oculto || lec.armador.lleno() || lec.vistas > 8 * crate::texto::TOPE;
+            for l in letras.drain(..) {
+                let esp = tc + if l.n == 1 && l.cod == 32 || f.t3.is_some() && l.cod == 32 { tw } else { 0.0 };
+                if !calla {
+                    let m = self.tm.por(&self.gs.ctm);
+                    let av = l.ancho * cuerpo;
+                    let (v, dir, tras) = if f.vertical { (m.vec(0.0, av), m.vec(0.0, -1.0), esp) } else { (m.vec(av * th, 0.0), m.vec(cuerpo * th, 0.0), esp * th) };
+                    let tras = m.vec(if f.vertical { 0.0 } else { tras }, if f.vertical { tras } else { 0.0 });
+                    let largo = v.0.hypot(v.1);
+                    // hacia donde se lee: negativo si se arrima a la siguiente
+                    let tras = if largo > 0.0 { (tras.0 * v.0 + tras.1 * v.1) / largo } else { 0.0 };
+                    let alto = if f.vertical { m.vec(cuerpo, 0.0) } else { m.vec(0.0, cuerpo * f.em) };
+                    let mut s = Suelta { c: ' ', p: m.ap(0.0, self.gs.alza), av: v, dir, alto, sube: f.sube, baja: f.baja, tras };
+                    // las ligaduras se reparten el ancho
+                    let mut cs = [' '; 16];
+                    let mut n = 0;
+                    f.texto(&l, |c| {
+                        if n < 16 {
+                            cs[n] = c;
+                            n += 1;
+                        }
+                    });
+                    // y en árabe y en hebreo la primera es la de la derecha
+                    if n > 1 && crate::texto::es_rtl(cs[0]) {
+                        cs[..n].reverse();
+                    }
+                    let k = n.max(1) as f64;
+                    s.av = (v.0 / k, v.1 / k);
+                    for (i, c) in cs[..n].iter().enumerate() {
+                        s.c = *c;
+                        s.tras = if i + 1 == n { tras } else { 0.0 };
+                        lec.armador.pon(&s);
+                        s.p.0 += s.av.0;
+                        s.p.1 += s.av.1;
+                    }
+                }
+                let (x, y) = if f.vertical { (0.0, l.ancho * cuerpo + esp) } else { ((l.ancho * cuerpo + esp) * th, 0.0) };
+                self.tm.e += x * self.tm.a + y * self.tm.c;
+                self.tm.f += x * self.tm.b + y * self.tm.d;
+            }
+        }
+        self.vistos.letras = letras;
+    }
+    fn lee_forma(&mut self, s: &Arc<Stream>, m: M) {
+        let doc = self.c.doc;
+        let clave = s.id.0 as u64;
+        let Some(l) = &self.c.lector else { return };
+        let antes = l.vistas;
+        if l.gasto > GASTO || l.armador.lleno() || self.c.en_curso.len() > 2000 || clave != 0 && (l.mudos.contains(&s.id.0) || self.c.en_curso.contains(&clave)) {
+            return;
+        }
+        let b = doc.stream(s);
+        let res = if s.dict.has("Resources") { doc.at(&s.dict, "Resources") } else { self.res.clone() };
+        let gs = Gs { ctm: m, ..self.gs.clone() };
+        self.c.en_curso.push(clave);
+        Interp::new(self.c, gs, res).corre(&b);
+        self.c.en_curso.pop();
+        if let Some(l) = &mut self.c.lector {
+            l.gasto += b.len() + 256;
+            if l.vistas == antes && clave != 0 {
+                l.mudos.insert(s.id.0);
+            }
+        }
+    }
     fn muestra(&mut self, f: &Arc<Fuente>, s: &[u8]) {
+        if self.c.lector.is_some() {
+            return self.lee(f, s);
+        }
         let (cuerpo, th, tc, tw) = (self.gs.cuerpo, self.gs.th, self.gs.tc, self.gs.tw);
         let modo = if self.n_ocultas > 0 { 3 } else { self.gs.modo };
         // del glifo (1 = cuerpo) a la lista, sin la posición
@@ -1712,7 +1862,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let datos = &lx.d[ini..fin.0];
         lx.p = fin.1;
         let s = Arc::new(Stream { dict: Arc::new(d), raw: Raw::Mem(Arc::new(datos.to_vec())), id: (0, 0) });
-        if self.n_ocultas > 0 {
+        if self.n_ocultas > 0 || self.c.lector.is_some() {
             return;
         }
         if let Some(r) = image::Ref::new(doc, &s, &self.res) {
@@ -1830,7 +1980,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             let t = b.con(&m);
             let (sx, sy) = (if t.w() > 0.0 { r.w() / t.w() } else { 1.0 }, if t.h() > 0.0 { r.h() / t.h() } else { 1.0 });
             let a = M::new(sx, 0.0, 0.0, sy, r.x0 - t.x0 * sx, r.y0 - t.y0 * sy);
-            self.gs = Gs::new();
+            self.gs = self.gs_nuevo();
             if s.dict.has("OC") && !self.c.capas.visible(doc, s.dict.get("OC")) {
                 continue;
             }

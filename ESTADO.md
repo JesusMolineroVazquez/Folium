@@ -1,6 +1,6 @@
 # Estado del trabajo
 
-Ramas `motor` (la 0.1.1) y `velocidad-y-detalle` (la 0.1.2, que es de lo que se habla aquí). Notas para retomarlo si se corta.
+Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, que es de lo que se habla aquí). Notas para retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
 - Páginas corrientes 408 de 408. Texto 177 de 177.
@@ -15,14 +15,22 @@ Ramas `motor` (la 0.1.1) y `velocidad-y-detalle` (la 0.1.2, que es de lo que se 
   fractal 0,73, guiones 0,64, babel 0,9 y 1,5, oráculo 1,3, gigapixel 1,6, cebolla 2,0. Tardan entre 0,05 y 30 s; el
   abismo, 3 (la 0.1.1, 8).
 - Fluidez: pasar página 4,7 ms de mediana, abrir 10,4 ms, ampliar a 4000 px 26,8 ms.
+- Buscar, seleccionar y copiar texto en las dos aplicaciones. El texto se ha comparado con el de Chrome en 2105 PDFs: coincide en
+  el 94 % de las palabras de media, y en muchas de las diferencias acierta Folium (capas escondidas, negritas repetidas, letras con
+  la anchura mal puesta). Añadirlo no cambia ni un píxel de los 2133 PDFs de prueba, ni la nota ni el tiempo de la 0.1.2.
+- En Android el motor trabaja con topes (`freno.rs`): la mitad de los núcleos y cuatro como mucho, por debajo de la interfaz; un
+  cuarto de la memoria del teléfono, entre 512 MB y 2 GB; y menos puntos por píxel en los grupos con fusiones muy anidados. En los
+  2113 PDFs normales que se abren, el dibujo es idéntico con topes y sin ellos, también ampliado. El fractal pasa de 35 a 1,7 s
+  y de 683 a 146 MB. Al dejar de verse un documento se para lo que se estuviera dibujando: no hacerlo era lo que ahogaba el teléfono.
 - App de Windows, probada en Wine. App de Android, probada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
-96,9 % (entre 96 y 97,5) con la 0.1.2, sobre el puesto 10 u 11 de la tabla del 31-12-2026. Con la 0.1.1, 95,5 %. Es una cuenta nuestra:
+96,9 % (entre 96 y 97,5) con la 0.1.2 y la 0.2.0, sobre el puesto 10 u 11 de la tabla del 31-12-2026. Con la 0.1.1, 95,5 %. Es una cuenta nuestra:
 faltan los documentos que PDF Arena no enseña.
 
 ## Falta
-1. Buscar y seleccionar texto, índice y enlaces, en las dos aplicaciones.
-2. Instalador de Windows.
-3. Si se quiere apurar: los bordes de cebolla (piden muchos puntos por píxel y es lenta) y el tiempo del abismo: 1,7 s de
+1. Índice y enlaces, en las dos aplicaciones.
+2. Probar la 0.2.0 en un teléfono de verdad con los documentos más pesados.
+3. Instalador de Windows.
+4. Si se quiere apurar: los bordes de cebolla (piden muchos puntos por píxel y es lenta) y el tiempo del abismo: 1,7 s de
    lectura (casi todo, poner en la lista 15 millones de letras y 20 de puntos) y 1,3 de dibujo (los rectángulos del último nivel).

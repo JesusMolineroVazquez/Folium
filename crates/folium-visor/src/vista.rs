@@ -1,5 +1,7 @@
 //! Lo que se ve en la ventana: qué parte del documento, a qué tamaño, y cómo se compone con las teselas hechas.
-use crate::libro::Libro;
+use crate::busca::{Busqueda, Marcha, Vez};
+use crate::lector::Lector;
+use crate::libro::{Libro, Sitio};
 use crate::plano::Plano;
 use crate::taller::{en_pixeles, Clave, Taller, Tesela, LADO};
 use std::sync::{Arc, Mutex};
@@ -30,7 +32,24 @@ pub struct Vista {
     x: f64,
     y: f64,
     pub noche: bool,
+    lector: Lector,
+    avisa: Arc<dyn Fn() + Send + Sync>,
+    /// Lo seleccionado: donde se empezó y donde se va.
+    sel: Option<(Sitio, Sitio)>,
+    /// Lo que se cogió de primeras, si fue una palabra o una línea: no se suelta al estirar.
+    base: Option<(Sitio, Sitio)>,
+    busqueda: Option<Busqueda>,
+    /// La que se está enseñando.
+    actual: Option<Vez>,
+    /// Aún no se sabe cuál es la primera.
+    espera: bool,
+    marcas: Vec<u8>,
 }
+
+/// De qué va marcado cada píxel.
+const SELECCION: u8 = 1;
+const HALLADO: u8 = 2;
+const ACTUAL: u8 = 3;
 
 const FONDO: u32 = 0xFFE4E5E8;
 const FONDO_NOCHE: u32 = 0xFF17181A;
@@ -51,8 +70,10 @@ impl Vista {
                 a();
             });
         }
-        let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || avisa()));
-        Vista { libro, taller, plano, medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false }
+        let a = avisa.clone();
+        let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || a()));
+        let lector = Lector::nuevo(libro.clone(), avisa.clone());
+        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], libro, taller, plano, medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false }
     }
 
     // ---- dónde estamos ----
@@ -168,6 +189,128 @@ impl Vista {
             self.plano = Plano::de(m);
             self.reajusta(c);
         }
+        if self.espera {
+            if let Some(v) = self.busqueda.as_ref().and_then(|b| b.primera()) {
+                self.espera = false;
+                self.ensena(v);
+            }
+        }
+    }
+
+    // ---- seleccionar ----
+
+    /// La página que hay en un punto de la ventana, o la más cercana, y qué punto de ella es.
+    fn punto(&self, x: f64, y: f64) -> (usize, f64, f64) {
+        let (x, y) = ((self.x + x) / self.escala, (self.y + y) / self.escala);
+        let i = self.plano.en(y);
+        let e = self.plano.esquina(i);
+        (i, x - e.0, y - e.1)
+    }
+    /// La letra que hay ahí, si la página ya se ha leído.
+    fn letra(&self, x: f64, y: f64) -> Option<Sitio> {
+        let (i, x, y) = self.punto(x, y);
+        let t = self.libro.texto_hecho(i)?;
+        t.letra_en(x, y, 3.0 * self.normal / self.escala).map(|k| (i, k))
+    }
+    pub fn hay_letra(&self, x: f64, y: f64) -> bool {
+        self.letra(x, y).is_some()
+    }
+    fn sitio(&self, x: f64, y: f64) -> Sitio {
+        let (i, x, y) = self.punto(x, y);
+        (i, self.libro.texto(i).hueco_en(x, y))
+    }
+    /// Empieza a seleccionar.
+    pub fn coge(&mut self, x: f64, y: f64) {
+        let s = self.sitio(x, y);
+        self.sel = Some((s, s));
+        self.base = None;
+    }
+    /// Selecciona la palabra, o la línea, que hay en ese punto.
+    pub fn coge_mas(&mut self, x: f64, y: f64, linea: bool) -> bool {
+        let Some((i, k)) = self.letra(x, y) else { return false };
+        let t = self.libro.texto(i);
+        let (a, b) = if linea { t.linea(k) } else { t.palabra(k) };
+        self.sel = Some(((i, a), (i, b)));
+        self.base = self.sel;
+        true
+    }
+    /// Lleva la selección hasta ese punto.
+    pub fn estira_hasta(&mut self, x: f64, y: f64) {
+        let s = self.sitio(x, y);
+        if let Some(q) = &mut self.sel {
+            *q = match self.base {
+                // de palabra en palabra se vuelve por donde se vino
+                Some((a, b)) => {
+                    if s < a {
+                        (b, s)
+                    } else {
+                        (a, s.max(b))
+                    }
+                }
+                None => (q.0, s),
+            };
+        }
+    }
+    pub fn coge_todo(&mut self) {
+        self.sel = Some(((0, 0), (self.paginas() - 1, usize::MAX)));
+        self.base = None;
+    }
+    pub fn suelta(&mut self) {
+        self.sel = None;
+        self.base = None;
+    }
+    /// Lo seleccionado, de principio a fin.
+    pub fn seleccion(&self) -> Option<(Sitio, Sitio)> {
+        self.sel.map(|(a, b)| (a.min(b), a.max(b))).filter(|(a, b)| a != b)
+    }
+
+    // ---- buscar ----
+
+    /// Busca desde la página que se está viendo. Sin nada que buscar, lo deja.
+    pub fn busca(&mut self, que: &str) {
+        self.actual = None;
+        self.busqueda = None;
+        self.espera = !que.trim().is_empty();
+        if self.espera {
+            // taparía lo encontrado
+            self.suelta();
+            self.busqueda = Some(Busqueda::nueva(self.libro.clone(), que, self.pagina(), self.avisa.clone()));
+        }
+    }
+    /// Pasa a la siguiente o a la anterior.
+    pub fn salta(&mut self, adelante: bool) {
+        let Some(b) = &self.busqueda else { return };
+        let v = match self.actual {
+            Some(v) => b.otra(v, adelante),
+            None => b.primera(),
+        };
+        if let Some(v) = v {
+            self.espera = false;
+            self.ensena(v);
+        }
+    }
+    /// Qué número hace la que se enseña, y cómo va la búsqueda.
+    pub fn cuenta(&self) -> Option<(usize, Marcha)> {
+        let b = self.busqueda.as_ref()?;
+        Some((self.actual.map_or(0, |v| b.numero(v)), b.marcha()))
+    }
+    fn ensena(&mut self, v: Vez) {
+        self.actual = Some(v);
+        let Some((a, b)) = self.busqueda.as_ref().and_then(|b| b.en(v.0)).and_then(|h| h.get(v.1).copied()) else { return };
+        let t = self.libro.texto(v.0);
+        let q = t.cajas(a as usize, b as usize);
+        let Some(q) = q.first() else { return };
+        let (px, py) = self.plano.esquina(v.0);
+        let ex = |k: usize| q.iter().skip(k).step_by(2).fold((f32::MAX, f32::MIN), |m, x| (m.0.min(*x), m.1.max(*x)));
+        let ((x0, x1), (y0, y1)) = (ex(0), ex(1));
+        let e = self.escala;
+        let (x0, x1) = ((px + x0 as f64) * e - self.x, (px + x1 as f64) * e - self.x);
+        let (y0, y1) = ((py + y0 as f64) * e - self.y, (py + y1 as f64) * e - self.y);
+        let (w, h) = (self.w as f64, self.h as f64);
+        // si ya se ve bien, no se mueve nada
+        let dx = if x0 >= 0.03 * w && x1 <= 0.97 * w { 0.0 } else { ((x0 + x1) / 2.0 - w / 2.0).min(x0 - 0.05 * w) };
+        let dy = if y0 >= 0.12 * h && y1 <= 0.9 * h { 0.0 } else { (y0 + y1) / 2.0 - 0.4 * h };
+        self.desplaza(dx, dy);
     }
 
     // ---- dibujar ----
@@ -243,7 +386,59 @@ impl Vista {
             }
         }
         self.taller.pide(&pide);
+        self.lector.pide(ven.iter().map(|q| q.0));
+        self.marca_letras(sal, &ven);
         entero
+    }
+    /// Colorea lo seleccionado y lo encontrado.
+    fn marca_letras(&mut self, sal: &mut [u32], ven: &[(usize, i64, i64, usize, usize)]) {
+        let sel = self.seleccion();
+        if sel.is_none() && self.busqueda.is_none() {
+            return;
+        }
+        let mut m = std::mem::take(&mut self.marcas);
+        m.clear();
+        m.resize(self.w * self.h, 0);
+        let mut algo = false;
+        for &(i, x, y, w, h) in ven {
+            // lo que aún no se ha leído saldrá cuando se lea
+            let Some(t) = self.libro.texto_hecho(i) else { continue };
+            let d = self.plano.medidas(i);
+            let (kx, ky) = (w as f64 / d.0, h as f64 / d.1);
+            let mut pon = |a: usize, b: usize, c: u8| {
+                for q in t.cajas(a, b) {
+                    algo = true;
+                    let q: [(f64, f64); 4] = std::array::from_fn(|k| (x as f64 + q[2 * k] as f64 * kx, y as f64 + q[2 * k + 1] as f64 * ky));
+                    rellena(&mut m, self.w, self.h, &q, c);
+                }
+            };
+            if let Some(v) = self.busqueda.as_ref().and_then(|b| b.en(i)) {
+                for (k, (a, b)) in v.iter().enumerate() {
+                    if self.actual != Some((i, k)) {
+                        pon(*a as usize, *b as usize, HALLADO);
+                    }
+                }
+                if let Some((a, b)) = self.actual.filter(|c| c.0 == i).and_then(|c| v.get(c.1)) {
+                    pon(*a as usize, *b as usize, ACTUAL);
+                }
+            }
+            if let Some((a, b)) = sel.filter(|(a, b)| (a.0..=b.0).contains(&i)) {
+                pon(if a.0 == i { a.1 } else { 0 }, if b.0 == i { b.1 } else { usize::MAX }, SELECCION);
+            }
+        }
+        if algo {
+            // como un rotulador: de día oscurece el papel y de noche lo aclara
+            let c: [[u32; 3]; 3] = if self.noche { [[0x26, 0x4F, 0x86], [0x5C, 0x4C, 0x00], [0xA0, 0x55, 0x00]] } else { [[0x9E, 0xC7, 0xFF], [0xFF, 0xE4, 0x66], [0xFF, 0xA6, 0x3D]] };
+            let gira = if self.noche { 0xFF } else { 0 };
+            for (o, k) in sal.iter_mut().zip(&m) {
+                if *k != 0 {
+                    let c = &c[*k as usize - 1];
+                    let f = |s: u32, c: u32| (((*o >> s & 255) ^ gira) * (c ^ gira) / 255 ^ gira) << s;
+                    *o = 0xFF000000 | f(16, c[0]) | f(8, c[1]) | f(0, c[2]);
+                }
+            }
+        }
+        self.marcas = m;
     }
     /// La página en blanco.
     fn papel(&self, sal: &mut [u32], &(_, x, y, w, h): &(usize, i64, i64, usize, usize)) {
@@ -286,6 +481,29 @@ impl Vista {
             for (o, c) in sal[yy as usize * self.w..][x0 as usize..x1 as usize].iter_mut().zip(&cols) {
                 *o = u32::from_le_bytes(f[*c as usize]) ^ gira;
             }
+        }
+    }
+}
+
+/// Rellena un cuadrilátero convexo.
+fn rellena(m: &mut [u8], w: usize, h: usize, q: &[(f64, f64); 4], c: u8) {
+    let (y0, y1) = q.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.1), m.1.max(p.1)));
+    for y in (y0.round().max(0.0) as usize)..(y1.round().clamp(0.0, h as f64) as usize) {
+        let v = (y as f64 + 0.5).clamp(y0, y1);
+        let (mut a, mut b) = (f64::MAX, f64::MIN);
+        for i in 0..4 {
+            let (p, r) = (q[i], q[(i + 1) % 4]);
+            if p.1.min(r.1) <= v && v <= p.1.max(r.1) {
+                let xs = if p.1 == r.1 { [p.0, r.0] } else { [p.0 + (r.0 - p.0) * (v - p.1) / (r.1 - p.1); 2] };
+                for x in xs {
+                    a = a.min(x);
+                    b = b.max(x);
+                }
+            }
+        }
+        let (a, b) = (a.round().clamp(0.0, w as f64) as usize, b.round().clamp(0.0, w as f64) as usize);
+        if a < b {
+            m[y * w..][a..b].fill(c);
         }
     }
 }

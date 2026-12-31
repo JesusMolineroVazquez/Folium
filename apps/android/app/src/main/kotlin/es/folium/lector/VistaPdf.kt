@@ -18,6 +18,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EdgeEffect
 import android.widget.OverScroller
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -57,6 +58,24 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     var alTrabajar: ((Boolean) -> Unit)? = null
     private var trabajando = false
 
+    /** Lo seleccionado y lo encontrado. */
+    private var marcas: Marcas? = null
+
+    /** Hay algo seleccionado, o ha dejado de haberlo. */
+    var alSeleccionar: ((Boolean) -> Unit)? = null
+    var alMoverSeleccion: ((Boolean) -> Unit)? = null
+    var alNoHaberLetras: (() -> Unit)? = null
+
+    /** Por cuál va la búsqueda, cuántas hay y si ya se ha mirado todo. */
+    var alBuscar: ((numero: Int, total: Int, fin: Boolean) -> Unit)? = null
+
+    /** Lo que tapa el teclado. */
+    var teclado = 0
+
+    /** Hay un dedo en la pantalla. */
+    var tocando = false
+        private set
+
     var noche = false
         set(v) {
             field = v
@@ -79,6 +98,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     fun pon(d: Documento, marca: Marca?) {
         quita()
         doc = d
+        marcas = Marcas(this, d)
         plano = Plano.iguales(d.paginas, d.primera)
         pendiente = marca ?: Marca(0, 0f)
         ajustado = true
@@ -92,6 +112,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         zoom.para()
         teselas?.cierra()
         teselas = null
+        marcas?.cierra()
+        marcas = null
         doc = null
         plano = null
         invalidate()
@@ -107,9 +129,84 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         }
     }
 
+    /** Ya no se ve: que no gaste. Al volver, se pide otra vez lo que falte. */
+    fun descansa() {
+        rueda.abortAnimation()
+        teselas?.descansa()
+        doc?.let { d -> thread { d.con(Motor::aligera) } }
+    }
+
     /** Algo que hacer cuando el motor esté libre. */
     fun luego(f: (libro: Long, senal: Long) -> Unit) {
         teselas?.luego(f)
+    }
+
+    // ---- seleccionar y buscar ----
+
+    /** Un punto de una página, con el ancho de la página como unidad, y lo que mide ese ancho en la pantalla. */
+    class Punto(val pagina: Int, val x: Float, val y: Float, val ancho: Float)
+
+    fun punto(cx: Float, cy: Float): Punto? {
+        val p = plano ?: return null
+        val i = p.en((y + cy) / ancho)
+        return Punto(i, ((x + cx) / ancho).toFloat(), ((y + cy) / ancho - p.arriba(i)).toFloat(), ancho.toFloat())
+    }
+
+    val seleccion get() = marcas?.seleccion
+    fun seleccionaTodo() = marcas?.todo()
+    fun suelta() = marcas?.suelta()
+
+    /** Lo seleccionado, hasta unos [tope] bytes. Llega luego. */
+    fun escrito(tope: Int, f: (String) -> Unit) = marcas?.escrito(tope, f)
+
+    /** Dónde cae en la pantalla lo seleccionado. */
+    fun cajaSeleccion(r: Rect) {
+        val c = marcas?.caja ?: return
+        val (a, b) = seleccion ?: return
+        if (!c.isEmpty) {
+            // por debajo cuelgan los tiradores
+            c.round(r)
+            r.bottom += (24 * densidad).toInt()
+            r.intersect(0, 0, width, height)
+        } else if (pagina in a.pagina..b.pagina) {
+            // está todo cogido, pero aquí no hay letras
+            r.set(width / 2, height / 2, width / 2 + 1, height / 2 + 1)
+        } else {
+            r.set(0, -2, 1, -1)
+        }
+    }
+
+    /** Busca en todo el documento, empezando por la página [desde]. */
+    fun busca(que: String, desde: Int) = marcas?.busca(que, desde)
+    fun salta(adelante: Boolean) = marcas?.salta(adelante)
+
+    /** Mueve la página si hace falta para que se vea [r], que va en anchos de página. */
+    fun ensena(i: Int, r: RectF) {
+        val p = plano ?: return
+        rueda.abortAnimation()
+        val arriba = p.arriba(i) * ancho - y
+        val (x0, x1) = r.left * ancho - x to r.right * ancho - x
+        val (y0, y1) = arriba + r.top * ancho to arriba + r.bottom * ancho
+        val t0 = margen.top + cabecera + 16.0 * densidad
+        val t1 = height - maxOf(margen.bottom + pie, teclado) - 16.0 * densidad
+        if (y0 < t0 || y1 > t1) y += (y0 + y1) / 2 - (t0 + (t1 - t0) * 0.35)
+        if (x0 < margen.left + hueco || x1 > width - margen.right - hueco) {
+            x += minOf((x0 + x1) / 2 - width / 2.0, x0 - margen.left - 2.0 * hueco)
+        }
+        acota()
+        cambia(false)
+        invalidate()
+    }
+
+    /** Lo que hay que mover la página en cada fotograma si el dedo está en [cy], cerca del borde. */
+    fun enLaOrilla(cy: Float): Float {
+        val m = 24 * densidad
+        val (a, b) = margen.top + cabecera + m to height - margen.bottom - pie - m
+        return (if (cy < a) cy - a else if (cy > b) cy - b else 0f) * 0.25f
+    }
+
+    fun empuja(dy: Float) {
+        mueve(0.0, dy.toDouble())
     }
 
     // ---- dónde estamos ----
@@ -211,6 +308,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val px = (-x).roundToLong()
         var i = p.en(y / ancho)
         val primera = i
+        val m = marcas
+        m?.empieza()
         var entero = true
         while (i < p.paginas) {
             val arriba = (p.arriba(i) * ancho - y).roundToLong()
@@ -235,6 +334,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 }
                 for (k in antes until pide.size) t.toma(pide[k])?.let { pega(c, it, w, h, px, arriba) }
             }
+            m?.pinta(c, i, w, px.toFloat(), arriba.toFloat())
             i++
         }
         if (!ampliando) {
@@ -247,6 +347,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             trabajando = !entero
             alTrabajar?.invoke(trabajando)
         }
+        m?.pintaTiradores(c)
         bordes(c)
     }
 
@@ -455,8 +556,13 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             return true
         }
 
+        override fun onLongPress(e: MotionEvent) {
+            if (!dedos.isInProgress && !ampliando) marcas?.coge(e.x, e.y)
+        }
+
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            performClick()
+            // tocar fuera suelta lo seleccionado
+            if (seleccion != null) suelta() else performClick()
             return true
         }
 
@@ -476,6 +582,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (plano == null) return false
+        tocando = e.actionMasked != MotionEvent.ACTION_UP && e.actionMasked != MotionEvent.ACTION_CANCEL
+        if (marcas?.toca(e) == true) return true
         dedos.onTouchEvent(e)
         gestos.onTouchEvent(e)
         if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {

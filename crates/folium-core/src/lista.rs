@@ -165,6 +165,24 @@ pub struct Mascara {
 }
 
 impl Lista {
+    /// Lo que ocupa en memoria, más o menos, contando lo que lleva dentro.
+    pub fn bytes(&self) -> usize {
+        self.pesa(&mut Default::default())
+    }
+    fn pesa(&self, vistas: &mut std::collections::HashSet<usize>) -> usize {
+        fn v<T>(v: &Vec<T>) -> usize {
+            v.capacity() * std::mem::size_of::<T>()
+        }
+        if !vistas.insert(self.id) {
+            return 0;
+        }
+        let clip = |n: &Nodo| if let Clip::Path(p, _) = &n.que { v(&p.ops) + v(&p.p) } else { 0 };
+        let dentro = |l: &Arc<Lista>, vistas: &mut _| l.pesa(vistas);
+        v(&self.items) + v(&self.clips) + v(&self.ops) + v(&self.pts) + v(&self.letras)
+            + self.clips.iter().map(clip).sum::<usize>()
+            + self.items.iter().map(|i| if let Que::Forma { l, .. } | Que::Grupo { l, .. } = &i.que { dentro(l, vistas) } else { 0 }).sum::<usize>()
+            + self.tintas.iter().map(|t| if let Tinta::Mosaico(m) = t { dentro(&m.l, vistas) } else { 0 }).sum::<usize>()
+    }
     #[inline]
     pub fn tz(&self, t: &Trozo) -> Tz<'_> {
         let bloques = if self.bloques.is_empty() { &[] } else { self.bloques.get(&t.o).map_or(&[][..], |v| v) };

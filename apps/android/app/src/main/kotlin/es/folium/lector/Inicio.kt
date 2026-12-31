@@ -33,7 +33,7 @@ class Inicio : Activity() {
         val abrir = findViewById<View>(R.id.abrir)
         val (l, r, t, b) = intArrayOf(lista.paddingLeft, lista.paddingRight, lista.paddingTop, lista.paddingBottom)
         val m = (abrir.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
-        Barras.alCambiar(findViewById(R.id.raiz)) { q ->
+        Barras.alCambiar(findViewById(R.id.raiz)) { q, _ ->
             lista.setPadding(l + q.left, t + q.top, r + q.right, b + q.bottom)
             abrir.layoutParams = (abrir.layoutParams as ViewGroup.MarginLayoutParams).apply {
                 bottomMargin = m + q.bottom

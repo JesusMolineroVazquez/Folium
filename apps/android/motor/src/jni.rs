@@ -24,8 +24,12 @@ extern "C" {
 }
 
 const LARGO: usize = 171; // GetArrayLength
+const NUEVO_BYTES: usize = 176; // NewByteArray
+const NUEVO_ENTEROS: usize = 179; // NewIntArray
 const NUEVO_REALES: usize = 181; // NewFloatArray
 const LEE_BYTES: usize = 200; // GetByteArrayRegion
+const PON_BYTES: usize = 208; // SetByteArrayRegion
+const PON_ENTEROS: usize = 211; // SetIntArrayRegion
 const PON_REALES: usize = 213; // SetFloatArrayRegion
 
 /// Un `byte[]` de Java, copiado; vacío si es nulo.
@@ -41,14 +45,26 @@ pub unsafe fn bytes(e: Env, a: Obj) -> Vec<u8> {
     lee(e, a, 0, n, v.as_mut_ptr());
     v
 }
-/// Un `float[]` nuevo; nulo si no hay memoria, y entonces Java lanza su error.
-pub unsafe fn reales(e: Env, v: &[f32]) -> Obj {
+/// Un vector nuevo de Java con lo que hay en `v`; nulo si no hay memoria, y entonces Java lanza su error.
+unsafe fn vector<T>(e: Env, v: &[T], nuevo: usize, pon: usize) -> Obj {
     let t = &**e;
-    let nuevo: extern "system" fn(Env, i32) -> Obj = std::mem::transmute(t[NUEVO_REALES]);
-    let pon: extern "system" fn(Env, Obj, i32, i32, *const f32) = std::mem::transmute(t[PON_REALES]);
+    let nuevo: extern "system" fn(Env, i32) -> Obj = std::mem::transmute(t[nuevo]);
+    let pon: extern "system" fn(Env, Obj, i32, i32, *const T) = std::mem::transmute(t[pon]);
     let a = nuevo(e, v.len() as i32);
     if !a.is_null() {
         pon(e, a, 0, v.len() as i32, v.as_ptr());
     }
     a
+}
+/// Un `float[]`.
+pub unsafe fn reales(e: Env, v: &[f32]) -> Obj {
+    vector(e, v, NUEVO_REALES, PON_REALES)
+}
+/// Un `int[]`.
+pub unsafe fn enteros(e: Env, v: &[i32]) -> Obj {
+    vector(e, v, NUEVO_ENTEROS, PON_ENTEROS)
+}
+/// Un `byte[]`, que lleva texto en UTF-8.
+pub unsafe fn texto(e: Env, v: &str) -> Obj {
+    vector(e, v.as_bytes(), NUEVO_BYTES, PON_BYTES)
 }

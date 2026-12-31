@@ -30,4 +30,16 @@
     <string name="no_vale">Este archivo no es un PDF, o está demasiado dañado para leerlo.</string>
     <string name="no_se_puede">No se ha podido abrir.</string>
     <string name="no_se_comparte">La aplicación que tiene este documento no deja compartirlo desde aquí.</string>
+    <string name="buscar">Buscar</string>
+    <string name="buscar_pista">Buscar en el documento</string>
+    <string name="cerrar_busqueda">Dejar de buscar</string>
+    <string name="anterior">Anterior</string>
+    <string name="siguiente">Siguiente</string>
+    <string name="n_de_m">%1$d de %2$d</string>
+    <string name="no_hay">No está</string>
+    <string name="copiar">Copiar</string>
+    <string name="todo">Seleccionar todo</string>
+    <string name="copiado">Copiado</string>
+    <string name="copiado_parte">Es muy largo: solo se ha copiado el principio.</string>
+    <string name="sin_letras">Esta página no tiene texto que seleccionar: es una imagen.</string>
 </resources>

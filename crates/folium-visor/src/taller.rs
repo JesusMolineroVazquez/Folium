@@ -154,6 +154,6 @@ fn dibuja(l: &Libro, k: &Clave, cancela: &AtomicBool) -> Tesela {
     let (x, y) = (k.x as usize * LADO, k.y as usize * LADO);
     let (tw, th) = (w.saturating_sub(x).min(LADO).max(1), h.saturating_sub(y).min(LADO).max(1));
     let mut px = vec![255u8; tw * th * 4];
-    l.dibuja(k.pagina as usize, w as f64 / m.0, h as f64 / m.1, x as f64, y as f64, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela));
+    l.dibuja(k.pagina as usize, w as f64 / m.0, h as f64 / m.1, x as f64, y as f64, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela), None);
     Tesela { w: tw, h: th, px }
 }

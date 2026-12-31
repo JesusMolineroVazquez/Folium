@@ -63,10 +63,72 @@
             android:textSize="16sp" />
 
         <ImageButton
+            android:id="@+id/buscar"
+            style="@style/Boton"
+            android:contentDescription="@string/buscar"
+            android:src="@drawable/buscar" />
+
+        <ImageButton
             android:id="@+id/mas"
             style="@style/Boton"
             android:contentDescription="@string/mas"
             android:src="@drawable/mas" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/buscador"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@drawable/pildora"
+        android:clickable="true"
+        android:elevation="3dp"
+        android:gravity="center_vertical"
+        android:padding="4dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/no_buscar"
+            style="@style/Boton"
+            android:contentDescription="@string/cerrar_busqueda"
+            android:src="@drawable/volver" />
+
+        <EditText
+            android:id="@+id/campo"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginHorizontal="4dp"
+            android:layout_weight="1"
+            android:autofillHints=""
+            android:background="@null"
+            android:hint="@string/buscar_pista"
+            android:imeOptions="actionSearch|flagNoExtractUi|flagNoFullscreen"
+            android:inputType="text|textNoSuggestions"
+            android:textColor="@color/sobre"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/cuenta"
+            style="@style/Titular"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:fontFeatureSettings="tnum"
+            android:maxLines="1"
+            android:paddingHorizontal="4dp"
+            android:textSize="14sp" />
+
+        <ImageButton
+            android:id="@+id/anterior"
+            style="@style/Boton"
+            android:contentDescription="@string/anterior"
+            android:src="@drawable/anterior" />
+
+        <ImageButton
+            android:id="@+id/siguiente"
+            style="@style/Boton"
+            android:contentDescription="@string/siguiente"
+            android:src="@drawable/siguiente" />
     </LinearLayout>
 
     <LinearLayout

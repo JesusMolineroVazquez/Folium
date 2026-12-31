@@ -29,4 +29,16 @@
     <string name="no_vale">This file is not a PDF, or is too damaged to read.</string>
     <string name="no_se_puede">Could not open it.</string>
     <string name="no_se_comparte">The app that has this document won’t let it be shared from here.</string>
+    <string name="buscar">Search</string>
+    <string name="buscar_pista">Search in the document</string>
+    <string name="cerrar_busqueda">Stop searching</string>
+    <string name="anterior">Previous</string>
+    <string name="siguiente">Next</string>
+    <string name="n_de_m">%1$d of %2$d</string>
+    <string name="no_hay">Not found</string>
+    <string name="copiar">Copy</string>
+    <string name="todo">Select all</string>
+    <string name="copiado">Copied</string>
+    <string name="copiado_parte">It is very long: only the beginning was copied.</string>
+    <string name="sin_letras">This page has no text to select: it is an image.</string>
 </resources>

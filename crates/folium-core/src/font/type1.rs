@@ -225,6 +225,9 @@ impl Type1 {
     pub fn nombre(&self, n: &[u8]) -> Option<u32> {
         self.por_nombre.get(n).copied()
     }
+    pub fn nombres(&self) -> &HashMap<Vec<u8>, u32> {
+        &self.por_nombre
+    }
     pub fn codigo(&self, c: u8) -> Option<u32> {
         match &self.codif {
             Some(e) => self.nombre(&e[c as usize]),

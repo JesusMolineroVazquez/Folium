@@ -21,6 +21,7 @@ class Tesela(val clave: Clave, val mapa: Bitmap, val w: Int, val h: Int) {
 class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private val tope: Long, private val avisa: () -> Unit) {
     private val cerrojo = Object()
     private val senal = Motor.senal()
+    private val leyendo = Motor.senal()
     private val pedidos = ArrayList<Clave>()
     private val altos = HashMap<Clave, Int>()
     private var haciendo: Clave? = null
@@ -31,9 +32,13 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     private var luego: ((Long, Long) -> Unit)? = null
     private var fin = false
 
+    /** Se está haciendo lo de [luego]: si hace falta una tesela, que espere. */
+    private var entretenido = false
+
     init {
         thread(name = "teselas") {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+            // el motor crea hilos que heredan esta prisa: por debajo de la interfaz, la nuestra y la del teléfono
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 2 * Process.THREAD_PRIORITY_LESS_FAVORABLE)
             trabaja()
         }
     }
@@ -49,7 +54,11 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
             if (k == h) sigue = true
             else if (!hechas.containsKey(k) && altos.put(k, altoDe(k)) == null) pedidos.add(k)
         }
-        if (h != null) Motor.pon(senal, !sigue)
+        if (entretenido && pedidos.isNotEmpty()) Motor.pon(senal, true)
+        if (h != null) {
+            Motor.pon(senal, !sigue)
+            Motor.pon(leyendo, v.none { it.pagina == h.pagina })
+        }
         cerrojo.notifyAll()
     }
 
@@ -70,12 +79,27 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
             .sortedBy { it.clave.ancho }
     }
 
+    /** Ya no se ve: se para lo que se esté haciendo y solo se guarda lo último que se ha visto. */
+    fun descansa() = synchronized(cerrojo) {
+        if (fin) return@synchronized
+        pedidos.clear()
+        luego = null
+        Motor.pon(senal, true)
+        Motor.pon(leyendo, true)
+        for (m in libres) bytes -= m.allocationByteCount
+        libres.clear()
+        hechas.values.removeAll { t ->
+            (t.visto < fotograma).also { if (it) bytes -= t.mapa.allocationByteCount }
+        }
+    }
+
     val ocupado get() = synchronized(cerrojo) { pedidos.isNotEmpty() || haciendo != null }
 
     fun cierra() = synchronized(cerrojo) {
         if (!fin) {
             fin = true
             Motor.pon(senal, true)
+            Motor.pon(leyendo, true)
             cerrojo.notifyAll()
         }
     }
@@ -114,11 +138,14 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
                     hechas.clear()
                     libres.clear()
                     Motor.suelta(senal)
+                    Motor.suelta(leyendo)
                     return
                 }
                 Motor.pon(senal, false)
+                Motor.pon(leyendo, false)
                 if (pedidos.isEmpty()) {
                     tarea = luego
+                    entretenido = true
                     luego = null
                 } else {
                     val c = pedidos.removeAt(0)
@@ -135,10 +162,14 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
                 }
             }
             tarea?.let { t -> doc.con { t(it, senal) } }
-            val c = k ?: continue
+            val c = k
+            if (c == null) {
+                synchronized(cerrojo) { entretenido = false }
+                continue
+            }
             val m = mapa
             val bien = m != null && doc.con {
-                Motor.dibuja(it, senal, m, c.pagina, c.ancho.toDouble(), total.toDouble(), c.x.toLong() * lado, c.y.toLong() * alto, w, h)
+                Motor.dibuja(it, senal, leyendo, m, c.pagina, c.ancho.toDouble(), total.toDouble(), c.x.toLong() * lado, c.y.toLong() * alto, w, h)
             } == true
             if (m == null) Thread.sleep(200)
             // que la tarjeta gráfica la vaya cogiendo ya, y no al pintar

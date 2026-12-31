@@ -296,6 +296,9 @@ impl Cff {
         if self.cid {
             return None;
         }
+        self.nombres().get(n).copied()
+    }
+    pub fn nombres(&self) -> &HashMap<Vec<u8>, u32> {
         self.nombres
             .get_or_init(|| {
                 let mut m = HashMap::new();
@@ -304,8 +307,6 @@ impl Cff {
                 }
                 m
             })
-            .get(n)
-            .copied()
     }
     /// Glifo de un código según la codificación que trae la fuente.
     pub fn codigo(&self, c: u8) -> u32 {

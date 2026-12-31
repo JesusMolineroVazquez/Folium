@@ -24,14 +24,15 @@ object Barras {
         }
     }
 
-    /** Lo que hay que dejar libre por cada lado, aunque ahora las barras estén escondidas. */
-    fun alCambiar(v: View, f: (Rect) -> Unit) {
+    /** Lo que hay que dejar libre por cada lado, aunque ahora las barras estén escondidas, y lo que tapa el teclado. */
+    fun alCambiar(v: View, f: (Rect, Int) -> Unit) {
         v.setOnApplyWindowInsetsListener { _, i ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val q = i.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                f(Rect(q.left, q.top, q.right, q.bottom))
+                f(Rect(q.left, q.top, q.right, q.bottom), i.getInsets(WindowInsets.Type.ime()).bottom)
             } else {
-                f(Rect(i.stableInsetLeft, i.stableInsetTop, i.stableInsetRight, i.stableInsetBottom))
+                val t = i.systemWindowInsetBottom
+                f(Rect(i.stableInsetLeft, i.stableInsetTop, i.stableInsetRight, i.stableInsetBottom), if (t > i.stableInsetBottom) t else 0)
             }
             i
         }

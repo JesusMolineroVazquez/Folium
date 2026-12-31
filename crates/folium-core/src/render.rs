@@ -2,6 +2,7 @@
 use crate::color::Rgb;
 use crate::doc::Doc;
 use crate::font::Fuente as Letras;
+use crate::freno;
 use crate::geom::{IRect, Rect, M};
 use crate::image::Imagen;
 use crate::lista::*;
@@ -195,7 +196,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
         loop {
             let k = sig.fetch_add(1, Ordering::Relaxed);
             let Some(&r) = baldosas.get(k) else { break };
-            if cx.cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            if freno::para(cx.cancela) {
                 break;
             }
             p.baldosa = k;
@@ -455,7 +456,7 @@ impl<'a> Pintor<'a> {
                 let v = &v[self.baldosa];
                 let de = v.iter().rposition(|i| tapa(l, &l.items[*i as usize], m, base)).unwrap_or(0);
                 for (n, i) in v[de..].iter().enumerate() {
-                    if n % 4096 == 4095 && cx.cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    if freno::para(cx.cancela) {
                         return;
                     }
                     self.item(l, *i, m, base, capa, &mut clips);
@@ -466,7 +467,7 @@ impl<'a> Pintor<'a> {
         }
         let de = l.items.iter().rposition(|i| tapa(l, i, m, base)).unwrap_or(0);
         for n in 0..l.items.len() - de {
-            if n % 4096 == 4095 && cx.cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            if freno::para(cx.cancela) {
                 return;
             }
             self.item(l, (de + n) as u32, m, base, capa, &mut clips);

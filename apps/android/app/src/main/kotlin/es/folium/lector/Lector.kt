@@ -1,24 +1,36 @@
 package es.folium.lector
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
+import android.view.ActionMode
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -26,6 +38,8 @@ import android.widget.PopupMenu
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -42,6 +56,9 @@ class Lector : Activity() {
     private lateinit var numero: TextView
     private lateinit var barra: SeekBar
     private lateinit var trabajo: View
+    private lateinit var buscador: View
+    private lateinit var campo: EditText
+    private lateinit var cuenta: TextView
     private val aqui = Handler(Looper.getMainLooper())
 
     private var uri: Uri? = null
@@ -51,20 +68,37 @@ class Lector : Activity() {
     private var tocandoBarra = false
 
     /** De 0, los mandos fuera de la pantalla, a 1. */
+    private var fuera = 1f
     private val asoma = Muelle(1.0) { v ->
-        val f = v.toFloat()
+        fuera = v.toFloat()
+        coloca()
+    }
+
+    /** De 0, la barra con el nombre, a 1, la de buscar. */
+    private var cambio = 0f
+    private val cambia = Muelle(0.0) { v ->
+        cambio = v.toFloat().coerceIn(0f, 1f)
+        coloca()
+    }
+
+    private fun coloca() {
+        val f = fuera
         arriba.translationY = (f - 1) * arriba.bottom
         abajo.translationY = (1 - f) * ((abajo.parent as View).height - abajo.top)
-        arriba.alpha = f.coerceIn(0f, 1f)
-        abajo.alpha = arriba.alpha
-        val se = if (v < 0.01) View.INVISIBLE else View.VISIBLE
-        arriba.visibility = se
+        abajo.alpha = f.coerceIn(0f, 1f)
+        arriba.alpha = abajo.alpha * (1 - cambio)
+        buscador.alpha = cambio
+        val se = if (f < 0.01) View.INVISIBLE else View.VISIBLE
+        arriba.visibility = if (cambio > 0.99) View.INVISIBLE else se
+        buscador.visibility = if (cambio < 0.01) View.GONE else View.VISIBLE
         abajo.visibility = if (barra.max > 0) se else View.INVISIBLE
     }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         recientes = Recientes(this)
+        val memoria = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        Motor.limita((memoria.totalMem / 4).coerceIn(512L shl 20, if (Process.is64Bit()) 2L shl 30 else 512L shl 20))
         Barras.deBordeABorde(window)
         setContentView(R.layout.lector)
         vista = findViewById(R.id.vista)
@@ -74,20 +108,27 @@ class Lector : Activity() {
         numero = findViewById(R.id.numero)
         barra = findViewById(R.id.barra)
         trabajo = findViewById(R.id.trabajo)
+        buscador = findViewById(R.id.buscador)
+        campo = findViewById(R.id.campo)
+        cuenta = findViewById(R.id.cuenta)
         barra.max = 0
         abajo.visibility = View.INVISIBLE
 
         val aire = resources.getDimensionPixelSize(R.dimen.aire)
-        Barras.alCambiar(findViewById(R.id.raiz)) { q ->
+        Barras.alCambiar(findViewById(R.id.raiz)) { q, teclado ->
             val mandos = resources.getDimensionPixelSize(R.dimen.mandos)
             vista.margenes(q.left, q.top, q.right, q.bottom, mandos + aire, mandos + 2 * aire)
             margen(arriba, q.left + aire, q.top + aire / 2, q.right + aire, 0)
+            vista.teclado = teclado
+            margen(buscador, q.left + aire, q.top + aire / 2, q.right + aire, 0)
             margen(abajo, q.left + aire, 0, q.right + aire, q.bottom + aire)
             margen(ficha, 0, 0, 0, q.bottom + aire)
         }
 
-        vista.alTocar = { mandos(mandosFuera) }
+        vista.alTocar = { if (buscando) teclado(false) else mandos(mandosFuera) }
         vista.alMover = ::seMueve
+        preparaSeleccion()
+        preparaBusqueda()
         vista.alTrabajar = { si ->
             // lo que se dibuja en un momento no necesita aviso
             aqui.removeCallbacks(avisaTrabajo)
@@ -117,6 +158,7 @@ class Lector : Activity() {
     override fun onNewIntent(i: Intent) {
         super.onNewIntent(i)
         guarda()
+        dejaDeBuscar()
         setIntent(i)
         empieza(i)
     }
@@ -124,6 +166,16 @@ class Lector : Activity() {
     override fun onPause() {
         guarda()
         super.onPause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vista.invalidate()
+    }
+
+    override fun onStop() {
+        vista.descansa()
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -242,7 +294,7 @@ class Lector : Activity() {
         val w = 288
         val h = (w * m[1] / m[0]).toInt().coerceIn(1, 4 * w)
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        if (!Motor.dibuja(l, s, b, 0, w.toDouble(), h.toDouble(), 0, 0, w, h)) return
+        if (!Motor.dibuja(l, s, s, b, 0, w.toDouble(), h.toDouble(), 0, 0, w, h)) return
         try {
             @Suppress("DEPRECATION")
             FileOutputStream(donde).use { b.compress(Bitmap.CompressFormat.WEBP, 85, it) }
@@ -275,6 +327,207 @@ class Lector : Activity() {
         recientes.apunta(Recientes.Uno(u, nombre, m.pagina, m.parte, vista.pagina, d.paginas, nuestro))
     }
 
+    // ---- seleccionar ----
+
+    private var modo: ActionMode? = null
+
+    private fun preparaSeleccion() {
+        vista.alSeleccionar = { si ->
+            if (!si) modo?.finish() else if (modo == null) modo = vista.startActionMode(opciones, ActionMode.TYPE_FLOATING) else modo?.invalidateContentRect()
+            vuelve()
+        }
+        vista.alMoverSeleccion = { si -> modo?.aparta(si) }
+        vista.alNoHaberLetras = { Toast.makeText(this, R.string.sin_letras, Toast.LENGTH_SHORT).show() }
+    }
+
+    /** Mientras algo se mueve, las opciones no estorban. */
+    private fun ActionMode.aparta(si: Boolean) {
+        hide(if (si) 3000 else 0)
+        invalidateContentRect()
+    }
+
+    private val opciones = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(m: ActionMode, menu: Menu): Boolean {
+            for ((i, t) in intArrayOf(R.string.copiar, R.string.todo, R.string.compartir, R.string.buscar).withIndex()) {
+                menu.add(0, t, i, t).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM or MenuItem.SHOW_AS_ACTION_WITH_TEXT)
+            }
+            return true
+        }
+
+        override fun onPrepareActionMode(m: ActionMode, menu: Menu) = false
+
+        override fun onActionItemClicked(m: ActionMode, i: MenuItem): Boolean {
+            when (i.itemId) {
+                R.string.copiar -> copia()
+                R.string.todo -> vista.seleccionaTodo()
+                R.string.compartir -> comparteSeleccion()
+                R.string.buscar -> vista.escrito(300) { t ->
+                    vista.suelta()
+                    abreBusqueda(t.trim().lineSequence().first().take(80))
+                }
+            }
+            return true
+        }
+
+        override fun onDestroyActionMode(m: ActionMode) {
+            modo = null
+            vista.suelta()
+        }
+
+        override fun onGetContentRect(m: ActionMode, v: View, r: Rect) = vista.cajaSeleccion(r)
+    }
+
+    private fun copia() = vista.escrito(3 * LARGO) { t ->
+        // lo que no cabe de una aplicación a otra no llegaría
+        try {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(nombre, t.take(LARGO)))
+        } catch (e: RuntimeException) {
+            Toast.makeText(this, R.string.no_se_puede, Toast.LENGTH_SHORT).show()
+            return@escrito
+        }
+        if (t.length > LARGO) Toast.makeText(this, R.string.copiado_parte, Toast.LENGTH_LONG).show()
+        // desde Android 13 ya lo dice el sistema
+        else if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, R.string.copiado, Toast.LENGTH_SHORT).show()
+        vista.suelta()
+    }
+
+    private fun comparteSeleccion() = vista.escrito(3 * LARGO) { t ->
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t.take(LARGO / 3))
+        startActivity(Intent.createChooser(i, null))
+        vista.suelta()
+    }
+
+    // ---- buscar ----
+
+    private var buscando = false
+
+    /** La página en que se empezó a buscar: mientras se escribe se vuelve a mirar desde ella. */
+    private var desde = 0
+    private val busca = Runnable { vista.busca(campo.text.toString(), desde) }
+
+    private fun preparaBusqueda() {
+        findViewById<View>(R.id.buscar).setOnClickListener { abreBusqueda(null) }
+        findViewById<View>(R.id.no_buscar).setOnClickListener { dejaDeBuscar() }
+        findViewById<View>(R.id.anterior).setOnClickListener { salta(false) }
+        findViewById<View>(R.id.siguiente).setOnClickListener { salta(true) }
+        vista.alBuscar = ::cuenta
+        campo.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable) {
+                aqui.removeCallbacks(busca)
+                if (!buscando) return
+                if (s.isBlank()) cuenta.text = ""
+                // si se escribe deprisa, solo se busca lo último
+                aqui.postDelayed(busca, 120)
+            }
+        })
+        campo.setOnEditorActionListener { _, _, e ->
+            if (e == null) teclado(false) else if (e.action == KeyEvent.ACTION_DOWN) salta(!e.isShiftPressed)
+            true
+        }
+    }
+
+    /** Saca la barra de buscar, con [que] ya escrito si se dice. */
+    private fun abreBusqueda(que: String?) {
+        if (doc == null) return
+        if (!buscando) {
+            buscando = true
+            desde = vista.pagina
+            if (mandosFuera) mandos(true)
+            buscador.visibility = View.VISIBLE
+            cambia.ve(1.0)
+            vuelve()
+            if (que == null && campo.text.isNotEmpty()) aqui.post(busca)
+        }
+        if (que != null) {
+            desde = vista.pagina
+            campo.setText(que)
+            campo.setSelection(campo.text.length)
+        } else {
+            campo.selectAll()
+        }
+        campo.requestFocus()
+        // con lo que ya viene escrito no hace falta teclado
+        if (que.isNullOrEmpty()) teclado(true)
+    }
+
+    private fun dejaDeBuscar() {
+        if (!buscando) return
+        buscando = false
+        aqui.removeCallbacks(busca)
+        teclado(false)
+        vista.busca("", 0)
+        cuenta.text = ""
+        cambia.ve(0.0)
+        campo.clearFocus()
+        vista.requestFocus()
+        vuelve()
+    }
+
+    private fun salta(adelante: Boolean) {
+        if (!buscando) return
+        vista.salta(adelante)
+        desde = vista.pagina
+    }
+
+    private fun cuenta(n: Int, total: Int, fin: Boolean) {
+        val t = when {
+            total > 0 -> getString(R.string.n_de_m, n, total)
+            fin -> getString(R.string.no_hay)
+            else -> "…"
+        }
+        if (cuenta.text != t) cuenta.text = t
+    }
+
+    private fun teclado(si: Boolean) {
+        val t = getSystemService(InputMethodManager::class.java)
+        if (si) campo.post { t.showSoftInput(campo, 0) } else t.hideSoftInputFromWindow(campo.windowToken, 0)
+    }
+
+    // ---- volver ----
+
+    /** Volver suelta primero lo seleccionado y luego la búsqueda. */
+    private fun recoge(): Boolean {
+        if (vista.seleccion != null) vista.suelta() else if (buscando) dejaDeBuscar() else return false
+        return true
+    }
+
+    private var alVolver: Any? = null
+
+    /** Android 13 pregunta antes de volver: hay que decirle si aquí hay algo que recoger. */
+    private fun vuelve() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val hay = buscando || vista.seleccion != null
+        if (hay == (alVolver != null)) return
+        if (hay) {
+            val f = OnBackInvokedCallback { recoge() }
+            alVolver = f
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, f)
+        } else {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(alVolver as OnBackInvokedCallback)
+            alVolver = null
+        }
+    }
+
+    @Deprecated("Desde Android 13 lo hace [vuelve]")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (!recoge()) super.onBackPressed()
+    }
+
+    override fun onKeyDown(k: Int, e: KeyEvent): Boolean {
+        when {
+            e.isCtrlPressed && k == KeyEvent.KEYCODE_F -> abreBusqueda(null)
+            e.isCtrlPressed && k == KeyEvent.KEYCODE_A && doc != null -> vista.seleccionaTodo()
+            e.isCtrlPressed && k == KeyEvent.KEYCODE_C && vista.seleccion != null -> copia()
+            k == KeyEvent.KEYCODE_F3 && buscando -> salta(!e.isShiftPressed)
+            k == KeyEvent.KEYCODE_ESCAPE && recoge() -> Unit
+            else -> return super.onKeyDown(k, e)
+        }
+        return true
+    }
+
     // ---- mandos ----
 
     private fun mandos(si: Boolean) {
@@ -290,6 +543,8 @@ class Lector : Activity() {
 
     private fun seMueve(i: Int, moviendose: Boolean) {
         val n = doc?.paginas ?: return
+        if (moviendose) modo?.hide(ActionMode.DEFAULT_HIDE_DURATION.toLong())
+        modo?.invalidateContentRect()
         val t = String.format(Locale.getDefault(), "%d / %d", i + 1, n)
         if (numero.text != t) {
             numero.text = t
@@ -317,11 +572,14 @@ class Lector : Activity() {
         val pildora = ColorStateList.valueOf(getColor(if (si) R.color.pildora_noche else R.color.superficie_alta))
         val sobre = getColor(if (si) R.color.sobre_noche else R.color.sobre)
         val acento = ColorStateList.valueOf(getColor(if (si) R.color.sobre_noche else R.color.primario))
-        for (v in listOf(arriba, abajo, ficha)) v.backgroundTintList = pildora
-        for (v in listOf(findViewById(R.id.nombre), numero, ficha)) v.setTextColor(sobre)
-        for (v in intArrayOf(R.id.atras, R.id.mas, R.id.noche)) findViewById<ImageButton>(v).imageTintList = ColorStateList.valueOf(sobre)
+        for (v in listOf(arriba, buscador, abajo, ficha)) v.backgroundTintList = pildora
+        for (v in listOf(findViewById(R.id.nombre), numero, ficha, campo, cuenta)) v.setTextColor(sobre)
+        campo.setHintTextColor(sobre and 0xFFFFFF or (0xB0 shl 24))
+        val botones = intArrayOf(R.id.atras, R.id.buscar, R.id.mas, R.id.noche, R.id.no_buscar, R.id.anterior, R.id.siguiente)
+        for (v in botones) findViewById<ImageButton>(v).imageTintList = ColorStateList.valueOf(sobre)
         barra.progressTintList = acento
         barra.thumbTintList = acento
+        theme.applyStyle(if (si || resources.getBoolean(R.bool.oscuro)) R.style.Oscuro else R.style.Claro, true)
         Barras.claras(window, !si && !resources.getBoolean(R.bool.oscuro))
     }
 
@@ -399,5 +657,10 @@ class Lector : Activity() {
         v.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         v.show()
         campo.requestFocus()
+    }
+
+    private companion object {
+        /** Lo más largo que se pasa a otra aplicación, en letras. */
+        const val LARGO = 300_000
     }
 }

@@ -5,6 +5,8 @@
     <color name="mesa_noche">#FF0A0A0B</color>
     <color name="pildora_noche">#FF26292B</color>
     <color name="sobre_noche">#FFE3E5E4</color>
+    <color name="tirador">#FF14695A</color>
+    <color name="tirador_noche">#FF7FD6C2</color>
     <bool name="oscuro">false</bool>
     <dimen name="aire">12dp</dimen>
     <!-- lo que miden las barras de mandos -->

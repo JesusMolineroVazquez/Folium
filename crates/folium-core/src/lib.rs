@@ -6,6 +6,7 @@ pub mod data;
 pub mod doc;
 pub mod filters;
 pub mod font;
+pub mod freno;
 pub mod function;
 pub mod geom;
 pub mod hoja;
@@ -18,12 +19,9 @@ pub mod ps;
 pub mod raster;
 pub mod render;
 pub mod shading;
+pub mod texto;
 
-/// Hilos con los que se trabaja.
-pub fn hilos() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16))
-}
+use freno::hilos;
 pub mod vm;
 mod cinta;
 mod rapido;

@@ -1,6 +1,7 @@
 //! Fuentes de PDF: qué glifo, con qué avance y con qué contorno sale cada código.
 pub mod cff;
 pub mod cmap;
+pub mod formas;
 pub mod encoding;
 pub mod sistema;
 pub mod truetype;
@@ -15,7 +16,7 @@ use cmap::CMap;
 use encoding as cod;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use truetype::TrueType;
 use type1::Type1;
 
@@ -123,6 +124,8 @@ struct Cid {
     dw2: (f64, f64),
     /// Fuente de repuesto: estira para cuadrar.
     repuesto: bool,
+    /// La colección de Adobe a la que pertenecen los CID.
+    orden: String,
 }
 enum AGid {
     Igual,
@@ -142,6 +145,14 @@ pub struct Fuente {
     pub t3: Option<Tipo3>,
     a_uni: Option<CMap>,
     unis: Option<Box<[u32; 256]>>,
+    simbolo: bool,
+    /// De glifo a letra, cuando no hay otra manera de saberlo.
+    al_reves: OnceLock<HashMap<u32, u32>>,
+    /// Hasta dónde llegan las letras por arriba y por abajo de la línea, con el cuerpo como unidad.
+    pub sube: f64,
+    pub baja: f64,
+    /// El alto de la letra por cada unidad de cuerpo: uno, menos en las de tipo 3.
+    pub em: f64,
     contornos: Mutex<crate::rapido::Mapa<u32, Arc<Glifo>>>,
     /// Inclinación fingida.
     inclina: bool,
@@ -154,6 +165,8 @@ struct Desc {
     falta: f64,
     negrita: bool,
     cursiva: bool,
+    sube: f64,
+    baja: f64,
 }
 const FIJA: i64 = 1;
 const SERIF: i64 = 2;
@@ -186,7 +199,9 @@ fn descriptor(doc: &Doc, d: &Dict, nombre: String) -> Desc {
     };
     let negrita = ["bold", "black", "heavy", "demi"].iter().any(|k| l.contains(k)) || flags & NEGRITA != 0 || grueso;
     let cursiva = ["italic", "oblique", "slanted", "kursiv"].iter().any(|k| l.contains(k)) || l.ends_with("-it") || flags & CURSIVA != 0 || doc.at(&fd, "ItalicAngle").num().unwrap_or(0.0).abs() > 0.5;
-    Desc { flags, nombre, prog, falta: doc.at(&fd, "MissingWidth").num().unwrap_or(0.0), negrita, cursiva }
+    let mide = |k: &str, a: f64, b: f64, si_no: f64| doc.at(&fd, k).num().map(|v| v.abs() / 1000.0).filter(|v| (a..=b).contains(v)).unwrap_or(si_no);
+    let (sube, baja) = (mide("Ascent", 0.6, 1.2, 0.9), -mide("Descent", 0.1, 0.5, 0.22));
+    Desc { flags, nombre, prog, falta: doc.at(&fd, "MissingWidth").num().unwrap_or(0.0), negrita, cursiva, sube, baja }
 }
 fn sin_prefijo(n: &str) -> &str {
     match n.split_once('+') {
@@ -299,6 +314,11 @@ impl Fuente {
             t3: None,
             a_uni,
             unis: None,
+            simbolo: false,
+            al_reves: OnceLock::new(),
+            sube: 0.9,
+            baja: -0.22,
+            em: 1.0,
             contornos: Default::default(),
             inclina: false,
         };
@@ -387,7 +407,7 @@ impl Fuente {
             }
         }
         self.prog = p;
-        self.modo = Modo::Compuesta(Box::new(Cid { cmap, a_gid: AGid::Unicode(Some(uni), o), anchos, dw: 1000.0, w2: HashMap::new(), dw2: (880.0, -1000.0), repuesto: true }));
+        self.modo = Modo::Compuesta(Box::new(Cid { cmap, a_gid: AGid::Unicode(Some(uni), o), anchos, dw: 1000.0, w2: HashMap::new(), dw2: (880.0, -1000.0), repuesto: true, orden: "GB1".into() }));
         true
     }
 
@@ -396,6 +416,8 @@ impl Fuente {
             return;
         }
         let mut ds = descriptor(doc, d, nombre);
+        (self.sube, self.baja) = (ds.sube, ds.baja);
+        self.simbolo = ds.nombre.starts_with("Symbol");
         let (base, dif, hay_dif) = Self::codificacion(doc, d);
         let anchos = Self::anchos(doc, d, ds.falta);
         let mut let_ = Box::new([Letra::default(); 256]);
@@ -435,7 +457,8 @@ impl Fuente {
         };
         let mut unis = Box::new([0u32; 256]);
         for c in 0..256 {
-            unis[c] = nom(c).or_else(|| Some(cod::tabla(cod::STD)[c])).and_then(|n| cod::unicode(n.as_bytes())).unwrap_or(0);
+            // las que salen de la codificación de la propia fuente se miran luego en ella
+            unis[c] = nom(c).or_else(|| (!propio).then(|| cod::tabla(cod::STD)[c])).and_then(|n| cod::unicode(n.as_bytes()).or_else(|| cod::dingbat(n))).unwrap_or(0);
         }
         let simb = ds.flags & SIMBOLICA != 0;
         let no_simb = ds.flags & NO_SIMBOLICA != 0;
@@ -642,6 +665,18 @@ impl Fuente {
                 }
             }
         }
+        self.unis = Some(Box::new(std::array::from_fn(|c| dif[c].as_deref().or(Some(cod::tabla(base.unwrap_or(cod::STD))[c])).and_then(|n| cod::unicode(n.as_bytes())).unwrap_or(0))));
+        // cada una tiene sus medidas: el alto sale de la caja, que muchas traen en blanco, o de lo anchas que son
+        let v: Vec<f64> = let_.iter().map(|l| l.ancho.abs()).filter(|a| *a > 0.0).collect();
+        let ancho = v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let caja = doc.nums(&doc.at(d, "FontBBox")).and_then(|v| Rect::de(&v)).map(|b| (m.vec(0.0, b.y0).1, m.vec(0.0, b.y1).1));
+        let (y0, y1) = caja.map_or((0.0, 0.0), |(a, b)| (a.min(b).min(0.0), a.max(b)));
+        if y1 > 0.0 && (ancho == 0.0 || (0.7..6.0).contains(&((y1 - y0) / ancho))) {
+            self.em = (y1 - y0) / 1.12;
+            (self.sube, self.baja) = (y1 / self.em, y0 / self.em);
+        } else if ancho > 0.0 {
+            self.em = 1.9 * ancho;
+        }
         self.modo = Modo::Simple(let_);
         self.t3 = Some(Tipo3 { procs, matriz: m, recursos: doc.at(d, "Resources"), id: self.id as u32 });
     }
@@ -663,6 +698,8 @@ impl Fuente {
         self.vertical = cmap.vertical;
         let nd = doc.at(&df, "BaseFont").as_name().map(|n| sin_prefijo(&String::from_utf8_lossy(n)).to_string()).filter(|n| !n.is_empty()).unwrap_or(nombre);
         let mut desc = descriptor(doc, &df, nd);
+        (self.sube, self.baja) = (desc.sube, desc.baja);
+        self.simbolo = desc.nombre.starts_with("Symbol");
         let si = doc.at(&df, "CIDSystemInfo");
         let orden = si.as_dict().and_then(|s| doc.at(s, "Ordering").as_str().map(|s| String::from_utf8_lossy(s).into_owned())).unwrap_or_default();
         let mapa = doc.at(&df, "CIDToGIDMap");
@@ -746,7 +783,7 @@ impl Fuente {
             }
         }
         let dw2 = doc.nums(&doc.at(&df, "DW2")).filter(|v| v.len() >= 2).map_or((880.0, -1000.0), |v| (v[0], v[1]));
-        self.modo = Modo::Compuesta(Box::new(Cid { cmap, a_gid, anchos, dw: doc.at(&df, "DW").num().unwrap_or(1000.0), w2, dw2, repuesto }));
+        self.modo = Modo::Compuesta(Box::new(Cid { cmap, a_gid, anchos, dw: doc.at(&df, "DW").num().unwrap_or(1000.0), w2, dw2, repuesto, orden }));
     }
 
     /// Recorre una cadena letra a letra.
@@ -836,21 +873,85 @@ impl Fuente {
         c.insert(g, p.clone());
         p
     }
-    /// Texto de un código, para buscar y copiar.
-    pub fn unicode(&self, l: &Letra) -> u32 {
-        if let Some(u) = self.a_uni.as_ref().and_then(|m| m.uni.get(&l.cod)) {
-            return *u;
+    /// Las letras de un código, para buscar y copiar.
+    pub fn texto(&self, l: &Letra, mut f: impl FnMut(char)) {
+        let dicho = self.a_uni.as_ref().and_then(|m| m.uni.get(&l.cod)).copied();
+        if let Some(t) = self.a_uni.as_ref().and_then(|m| m.varias.get(&l.cod)) {
+            t.chars().for_each(f);
+            return;
         }
+        // lo de uso privado no le sirve a nadie
+        let sirve = |u: &u32| *u >= 32 && !(0xE000..0xF900).contains(u) && *u != 0xFFFD;
+        if matches!(dicho, Some(9..=13)) {
+            return f(' ');
+        }
+        let suyo = |u: u32| match (u, self.simbolo) {
+            // las viñetas de Word
+            (0xF0B7, _) => Some(0x2022),
+            (0xF0A7, false) => Some(0x25AA),
+            (0xF020..=0xF0FF, true) => cod::unicode(cod::tabla(cod::SIMBOLO)[u as usize & 255].as_bytes()),
+            (0xE000..=0xF8FF, _) => Some(u),
+            _ => None,
+        };
+        let Some(c) = dicho.filter(sirve).or_else(|| dicho.and_then(suyo)).or_else(|| Some(self.unicode(l)).filter(sirve)).and_then(char::from_u32) else {
+            // no se sabe cuál es, pero ahí hay una
+            if matches!(self.modo, Modo::Compuesta(_)) && l.gid != NADA && l.gid != 0 {
+                f(if self.glifo(l.gid).path.vacio() { ' ' } else { char::REPLACEMENT_CHARACTER });
+            }
+            return;
+        };
+        match crate::texto::desliga(c) {
+            "" => f(c),
+            t => t.chars().for_each(f),
+        }
+    }
+    /// Lo que se puede saber sin el `ToUnicode`.
+    fn unicode(&self, l: &Letra) -> u32 {
         match (&self.modo, &self.unis) {
-            (Modo::Simple(_), Some(u)) => u[l.cod as usize & 255],
+            (Modo::Simple(_), Some(u)) => match u[l.cod as usize & 255] {
+                0 => match self.al_reves().get(&l.gid) {
+                    Some(u) => *u,
+                    None if l.cod >= 32 => cod::unicode(cod::tabla(cod::WIN)[l.cod as usize & 255].as_bytes()).unwrap_or(0),
+                    None => 0,
+                },
+                u => u,
+            },
             (Modo::Compuesta(c), _) => {
-                if let AGid::Unicode(Some(m), _) = &c.a_gid {
-                    return c.cmap.cid(l.cod, l.n as usize).and_then(|c| m.get(&c)).copied().unwrap_or(0);
+                let cid = c.cmap.cid(l.cod, l.n as usize);
+                if let Some(m) = cmap::cid_a_unicode(&c.orden) {
+                    return cid.and_then(|c| m.get(&c)).copied().unwrap_or(0);
                 }
-                0
+                if matches!(c.a_gid, AGid::Unicode(None, _)) {
+                    return l.cod;
+                }
+                match (self.al_reves().get(&l.gid), &c.a_gid) {
+                    (Some(u), _) => *u,
+                    // si trae su propia tabla de glifos, los códigos suelen ser ya las letras
+                    (None, AGid::Tabla(_)) => l.cod,
+                    _ => 0,
+                }
             }
             _ => 0,
         }
+    }
+    /// De glifo a letra, según el programa de la fuente.
+    fn al_reves(&self) -> &HashMap<u32, u32> {
+        self.al_reves.get_or_init(|| {
+            let (mut m, nombres) = match &self.prog {
+                Prog::Tt(t) => (t.al_reves(), t.nombres()),
+                Prog::Cff(c) if !c.cid => (HashMap::new(), c.nombres()),
+                Prog::T1(t) => (HashMap::new(), t.nombres()),
+                _ => return HashMap::new(),
+            };
+            if m.is_empty() {
+                for (n, g) in nombres {
+                    if let Some(u) = cod::unicode(n) {
+                        m.entry(*g).and_modify(|x: &mut u32| *x = u.min(*x)).or_insert(u);
+                    }
+                }
+            }
+            m
+        })
     }
 }
 

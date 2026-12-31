@@ -3,7 +3,8 @@
 Lector de PDF para Windows y Android con motor propio, escrito en Rust y sin dependencias.
 
 - **`crates/folium-core`**: el motor. Lee el documento y dibuja cualquier trozo de una página a cualquier tamaño.
-- **`crates/folium-visor`**: lo común a los lectores: dónde cae cada página y las teselas que se dibujan en segundo plano.
+- **`crates/folium-visor`**: lo común a los lectores: dónde cae cada página, las teselas que se dibujan en segundo plano,
+  lo seleccionado y la búsqueda.
 - **`crates/folium-cli`**: el motor desde la línea de órdenes, para las pruebas.
 - **`apps/windows`**: la aplicación de Windows, un solo `Folium.exe`.
 - **`apps/android`**: la aplicación de Android, en Kotlin. El motor escribe directamente en los bitmaps, fuera del hilo de la interfaz.
@@ -14,6 +15,7 @@ Motor y línea de órdenes, en cualquier sistema con Rust:
 
     cargo build --release
     target/release/folium documento.pdf 1200 salida 1 2 3     # páginas 1 a 3, con el lado mayor de 1200 píxeles
+    target/release/folium texto documento.pdf 1 2 3           # lo que hay escrito en ellas
 
 Windows (desde Linux hace falta `mingw-w64`; el icono necesita `windres` o `rc.exe`):
 
