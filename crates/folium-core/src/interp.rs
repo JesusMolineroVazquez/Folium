@@ -57,6 +57,8 @@ struct Gs {
     tl: f64,
     alza: f64,
     modo: i64,
+    /// `TK`: las letras que se pisan dentro de un objeto de texto no se suman.
+    tk: bool,
 }
 impl Gs {
     fn new() -> Gs {
@@ -79,6 +81,7 @@ impl Gs {
             tl: 0.0,
             alza: 0.0,
             modo: 0,
+            tk: true,
         }
     }
     /// Todo lo que hereda un formulario, resumido en un número.
@@ -95,7 +98,7 @@ impl Gs {
         for x in &t.guion {
             x.to_bits().hash(&mut h);
         }
-        (t.remate, t.union, self.bm as u8, self.modo).hash(&mut h);
+        (t.remate, t.union, self.bm as u8, self.modo, self.tk).hash(&mut h);
         self.masc.as_ref().map(|m| m.id).hash(&mut h);
         self.fuente.as_ref().map(|f| f.id).hash(&mut h);
         if !propio {
@@ -233,6 +236,10 @@ struct Interp<'a, 'b> {
     tm: M,
     tlm: M,
     clip_texto: Option<Path>,
+    /// Desde qué elemento va el objeto de texto que está abierto.
+    texto: Option<usize>,
+    /// El último relleno, si es de rectángulos y se le pueden sumar más.
+    rects: Option<(usize, u32)>,
     ocultas: Vec<bool>,
     n_ocultas: usize,
     /// Dentro de un glifo `d1` o de un mosaico sin color no se puede cambiar el color.
@@ -282,6 +289,40 @@ fn conocido(d: &Doc, o: &Obj, clave: &str) -> Obj {
     o.as_dict().map(|r| d.at(r, clave)).unwrap_or_default()
 }
 
+/// Los datos de la lista ya acabada.
+fn cuenta(mut l: Lista) -> Arc<Lista> {
+    let mut r = Rect::NADA;
+    let mut peso = 0.0;
+    let mut llana = l.estados.iter().all(|e| e.mezcla == Mezcla::Normal);
+    for i in &l.items {
+        r = r.une(&de32(&i.caja));
+        peso += match &i.que {
+            Que::Relleno { t, .. } | Que::Trazo { t, .. } => 1.0 + t.np as f64 * 0.05,
+            Que::Glifos { de, a, .. } => (a - de) as f64,
+            Que::Degradado { s, .. } => s.peso(),
+            Que::Forma { l, .. } | Que::Grupo { l, .. } => {
+                llana &= l.llana;
+                1.0 + l.peso
+            }
+            _ => 2.0,
+        };
+    }
+    for e in &l.estados {
+        if let Some(m) = &e.masc {
+            peso += m.l.peso;
+        }
+    }
+    l.caja = r;
+    l.peso = peso;
+    l.llana = llana;
+    l.id = nuevo_id();
+    l.items.shrink_to_fit();
+    l.pts.shrink_to_fit();
+    l.ops.shrink_to_fit();
+    Arc::new(l)
+    
+}
+
 impl<'a, 'b> Interp<'a, 'b> {
     fn new(c: &'b mut Comun<'a>, gs: Gs, res: Obj) -> Self {
         Interp {
@@ -297,43 +338,17 @@ impl<'a, 'b> Interp<'a, 'b> {
             tm: M::ID,
             tlm: M::ID,
             clip_texto: None,
+            texto: None,
+            rects: None,
             ocultas: vec![],
             n_ocultas: 0,
             sin_color: false,
             ops: vec![],
         }
     }
-    fn fin(self) -> Arc<Lista> {
-        let mut l = self.l;
-        let mut r = Rect::NADA;
-        let mut peso = 0.0;
-        let mut llana = l.estados.iter().all(|e| e.mezcla == Mezcla::Normal);
-        for i in &l.items {
-            r = r.une(&de32(&i.caja));
-            peso += match &i.que {
-                Que::Relleno { t, .. } | Que::Trazo { t, .. } => 1.0 + t.np as f64 * 0.05,
-                Que::Glifos { de, a, .. } => (a - de) as f64,
-                Que::Degradado { s, .. } => s.peso(),
-                Que::Forma { l, .. } | Que::Grupo { l, .. } => {
-                    llana &= l.llana;
-                    1.0 + l.peso
-                }
-                _ => 2.0,
-            };
-        }
-        for e in &l.estados {
-            if let Some(m) = &e.masc {
-                peso += m.l.peso;
-            }
-        }
-        l.caja = r;
-        l.peso = peso;
-        l.llana = llana;
-        l.id = nuevo_id();
-        l.items.shrink_to_fit();
-        l.pts.shrink_to_fit();
-        l.ops.shrink_to_fit();
-        Arc::new(l)
+    fn fin(mut self) -> Arc<Lista> {
+        self.cierra_texto();
+        cuenta(self.l)
     }
 
     // ---- salida ----
@@ -427,11 +442,138 @@ impl<'a, 'b> Interp<'a, 'b> {
         if caja.corta(&self.caja_clip()).vacio() {
             return;
         }
-        let (t, _) = self.l.mete(p, &M::ID);
         let (bm, masc) = (self.gs.bm, self.gs.masc.clone());
+        if let (Some(par), false, true) = (relleno, trazo, self.gs.af == 1.0 && bm == Mezcla::Normal && masc.is_none()) {
+            if let Some(r) = p.t().como_rect() {
+                return self.rectangulo(r, par, tinta);
+            }
+        }
+        let (t, _) = self.l.mete(p, &M::ID);
         let e = self.estado(if trazo { self.gs.as_ } else { self.gs.af }, bm, masc);
         let que = if trazo { Que::Trazo { t, trazo: self.trazo(), tinta } } else { Que::Relleno { t, par: relleno.unwrap_or(false), tinta } };
         self.emite(que, caja, e);
+    }
+    /// Un rectángulo opaco. Los que van seguidos, del mismo color y pegados, se juntan en un solo trazado: sin rendijas entre ellos
+    /// y sin repetir trabajo.
+    fn rectangulo(&mut self, r: Rect, par: bool, tinta: u32) {
+        let caja = r.corta(&self.caja_clip());
+        if caja.vacio() || self.n_ocultas > 0 {
+            return;
+        }
+        let q = Path::rect(&r);
+        if let Some((i, n)) = self.rects {
+            if i + 1 == self.l.items.len() && n < 200_000 {
+                let it = &mut self.l.items[i];
+                let c = de32(&it.caja);
+                let junto = c.crece(1e-3).corta(&caja);
+                if let (Que::Relleno { t, tinta: t2, .. }, false) = (&mut it.que, junto.vacio()) {
+                    if *t2 == tinta && it.clip == self.gs.clip && (t.o + t.no) as usize == self.l.ops.len() && (t.p + t.np) as usize == self.l.pts.len() {
+                        self.l.ops.extend_from_slice(&q.ops);
+                        self.l.pts.extend_from_slice(&q.p);
+                        t.no += q.ops.len() as u32;
+                        t.np += q.p.len() as u32;
+                        it.caja = caja32(&c.une(&caja));
+                        self.rects = Some((i, n + 1));
+                        return;
+                    }
+                }
+            }
+        }
+        let (t, _) = self.l.mete(&q, &M::ID);
+        let e = self.estado(1.0, Mezcla::Normal, None);
+        let _ = par;
+        self.emite(Que::Relleno { t, par: false, tinta }, r, e);
+        self.rects = Some((self.l.items.len() - 1, 1));
+    }
+    /// Acaba un objeto de texto. Si es translúcido y hay letras que se pisan, cuenta como una sola figura (ISO 32000-1, 9.3.8).
+    fn cierra_texto(&mut self) {
+        let Some(de) = self.texto.take() else { return };
+        if !self.gs.tk || de >= self.l.items.len() {
+            return;
+        }
+        let v = &self.l.items[de..];
+        let est = |i: &Item| &self.l.estados[i.est as usize];
+        if v.iter().all(|i| est(i).llano()) || v.iter().any(|i| i.clip != v[0].clip) {
+            return;
+        }
+        // ¿se pisa algo?
+        let mut cajas: Vec<Rect> = vec![];
+        for i in v {
+            match &i.que {
+                Que::Glifos { f, m, de, a, .. } => {
+                    for p in &self.l.letras[*de as usize..*a as usize] {
+                        let g = f.glifo(p.gid).caja;
+                        let k = p.ex as f64;
+                        cajas.push(Rect::new(g.x0 * k, g.y0, g.x1 * k, g.y1).con(&M::new(m[0] as f64, m[1] as f64, m[2] as f64, m[3] as f64, p.x, p.y)));
+                    }
+                }
+                _ => cajas.push(de32(&i.caja)),
+            }
+        }
+        let lejos = if cajas.len() > 1000 { 4 } else { usize::MAX };
+        let pisa = cajas.iter().enumerate().any(|(i, a)| {
+            cajas[i + 1..].iter().take(lejos).any(|b| {
+                let c = a.corta(b);
+                !c.vacio() && c.w() > 0.01 * a.w().min(b.w()) && c.h() > 0.01 * a.h().min(b.h())
+            })
+        });
+        if !pisa {
+            return;
+        }
+        let igual = v.iter().all(|i| i.est == v[0].est);
+        let (clip, e0) = (v[0].clip, v[0].est);
+        let viejos = self.l.items.split_off(de);
+        let mut l = Lista::default();
+        let (mut et, mut tt, mut rt) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let s = &self.l;
+        let mut caja = Rect::NADA;
+        for mut i in viejos {
+            caja = caja.une(&de32(&i.caja));
+            i.clip = 0;
+            i.est = *et.entry(i.est).or_insert_with(|| {
+                l.estados.push(if igual { Estado { alfa: 1.0, mezcla: Mezcla::Normal, masc: None } } else { s.estados[i.est as usize].clone() });
+                l.estados.len() as u32 - 1
+            });
+            let mut tinta = |k: &mut u32, l: &mut Lista| {
+                *k = *tt.entry(*k).or_insert_with(|| {
+                    l.tintas.push(s.tintas[*k as usize].clone());
+                    l.tintas.len() as u32 - 1
+                })
+            };
+            let trozo = |t: &mut Trozo, l: &mut Lista| {
+                let z = s.tz(t);
+                let n = Trozo { o: l.ops.len() as u32, p: l.pts.len() as u32, ..*t };
+                l.ops.extend_from_slice(z.ops);
+                l.pts.extend_from_slice(z.p);
+                *t = n;
+            };
+            match &mut i.que {
+                Que::Relleno { t, tinta: k, .. } => {
+                    trozo(t, &mut l);
+                    tinta(k, &mut l);
+                }
+                Que::Trazo { t, trazo, tinta: k } => {
+                    trozo(t, &mut l);
+                    tinta(k, &mut l);
+                    *trazo = *rt.entry(*trazo).or_insert_with(|| {
+                        l.trazos.push(s.trazos[*trazo as usize].clone());
+                        l.trazos.len() as u32 - 1
+                    });
+                }
+                Que::Glifos { de, a, tinta: k, .. } => {
+                    let n = l.letras.len() as u32;
+                    l.letras.extend_from_slice(&s.letras[*de as usize..*a as usize]);
+                    (*de, *a) = (n, n + *a - *de);
+                    tinta(k, &mut l);
+                }
+                Que::Plantilla { tinta: k, .. } => tinta(k, &mut l),
+                _ => {}
+            }
+            l.items.push(i);
+        }
+        let l = cuenta(l);
+        let est = if igual { e0 } else { self.estado(1.0, Mezcla::Normal, None) };
+        self.l.items.push(Item { que: Que::Grupo { l, m: Box::new(M::ID), aislado: igual, ko: !igual }, clip, est, caja: caja32(&caja) });
     }
     fn recorta(&mut self, p: Path, par: bool) {
         let padre = self.caja_clip();
@@ -747,13 +889,20 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             b"MP" | b"DP" | b"BX" | b"EX" => {}
             b"d0" => {}
-            b"d1" => self.sin_color = true,
+            b"d1" => {
+                // solo da la forma: también los trazos salen del color del texto
+                self.sin_color = true;
+                self.gs.s = self.gs.f.clone();
+            }
             // texto
             b"BT" => {
                 self.tm = M::ID;
                 self.tlm = M::ID;
+                self.cierra_texto();
+                self.texto = Some(self.l.items.len());
             }
             b"ET" => {
+                self.cierra_texto();
                 if let Some(p) = self.clip_texto.take() {
                     self.recorta(p, false);
                 }
@@ -870,6 +1019,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                         }
                     }
                 }
+                (b"TK", _) => self.gs.tk = r.bool().unwrap_or(true),
                 (b"BM", _) => {
                     self.gs.bm = match &r {
                         Obj::Array(a) => a.iter().find_map(|o| doc.resolve(o).as_name().and_then(Mezcla::de)).unwrap_or_default(),
@@ -1168,7 +1318,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         f.letras(s, |l| letras.push(l));
         if f.t3.is_some() {
             for l in letras {
-                if modo != 3 {
+                // el modo de texto no cuenta para estas fuentes (ISO 32000-1, 9.3.6)
+                if self.n_ocultas == 0 {
                     self.glifo_t3(f, l);
                 }
                 self.avanza((l.ancho * cuerpo + tc + if l.cod == 32 { tw } else { 0.0 }) * th, 0.0);
@@ -1250,8 +1401,6 @@ impl<'a, 'b> Interp<'a, 'b> {
         gs.clip = 0;
         gs.masc = None;
         gs.modo = 0;
-        gs.s = gs.f.clone();
-        gs.trazo = Arc::new(Trazo::default());
         (gs.af, gs.as_, gs.bm) = (1.0, 1.0, Mezcla::Normal);
         Self::rebasa(&mut gs, &m);
         let clave = ((f.id as u64) << 8 | l.cod as u64 & 255 | 1 << 50, gs.huella(&self.res, !t.recursos.is_null()));
@@ -1404,7 +1553,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             if antes && detras {
                 // lo que venga tiene que parecer contenido, no datos
                 let sig = &d[(q + 2).min(d.len())..(q + 34).min(d.len())];
-                if sig.iter().all(|c| matches!(c, 9 | 10 | 12 | 13 | 32..=126) || *c == 0) {
+                // (si ya se sabía dónde acababan y aquí está, no hay duda)
+                if desde > ini && q <= desde + 2 || sig.iter().all(|c| matches!(c, 9 | 10 | 12 | 13 | 32..=126) || *c == 0) {
                     let f = if q > ini && is_space(d[q - 1]) && q > desde { q - 1 } else { q };
                     return (f, q + 2);
                 }

@@ -445,9 +445,9 @@ fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64,
     let empieza_dentro = i % 2 == 0;
     let mut es_primero = empieza_dentro;
     let mut corto = false; // se saltó algún trozo: ya no se puede unir
-    if pts.len() == 1 {
+    if pts.iter().all(|p| *p == pts[0]) {
         if empieza_dentro {
-            f(&pts, cerrado, &es);
+            f(v, cerrado, esq);
         }
         return;
     }
@@ -610,15 +610,10 @@ impl Trazador<'_, '_> {
         }
         self.pon(&mut v);
     }
-    /// Un punto suelto: solo se ve con remate redondo o cuadrado.
+    /// Un punto suelto: solo se ve con remate redondo (ISO 32000-1, 8.5.3.2).
     fn punto(&mut self, p: P) {
-        match self.t.remate {
-            1 => self.arco(p, 0.0, std::f64::consts::TAU),
-            2 => {
-                let r = self.r;
-                self.pon(&mut [(p.0 - r, p.1 - r), (p.0 + r, p.1 - r), (p.0 + r, p.1 + r), (p.0 - r, p.1 + r)]);
-            }
-            _ => {}
+        if self.t.remate == 1 {
+            self.arco(p, 0.0, std::f64::consts::TAU);
         }
     }
     fn union(&mut self, p: P, d1: P, d2: P, esquina: bool) {

@@ -616,18 +616,7 @@ impl Fuente {
         let e = doc.at(d, "Encoding");
         let cmap = match &e {
             Obj::Name(n) => std::str::from_utf8(n).ok().and_then(CMap::conocido),
-            Obj::Stream(s) => {
-                let base = match doc.at(&s.dict, "UseCMap") {
-                    Obj::Name(n) => std::str::from_utf8(&n).ok().and_then(CMap::conocido),
-                    Obj::Stream(b) => Some(Arc::new(CMap::lee(&doc.stream(&b), None))),
-                    _ => None,
-                };
-                let mut c = CMap::lee(&doc.stream(s), base);
-                if let Some(v) = doc.at(&s.dict, "WMode").int() {
-                    c.vertical = v == 1;
-                }
-                Some(Arc::new(c))
-            }
+            Obj::Stream(s) => Some(Arc::new(cmap_de(doc, s, 0))),
             _ => None,
         }
         .unwrap_or_else(|| Arc::new(CMap::identidad(e.as_name().is_some_and(|n| n.ends_with(b"-V")))));
@@ -819,4 +808,18 @@ impl Fuente {
             _ => 0,
         }
     }
+}
+
+/// El CMap de un flujo, con los que llama por `/UseCMap`, que a su vez pueden llamar a otros.
+fn cmap_de(doc: &Doc, s: &Stream, hondo: u32) -> CMap {
+    let base = match doc.at(&s.dict, "UseCMap") {
+        Obj::Name(n) => std::str::from_utf8(&n).ok().and_then(CMap::conocido),
+        Obj::Stream(b) if hondo < 16 => Some(Arc::new(cmap_de(doc, &b, hondo + 1))),
+        _ => None,
+    };
+    let mut c = CMap::lee(&doc.stream(s), base);
+    if let Some(v) = doc.at(&s.dict, "WMode").int() {
+        c.vertical = v == 1;
+    }
+    c
 }

@@ -10,6 +10,8 @@ pub struct CMap {
     pub espacios: Vec<(u8, u32, u32)>,
     /// Por número de bytes, ordenados por el primero: desde, hasta, CID.
     rangos: [Vec<(u32, u32, u32)>; 4],
+    /// Lo que se pone cuando un código no tiene CID: bytes, desde, hasta, CID.
+    sin_letra: Vec<(u8, u32, u32, u32)>,
     pub vertical: bool,
     pub base: Option<Arc<CMap>>,
     /// `Identity`: dos bytes, CID = código.
@@ -151,6 +153,20 @@ impl CMap {
                                 }
                             }
                         }
+                        b"endnotdefrange" => {
+                            for k in (0..pila.len().saturating_sub(2)).step_by(3) {
+                                if let (Some(a), Some(b), Some(n)) = (s(k), s(k + 1), pila[k + 2].int()) {
+                                    c.sin_letra.push((a.len() as u8, val(a), val(b), n as u32));
+                                }
+                            }
+                        }
+                        b"endnotdefchar" => {
+                            for k in (0..pila.len().saturating_sub(1)).step_by(2) {
+                                if let (Some(a), Some(n)) = (s(k), pila[k + 1].int()) {
+                                    c.sin_letra.push((a.len() as u8, val(a), val(a), n as u32));
+                                }
+                            }
+                        }
                         b"endcidchar" => {
                             for k in (0..pila.len().saturating_sub(1)).step_by(2) {
                                 if let (Some(a), Some(n)) = (s(k), pila[k + 1].int()) {
@@ -249,7 +265,20 @@ impl CMap {
         let n = n.min(s.len());
         (s[..n].iter().fold(0, |a, b| a << 8 | *b as u32), n)
     }
+    /// CID de un código: el suyo o, si no tiene, el que le dé el /notdefrange (ISO 32000-1, 9.7.6.3).
     pub fn cid(&self, c: u32, n: usize) -> Option<u32> {
+        self.cid_propio(c, n).or_else(|| {
+            let mut m = Some(self);
+            while let Some(x) = m {
+                if let Some(r) = x.sin_letra.iter().rev().find(|r| r.0 as usize == n && r.1 <= c && c <= r.2) {
+                    return Some(r.3);
+                }
+                m = x.base.as_deref();
+            }
+            None
+        })
+    }
+    fn cid_propio(&self, c: u32, n: usize) -> Option<u32> {
         if self.identidad {
             return Some(c);
         }
@@ -261,7 +290,7 @@ impl CMap {
                 return Some(x.2.wrapping_add(c - x.0));
             }
         }
-        self.base.as_ref().and_then(|b| b.cid(c, n))
+        self.base.as_ref().and_then(|b| b.cid_propio(c, n))
     }
     /// Todas las parejas código → CID, para darles la vuelta.
     pub fn recorre(&self, f: &mut impl FnMut(usize, u32, u32)) {

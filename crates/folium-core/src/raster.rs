@@ -266,6 +266,10 @@ impl Raster {
                     vertical(&mut self.dif, x, -p, w as f32, lim);
                 }
             }
+            // las aristas de más allá del borde derecho no llegan aquí
+            if if par { c & 1 != 0 } else { c != 0 } {
+                vertical(&mut self.dif, ini.max(0.0), p, w as f32, lim);
+            }
         }
         self.cor = cor;
     }

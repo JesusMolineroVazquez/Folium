@@ -114,7 +114,7 @@ enum Fuente<'a> {
 /// Lo que comparten los hilos.
 struct Ctx<'a> {
     doc: &'a Doc,
-    medias: Mutex<HashMap<usize, Px>>,
+    medias: Mutex<HashMap<usize, (Px, f32)>>,
     indices: HashMap<(usize, [u64; 6]), Vec<Vec<u32>>>,
     cancela: Option<&'a AtomicBool>,
 }
@@ -170,9 +170,18 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
             }
             p.baldosa = k;
             let mut capa = p.capa(r);
-            capa.px.fill([1.0; 4]);
+            // la página es un grupo aislado y el papel se pone al final; si no hay fusiones, da lo mismo ponerlo antes
+            if l.llana {
+                capa.px.fill([1.0; 4]);
+            }
             p.lista(l, m, &Recorte::de(r), &mut capa);
             p.masc.clear();
+            if !l.llana {
+                for p in &mut capa.px {
+                    let k = 1.0 - p[3];
+                    *p = p.map(|x| x + k);
+                }
+            }
             for y in r.y0..r.y1 {
                 // SAFETY: cada baldosa escribe solo en su rectángulo, que está dentro de `sal` (comprobado arriba) y no se solapa con otro
                 let o = unsafe { std::slice::from_raw_parts_mut(destino.0.add(y as usize * paso + r.x0 as usize * f.bytes()), r.w() * f.bytes()) };
@@ -248,6 +257,30 @@ fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize,
         out.insert(clave, v);
     }
 }
+/// ¿Es un rectángulo opaco que tapa todo lo que se está pintando? Lo de antes no hace falta dibujarlo.
+fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
+    let Que::Relleno { t, tinta, .. } = &it.que else { return false };
+    let r = base.ir.f();
+    let entero = |q: Rect| q.x0 <= r.x0 && q.y0 <= r.y0 && q.x1 >= r.x1 && q.y1 >= r.y1;
+    entero(de32(&it.caja).con(m))
+        && m.recta()
+        && matches!(l.tintas[*tinta as usize], Tinta::Color(_))
+        && l.estados[it.est as usize].llano()
+        && l.tz(t).como_rect().is_some_and(|q| entero(q.con(m)))
+        && {
+            let mut k = it.clip;
+            loop {
+                if k == 0 {
+                    break true;
+                }
+                let n = &l.clips[k as usize - 1];
+                match &n.que {
+                    Clip::Rect(q) if entero(q.con(m)) => k = n.padre,
+                    _ => break false,
+                }
+            }
+        }
+}
 /// Lo que se sale de su caja al dibujarse: los trazos finos y las imágenes minúsculas se ven aunque midan menos de un píxel.
 fn holgura(q: &Que, r: &Rect) -> Rect {
     match q {
@@ -291,7 +324,9 @@ impl<'a> Pintor<'a> {
         let mut clips: Vec<(u32, Recorte)> = vec![];
         if self.baldosa != usize::MAX && l.items.len() > 2048 {
             if let Some(v) = cx.indices.get(&(l.id, clave_m(m))) {
-                for (n, i) in v[self.baldosa].iter().enumerate() {
+                let v = &v[self.baldosa];
+                let de = v.iter().rposition(|i| tapa(l, &l.items[*i as usize], m, base)).unwrap_or(0);
+                for (n, i) in v[de..].iter().enumerate() {
                     if n % 4096 == 4095 && cx.cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
                         return;
                     }
@@ -300,7 +335,8 @@ impl<'a> Pintor<'a> {
                 return;
             }
         }
-        for (n, i) in l.items.iter().enumerate() {
+        let de = l.items.iter().rposition(|i| tapa(l, i, m, base)).unwrap_or(0);
+        for (n, i) in l.items[de..].iter().enumerate() {
             if n % 4096 == 4095 && cx.cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return;
             }
@@ -526,7 +562,7 @@ impl<'a> Pintor<'a> {
         if l.peso < 24.0 || c.w() > 1.0 || c.h() > 1.0 {
             return false;
         }
-        let k = self.media(l);
+        let (k, _) = self.media(l);
         if k[3] > 0.0 {
             let q = c.corta(&rec.r);
             if !q.vacio() {
@@ -537,19 +573,21 @@ impl<'a> Pintor<'a> {
         }
         true
     }
-    /// Color medio (premultiplicado) de lo que ocupa una lista.
-    fn media(&mut self, l: &Lista) -> Px {
+    /// Color medio (premultiplicado) de lo que ocupa una lista, y cuánto de ese sitio toca.
+    fn media(&mut self, l: &Lista) -> (Px, f32) {
         if let Some(c) = self.cx.medias.lock().unwrap().get(&l.id) {
             return *c;
         }
         const N: i32 = 16;
         let c = l.caja;
         let mut s = [0.0f32; 4];
+        let mut forma = 0.0f32;
         if c.w() > 0.0 && c.h() > 0.0 {
             let n = N as f64;
             let m = M::new(n / c.w(), 0.0, 0.0, n / c.h(), -c.x0 * n / c.w(), -c.y0 * n / c.h());
             let r = IRect::new(0, 0, N, N);
             let mut capa = self.capa(r);
+            capa.forma = Some(vec![0.0; r.area()]);
             let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
             let ms = std::mem::take(&mut self.masc);
             self.lista(l, &m, &Recorte::de(r), &mut capa);
@@ -560,9 +598,10 @@ impl<'a> Pintor<'a> {
                     s[i] += p[i];
                 }
             }
+            forma = capa.forma.iter().flatten().sum::<f32>() / (N * N) as f32;
             self.suelta(capa);
         }
-        let s = s.map(|x| x / (N * N) as f32);
+        let s = (s.map(|x| x / (N * N) as f32), forma);
         self.cx.medias.lock().unwrap().insert(l.id, s);
         s
     }
@@ -655,7 +694,7 @@ impl<'a> Pintor<'a> {
                     }
                 }
                 if r.x0 < r.x1 {
-                    let c = self.relleno_raro(t, m, r);
+                    let c = self.relleno_raro(t, m, r, capa.ko || capa.forma.is_some());
                     tapa(self, &Fuente::Capa(&c), capa);
                     self.suelta(c);
                 }
@@ -677,7 +716,7 @@ impl<'a> Pintor<'a> {
                 Fuente::Solido(*c)
             }
             _ => {
-                tmp = Some(self.relleno_raro(t, m, r));
+                tmp = Some(self.relleno_raro(t, m, r, capa.ko || capa.forma.is_some()));
                 Fuente::Capa(tmp.as_ref().unwrap())
             }
         };
@@ -712,8 +751,11 @@ impl<'a> Pintor<'a> {
     }
 
     /// Un mosaico o un degradado, ya dibujado en `r`.
-    fn relleno_raro(&mut self, t: &Tinta, m: &M, r: IRect) -> Capa {
+    fn relleno_raro(&mut self, t: &Tinta, m: &M, r: IRect, forma: bool) -> Capa {
         let mut c = self.capa(r);
+        if forma && matches!(t, Tinta::Mosaico(_)) {
+            c.forma = Some(vec![0.0; r.area()]);
+        }
         match t {
             Tinta::Degradado(s, ms) => s.pinta(&ms.por(m), r, &mut c.px, true),
             Tinta::Mosaico(p) => self.mosaico(p, m, &mut c),
@@ -741,13 +783,20 @@ impl<'a> Pintor<'a> {
         }
         // lo que mide una celda en píxeles
         let area = (p.px * p.py * mt.det()).abs();
-        if area < 3.0 && n > 16.0 {
-            let k = self.media(&p.l);
+        let (tx, ty) = (mt.a.hypot(mt.b) * p.px.abs(), mt.c.hypot(mt.d) * p.py.abs());
+        if area < 3.0 && n > 16.0 && tx < 2.5 && ty < 2.5 {
+            let (k, s) = self.media(&p.l);
             let f = (p.l.caja.w() * p.l.caja.h() / (p.px * p.py)) as f32;
             let a = (k[3] * f).min(1.0);
+            if let Some(o) = &mut c.forma {
+                o.fill((s * f).min(1.0));
+            }
             let f = if k[3] > 0.0 { a / k[3] } else { 0.0 };
             c.px.fill([k[0] * f, k[1] * f, k[2] * f, a]);
             return;
+        }
+        if n > 64.0 && mt.recta() && (tx < 1.0 || ty < 1.0) && p.l.llana {
+            return self.franjas(p, &mt, c, tx < 1.0);
         }
         let base = Recorte::de(r);
         let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
@@ -769,6 +818,7 @@ impl<'a> Pintor<'a> {
                         let t = M { e: mt.e + f.0 as f64 / Q, f: mt.f + f.1 as f64 / Q, ..mt };
                         let q = cj.con(&t).crece(1.0).enteros();
                         let mut k = self.capa(q);
+                        k.forma = c.forma.as_ref().map(|_| vec![0.0; q.area()]);
                         self.lista(&p.l, &t, &Recorte::de(q), &mut k);
                         (k, q.x0, q.y0)
                     });
@@ -794,6 +844,47 @@ impl<'a> Pintor<'a> {
             }
         }
         self.baldosa = bal;
+    }
+
+    /// Celdas mucho más estrechas que un píxel en un sentido, pero no en el otro: en el estrecho se hace la media.
+    fn franjas(&mut self, p: &Mosaico, mt: &M, c: &mut Capa, en_x: bool) {
+        const N: i32 = 16;
+        // la matriz lleva los ejes de la celda a los de la página derechos o cambiados
+        let cambia = mt.a == 0.0;
+        let r = c.r;
+        // se estira el sentido estrecho hasta que una celda mida N píxeles
+        let paso = if en_x != cambia { (if cambia { mt.c * p.py } else { mt.a * p.px }).abs() } else { 0.0 };
+        let en_ancho = paso > 0.0;
+        let paso = if en_ancho { paso } else { (if cambia { mt.b * p.px } else { mt.d * p.py }).abs() };
+        let k = N as f64 / paso;
+        let (t, q) = if en_ancho {
+            (mt.por(&M::new(k, 0.0, 0.0, 1.0, -r.x0 as f64 * k, 0.0)), IRect::new(0, r.y0, N, r.y1))
+        } else {
+            (mt.por(&M::new(1.0, 0.0, 0.0, k, 0.0, -r.y0 as f64 * k)), IRect::new(r.x0, 0, r.x1, N))
+        };
+        let mut o = self.capa(q);
+        o.forma = c.forma.as_ref().map(|_| vec![0.0; q.area()]);
+        let g = Mosaico { l: p.l.clone(), m: M::ID, caja: p.caja, px: p.px, py: p.py };
+        self.mosaico(&g, &t, &mut o);
+        let (w, wo) = (r.w(), q.w());
+        for i in 0..if en_ancho { r.h() } else { w } {
+            let mut s = [0.0f32; 5];
+            for j in 0..N as usize {
+                let z = if en_ancho { i * wo + j } else { j * wo + i };
+                for (a, b) in s.iter_mut().zip(o.px[z]) {
+                    *a += b / N as f32;
+                }
+                s[4] += o.forma.as_ref().map_or(0.0, |f| f[z] / N as f32);
+            }
+            for j in 0..if en_ancho { w } else { r.h() } {
+                let z = if en_ancho { i * w + j } else { j * w + i };
+                c.px[z] = [s[0], s[1], s[2], s[3]];
+                if let Some(f) = &mut c.forma {
+                    f[z] = s[4];
+                }
+            }
+        }
+        self.suelta(o);
     }
 
     // ---- texto ----
@@ -1015,6 +1106,11 @@ fn copia(s: &Capa, x: i32, y: i32, c: &mut Capa) {
             let k = 1.0 - p[3];
             for t in 0..4 {
                 o[t] = o[t] * k + p[t];
+            }
+        }
+        if let (Some(f), Some(g)) = (&mut c.forma, &s.forma) {
+            for (o, p) in f[j..j + r.w()].iter_mut().zip(&g[i..]) {
+                *o += p * (1.0 - *o);
             }
         }
     }
