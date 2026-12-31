@@ -1,0 +1,9 @@
+[package]
+name = "folium-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Motor de Folium: lee y dibuja PDF sin dependencias"
+
+[dependencies]

@@ -1,0 +1,253 @@
+//! Funciones PDF: muestreadas, exponenciales, cosidas y PostScript.
+use crate::doc::Doc;
+use crate::obj::*;
+use crate::ps::Prog;
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub struct Funcion {
+    dominio: Vec<(f64, f64)>,
+    rango: Vec<(f64, f64)>,
+    tipo: Tipo,
+    pub salidas: usize,
+}
+#[derive(Debug)]
+enum Tipo {
+    Muestras { tam: Vec<usize>, enc: Vec<(f64, f64)>, dec: Vec<(f64, f64)>, v: Vec<f32> },
+    Exp { c0: Vec<f64>, c1: Vec<f64>, n: f64 },
+    Cosida { f: Vec<Funcion>, lim: Vec<f64>, enc: Vec<(f64, f64)> },
+    Ps(Arc<Prog>),
+    /// Varias funciones de una salida.
+    Lista(Vec<Funcion>),
+    Identidad,
+}
+
+fn pares(v: Option<Vec<f64>>) -> Vec<(f64, f64)> {
+    v.unwrap_or_default().chunks_exact(2).map(|c| (c[0], c[1])).collect()
+}
+#[inline]
+fn acota(x: f64, r: (f64, f64)) -> f64 {
+    if x.is_nan() {
+        return r.0;
+    }
+    x.max(r.0).min(r.1)
+}
+fn interp(x: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
+    if a.1 == a.0 {
+        b.0
+    } else {
+        b.0 + (x - a.0) * (b.1 - b.0) / (a.1 - a.0)
+    }
+}
+
+pub const MAX_SAL: usize = 32;
+
+impl Funcion {
+    pub fn new(doc: &Doc, o: &Obj) -> Option<Funcion> {
+        Self::rec(doc, o, 0)
+    }
+    fn rec(doc: &Doc, o: &Obj, prof: usize) -> Option<Funcion> {
+        if prof > 32 {
+            return None;
+        }
+        let o = doc.resolve(o);
+        if let Some(a) = o.as_array() {
+            if a.len() > MAX_SAL {
+                return None;
+            }
+            let f: Option<Vec<Funcion>> = a.iter().map(|x| Self::rec(doc, x, prof + 1)).collect();
+            let f = f?;
+            let salidas = f.len();
+            return Some(Funcion { dominio: vec![], rango: vec![], tipo: Tipo::Lista(f), salidas });
+        }
+        if o.is_name("Identity") {
+            return Some(Funcion { dominio: vec![], rango: vec![], tipo: Tipo::Identidad, salidas: 1 });
+        }
+        let d = o.as_dict()?;
+        let dominio = pares(doc.nums(d.get("Domain")));
+        let rango = pares(doc.nums(d.get("Range")));
+        if dominio.is_empty() || dominio.len() > 32 || rango.len() > MAX_SAL {
+            return None;
+        }
+        let tipo = match doc.at(d, "FunctionType").int()? {
+            0 => {
+                let tam: Vec<usize> = doc.nums(d.get("Size"))?.iter().map(|x| x.max(1.0).min(1e7) as usize).collect();
+                if tam.len() != dominio.len() || rango.is_empty() || tam.len() > 16 {
+                    return None;
+                }
+                let bps = doc.at(d, "BitsPerSample").int()? as usize;
+                if !matches!(bps, 1 | 2 | 4 | 8 | 12 | 16 | 24 | 32) {
+                    return None;
+                }
+                let n = tam.iter().try_fold(rango.len(), |a, b| a.checked_mul(*b)).filter(|n| *n <= 1 << 26)?;
+                let b = doc.stream(o.as_stream()?);
+                let mx = ((1u64 << bps) - 1) as f64;
+                let mut v = Vec::with_capacity(n);
+                for i in 0..n {
+                    let mut x = 0u64;
+                    match bps {
+                        8 => x = *b.get(i).unwrap_or(&0) as u64,
+                        16 | 24 | 32 => {
+                            let k = bps / 8;
+                            for j in 0..k {
+                                x = x << 8 | *b.get(i * k + j).unwrap_or(&0) as u64;
+                            }
+                        }
+                        _ => {
+                            for j in 0..bps {
+                                let p = i * bps + j;
+                                x = x << 1 | (*b.get(p / 8).unwrap_or(&0) >> (7 - p % 8) & 1) as u64;
+                            }
+                        }
+                    }
+                    v.push((x as f64 / mx) as f32);
+                }
+                let mut enc = pares(doc.nums(d.get("Encode")));
+                if enc.len() != tam.len() {
+                    enc = tam.iter().map(|t| (0.0, (*t - 1) as f64)).collect();
+                }
+                let mut dec = pares(doc.nums(d.get("Decode")));
+                if dec.len() != rango.len() {
+                    dec = rango.clone();
+                }
+                Tipo::Muestras { tam, enc, dec, v }
+            }
+            2 => {
+                let c0 = doc.nums(d.get("C0")).unwrap_or(vec![0.0]);
+                let mut c1 = doc.nums(d.get("C1")).unwrap_or(vec![1.0]);
+                if c0.is_empty() || c0.len() > MAX_SAL {
+                    return None;
+                }
+                c1.resize(c0.len(), 0.0);
+                Tipo::Exp { c0, c1, n: doc.at(d, "N").num().unwrap_or(1.0) }
+            }
+            3 => {
+                let a = doc.at(d, "Functions");
+                let f: Option<Vec<Funcion>> = a.as_array()?.iter().map(|x| Self::rec(doc, x, prof + 1)).collect();
+                let f = f?;
+                if f.is_empty() {
+                    return None;
+                }
+                let mut lim = doc.nums(d.get("Bounds")).unwrap_or_default();
+                lim.resize(f.len() - 1, dominio[0].1);
+                let mut enc = pares(doc.nums(d.get("Encode")));
+                enc.resize(f.len(), (0.0, 1.0));
+                Tipo::Cosida { f, lim, enc }
+            }
+            4 => {
+                let s = o.as_stream()?;
+                let b = doc.stream(s);
+                Tipo::Ps(Arc::new(Prog::new(&b, dominio.len(), rango.len())?))
+            }
+            _ => return None,
+        };
+        let salidas = match &tipo {
+            Tipo::Exp { c0, .. } => c0.len(),
+            Tipo::Cosida { f, .. } => f[0].salidas,
+            _ => rango.len(),
+        };
+        if salidas == 0 {
+            return None;
+        }
+        Some(Funcion { dominio, rango, tipo, salidas })
+    }
+    pub fn entradas(&self) -> usize {
+        match &self.tipo {
+            Tipo::Lista(f) => f.first().map_or(1, |f| f.entradas()),
+            Tipo::Identidad => 1,
+            _ => self.dominio.len(),
+        }
+    }
+    /// El programa PostScript, si es lo único que hay.
+    pub fn ps(&self) -> Option<(&Arc<Prog>, &[(f64, f64)], &[(f64, f64)])> {
+        match &self.tipo {
+            Tipo::Ps(p) => Some((p, &self.dominio, &self.rango)),
+            _ => None,
+        }
+    }
+    pub fn partes(&self) -> Option<&[Funcion]> {
+        match &self.tipo {
+            Tipo::Lista(f) => Some(f),
+            _ => None,
+        }
+    }
+    /// Si cada función solo da un valor, cuántas hay.
+    pub fn eval(&self, x: &[f64], o: &mut [f64]) {
+        match &self.tipo {
+            Tipo::Lista(f) => {
+                let mut t = [0.0; MAX_SAL];
+                for (f, o) in f.iter().zip(o.iter_mut()) {
+                    f.eval(x, &mut t[..f.salidas.clamp(1, MAX_SAL)]);
+                    *o = t[0];
+                }
+                return;
+            }
+            Tipo::Identidad => {
+                for (a, b) in o.iter_mut().zip(x) {
+                    *a = *b;
+                }
+                return;
+            }
+            _ => {}
+        }
+        let mut e = [0.0; 32];
+        let n = self.dominio.len();
+        for i in 0..n {
+            e[i] = acota(x.get(i).copied().unwrap_or(0.0), self.dominio[i]);
+        }
+        let e = &e[..n];
+        match &self.tipo {
+            Tipo::Muestras { tam, enc, dec, v } => {
+                let ns = self.rango.len();
+                let mut i0 = [0usize; 16];
+                let mut fr = [0.0f64; 16];
+                for i in 0..n {
+                    let y = acota(interp(e[i], self.dominio[i], enc[i]), (0.0, (tam[i] - 1) as f64));
+                    let k = (y.floor() as usize).min(tam[i].saturating_sub(2));
+                    i0[i] = k;
+                    fr[i] = y - k as f64;
+                }
+                for (j, o) in o.iter_mut().enumerate().take(ns) {
+                    let mut s = 0.0;
+                    for m in 0..1usize << n {
+                        let mut p = 1.0;
+                        let mut k = 0;
+                        let mut paso = 1;
+                        for i in 0..n {
+                            let alto = m >> i & 1;
+                            p *= if alto == 1 { fr[i] } else { 1.0 - fr[i] };
+                            k += (i0[i] + alto).min(tam[i] - 1) * paso;
+                            paso *= tam[i];
+                        }
+                        if p > 0.0 {
+                            s += p * v[k * ns + j] as f64;
+                        }
+                    }
+                    *o = dec[j].0 + s * (dec[j].1 - dec[j].0);
+                }
+            }
+            Tipo::Exp { c0, c1, n } => {
+                let p = if *n == 1.0 { e[0] } else { e[0].powf(*n) };
+                for (i, o) in o.iter_mut().enumerate().take(c0.len()) {
+                    *o = c0[i] + p * (c1[i] - c0[i]);
+                }
+            }
+            Tipo::Cosida { f, lim, enc } => {
+                let x = e[0];
+                let k = lim.iter().take_while(|l| x >= **l).count().min(f.len() - 1);
+                // el último trozo incluye su extremo; si los trozos del final están vacíos, vale el último que no lo esté
+                let a = if k == 0 { self.dominio[0].0 } else { lim[k - 1] };
+                let b = if k == f.len() - 1 { self.dominio[0].1 } else { lim[k] };
+                let y = interp(x, (a, b), enc[k]);
+                f[k].eval(&[y], o);
+            }
+            Tipo::Ps(p) => {
+                p.eval(e, o);
+            }
+            _ => {}
+        }
+        for (o, r) in o.iter_mut().zip(&self.rango) {
+            *o = acota(*o, *r);
+        }
+    }
+}
