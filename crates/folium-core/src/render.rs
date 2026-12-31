@@ -12,6 +12,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod fino;
+
 type Px = [f32; 4];
 
 /// En qué orden van los bytes de cada píxel de salida.
@@ -135,6 +137,9 @@ struct Ctx<'a> {
     medias: Mutex<HashMap<usize, (Px, f32)>>,
     indices: HashMap<(usize, [u64; 6]), Vec<Vec<u32>>>,
     cancela: Option<&'a AtomicBool>,
+    /// Puntos por lado de píxel en los grupos que se dibujan finos.
+    puntos: i32,
+    texturas: fino::Texturas,
 }
 fn clave_m(m: &M) -> [u64; 6] {
     [m.a, m.b, m.c, m.d, m.e, m.f].map(|x| x.to_bits())
@@ -169,7 +174,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
     let ny = h.div_ceil(64);
     let corte = |i: usize, n: usize, t: usize| (i * t / n) as i32;
     let baldosas: Vec<IRect> = (0..ny).flat_map(|j| (0..nx).map(move |i| IRect::new(corte(i, nx, w), corte(j, ny, h), corte(i + 1, nx, w), corte(j + 1, ny, h)))).collect();
-    let mut cx = Ctx { doc, medias: Default::default(), indices: HashMap::new(), cancela };
+    let mut cx = Ctx { doc, medias: Default::default(), indices: HashMap::new(), cancela, puntos: fino::puntos(w, h), texturas: Default::default() };
     let mut vistas = 0;
     indexa(l, m, &baldosas, (nx, ny, w, h), &mut cx.indices, 0, &mut vistas);
     let cx = &cx;
@@ -329,6 +334,8 @@ struct Pintor<'a> {
     /// Formularios y mosaicos que cuestan mucho, ya dibujados en este trozo de página: si salen otra vez, no se repiten.
     hechos: Vec<(ClaveHecho, Capa)>,
     turno: usize,
+    /// Se está dibujando con muchos puntos por píxel.
+    fina: bool,
 }
 /// La lista, la matriz, el trozo y lo que había debajo.
 type ClaveHecho = (usize, [u64; 6], [i32; 4], u64);
@@ -339,7 +346,7 @@ const HECHOS: usize = 40;
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0 }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, fina: false }
     }
     /// Una lista pesada dibujada en una capa propia, o la que se hizo antes igual que esta.
     fn hecha(&mut self, l: &Lista, m: &M, r: IRect, fondo: Option<Vec<Px>>, ko: bool, forma: bool) -> Capa {
@@ -638,7 +645,7 @@ impl<'a> Pintor<'a> {
                 if self.diminuta(f, &mt, &rec, r, est, capa) {
                     return;
                 }
-                if f.peso > PESADA && !capa.ko {
+                if f.peso > PESADA && !capa.ko && !self.fina {
                     let fondo = (!f.llana).then(|| self.fondo(capa, r));
                     let c = self.hecha(f, &mt, r, fondo, false, capa.forma.is_some());
                     self.pinta_capa(&rec, r, &c, 1.0, Mezcla::Normal, capa, false);
@@ -649,10 +656,18 @@ impl<'a> Pintor<'a> {
             }
             Que::Grupo { l: g, m: mg, aislado, ko } => {
                 let mt = mg.por(m);
+                if self.toca_fino(g) && *aislado && !*ko && !capa.ko && capa.forma.is_none() {
+                    let c = if self.fina { self.copia_fina(g, &mt, r) } else { Some(self.fino(g, &mt, r)) };
+                    if let Some(c) = c {
+                        self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);
+                        self.suelta(c);
+                        return;
+                    }
+                }
                 if self.diminuta(g, &mt, &rec, r, est, capa) {
                     return;
                 }
-                if g.peso > PESADA {
+                if g.peso > PESADA && !self.fina {
                     let fondo = (!aislado && (!g.llana || *ko)).then(|| self.fondo(capa, r));
                     let c = self.hecha(g, &mt, r, fondo, *ko, capa.ko || capa.forma.is_some());
                     self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);

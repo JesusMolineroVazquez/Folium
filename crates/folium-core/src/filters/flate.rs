@@ -304,8 +304,9 @@ impl<'a> Inflater<'a> {
             if n >= limite {
                 break Estado::Sigue;
             }
+            // de poco en poco: lo que sobra se quita al acabar el bloque, y ponerlo a cero cuesta
             if n + MARGEN > tope {
-                tope = (n * 2).max(n + 65536).min(limite.saturating_add(2 * MARGEN)).max(n + MARGEN);
+                tope = (n + 65536).min(limite.saturating_add(2 * MARGEN)).max(n + MARGEN);
                 o.resize(tope, 0);
             }
             self.llena();
