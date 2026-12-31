@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Folium" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/primario</item>
+        <item name="android:colorAccent">@color/primario</item>
+        <item name="android:colorBackground">@color/fondo</item>
+        <item name="android:windowBackground">@color/fondo</item>
+        <item name="android:colorBackgroundFloating">@color/superficie</item>
+        <item name="android:textColorPrimary">@color/sobre</item>
+        <item name="android:textColorSecondary">@color/sobre_suave</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:dialogCornerRadius" tools:targetApi="28" xmlns:tools="http://schemas.android.com/tools">28dp</item>
+    </style>
+</resources>

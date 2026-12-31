@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/raiz"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/mesa">
+
+    <es.folium.lector.VistaPdf
+        android:id="@+id/vista"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:defaultFocusHighlightEnabled="false"
+        android:focusable="true" />
+
+    <ProgressBar
+        android:id="@+id/trabajo"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="center"
+        android:indeterminateTint="@color/primario"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/ficha"
+        style="@style/Titular"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:alpha="0"
+        android:background="@drawable/pildora"
+        android:fontFeatureSettings="tnum"
+        android:importantForAccessibility="no"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:textSize="14sp" />
+
+    <LinearLayout
+        android:id="@+id/arriba"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@drawable/pildora"
+        android:clickable="true"
+        android:elevation="3dp"
+        android:gravity="center_vertical"
+        android:padding="4dp">
+
+        <ImageButton
+            android:id="@+id/atras"
+            style="@style/Boton"
+            android:contentDescription="@string/atras"
+            android:src="@drawable/volver" />
+
+        <TextView
+            android:id="@+id/nombre"
+            style="@style/Titular"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="4dp"
+            android:layout_weight="1"
+            android:ellipsize="middle"
+            android:singleLine="true"
+            android:textSize="16sp" />
+
+        <ImageButton
+            android:id="@+id/mas"
+            style="@style/Boton"
+            android:contentDescription="@string/mas"
+            android:src="@drawable/mas" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/abajo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/pildora"
+        android:clickable="true"
+        android:elevation="3dp"
+        android:gravity="center_vertical"
+        android:padding="4dp">
+
+        <TextView
+            android:id="@+id/numero"
+            style="@style/Titular"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:background="@drawable/toque"
+            android:fontFeatureSettings="tnum"
+            android:gravity="center"
+            android:minWidth="64dp"
+            android:paddingHorizontal="14dp"
+            android:textSize="14sp" />
+
+        <SeekBar
+            android:id="@+id/barra"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:contentDescription="@string/recorrer"
+            android:paddingHorizontal="16dp"
+            android:splitTrack="false" />
+
+        <ImageButton
+            android:id="@+id/noche"
+            style="@style/Boton"
+            android:contentDescription="@string/modo_noche"
+            android:src="@drawable/luna" />
+    </LinearLayout>
+</FrameLayout>

@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor", "apps/windows", "apps/android/motor"]
+default-members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor"]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/JesusMolineroVazquez/Folium"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+
+# Para iterar deprisa: casi tan rápido como release y compila mucho antes.
+[profile.rapido]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+debug = 1
