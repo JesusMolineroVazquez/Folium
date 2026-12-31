@@ -62,22 +62,23 @@ fn main() {
         let t = Instant::now();
         let r = a_salvo(|| {
             let h = k.checked_sub(1).and_then(|k| Hoja::new(&doc, k)).ok_or("no existe esa página")?;
+            let leer = t.elapsed().as_secs_f64();
             let (w, a) = if h.ancho >= h.alto { (lado, (lado as f64 * h.alto / h.ancho + 0.5) as usize) } else { ((lado as f64 * h.ancho / h.alto + 0.5) as usize, lado) };
             let (w, a) = (w.max(1), a.max(1));
             let mut b = vec![0u8; w * a * 3];
             h.dibuja(&doc, w as f64 / h.ancho, a as f64 / h.alto, 0.0, 0.0, w, a, &mut b, w * 3, Formato::Rgb, None);
-            Ok((h.ancho, h.alto, w, a, b))
+            Ok((h.ancho, h.alto, w, a, b, leer))
         });
         let s = t.elapsed().as_secs_f64();
         match r {
-            Ok((pw, ph, w, h, b)) => {
+            Ok((pw, ph, w, h, b, leer)) => {
                 let f = format!("{}_p{k}.ppm", a[3]);
                 let g = std::fs::File::create(&f).and_then(|mut o| {
                     write!(o, "P6\n{w} {h}\n255\n")?;
                     o.write_all(&b)
                 });
                 match g {
-                    Ok(()) => di(format!("{{\"paso\":\"pagina\",\"n\":{k},\"s\":{s:.6},\"pt\":[{pw:.3},{ph:.3}],\"px\":[{w},{h}]}}")),
+                    Ok(()) => di(format!("{{\"paso\":\"pagina\",\"n\":{k},\"s\":{s:.6},\"leer\":{leer:.6},\"pt\":[{pw:.3},{ph:.3}],\"px\":[{w},{h}]}}")),
                     Err(e) => di(format!("{{\"paso\":\"pagina\",\"n\":{k},\"error\":{}}}", txt(&e.to_string()))),
                 }
             }

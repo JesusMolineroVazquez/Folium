@@ -965,7 +965,8 @@ impl<'a> Pintor<'a> {
             Tinta::Degradado(s, ms) => s.pinta(&ms.por(m), r, &mut c.px, true),
             Tinta::Mosaico(p) => {
                 let k = (p.l.id, clave_m(&p.m.por(m)), [r.x0, r.y0, r.x1, r.y1], c.forma.is_some() as u64);
-                if p.l.peso > PESADO {
+                let repite = p.l.peso > PESADO || p.l.tintas.iter().any(|t| matches!(t, Tinta::Mosaico(_)));
+                if repite {
                     if let Some((_, g)) = self.hechos.iter().find(|x| x.0 == k) {
                         c.px.copy_from_slice(&g.px);
                         c.forma = g.forma.clone();
@@ -973,7 +974,7 @@ impl<'a> Pintor<'a> {
                     }
                 }
                 self.mosaico(p, m, &mut c);
-                if p.l.peso > PESADO {
+                if repite {
                     let mut g = self.capa(r);
                     g.px.copy_from_slice(&c.px);
                     g.forma = c.forma.clone();

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pasa Folium por los corpus de PDF Arena con los criterios de la propia arena, sin tocar sus resultados.
 
-  ARENA=~/pdf-arena python3 herramientas/mide.py {corrientes|letras|conforme|hostil|reales} [PÁGINA...]
+  ARENA=~/pdf-arena python3 herramientas/mide.py {corrientes|letras|conforme|hostil|reales|internet|reloj} [PÁGINA...]
 
 Hace falta un clon de https://github.com/devruso-php-caca/pdf-arena con sus corpus generados en out/. Para `reales`, los jueces
 son MuPDF y PDFium (pymupdf y pypdfium2) y Poppler (pdftoppm); sus dibujos se guardan para no repetirlos.
@@ -143,24 +143,31 @@ def hostil(sel):
     resumen(en_paralelo(una, fs, 2))
 
 
-def juez(j, f, lado):
+def juez(j, f, lado, pag=1):
     if j == "poppler":
-        r = subprocess.run(["pdftoppm", "-r", "72", "-scale-to", str(lado), "-f", "1", "-l", "1", "-cropbox", f], capture_output=True, timeout=60)
+        r = subprocess.run(["pdftoppm", "-r", "72", "-scale-to", str(lado), "-f", str(pag), "-l", str(pag), "-cropbox", f], capture_output=True, timeout=60)
         p = r.stdout
         c = p.split(b"\n", 3)
         w, h = map(int, c[1].split())
         return np.frombuffer(c[3], np.uint8, w * h * 3).reshape(h, w, 3)
     ayuda = os.path.join(AQUI, "juez.py")
-    r = subprocess.run([sys.executable, ayuda, j, f, str(lado)], capture_output=True, timeout=60)
+    r = subprocess.run([sys.executable, ayuda, j, f, str(lado), str(pag)], capture_output=True, timeout=60)
     w, h = map(int, r.stdout.split(b"\n", 1)[0].split())
     return np.frombuffer(r.stdout.split(b"\n", 1)[1], np.uint8, w * h * 3).reshape(h, w, 3)
 
 
-def reales(sel):
+def reales(sel, internet=False):
+    """Con `internet`, los mil documentos de `medir/internet.py bajar`: cada página es ID|PÁGINA."""
     import fino
     import reales as rl
-    rutas = rl.pdfs()
-    pags = json.load(open(os.path.join(ARENA, "medir", "reales_corpus.json")))["paginas"]
+    if internet:
+        c = json.load(open(os.path.join(ARENA, "medir", "internet_corpus.json")))["juzgadas"]
+        pags = {"%s|%d" % (i, k): {"jueces": ["mupdf", "pdfium", "poppler"], "detalle": True} for i, ks in c.items() for k in ks}
+        rutas = {q: os.path.join(OUT, "internet", q.split("|")[0] + ".pdf") for q in pags}
+    else:
+        rutas = rl.pdfs()
+        pags = json.load(open(os.path.join(ARENA, "medir", "reales_corpus.json")))["paginas"]
+    hoja = lambda n: int(n.split("|")[1]) if internet else 1
     guarda = os.path.join(os.path.dirname(ARENA), "jueces")
     os.makedirs(guarda, exist_ok=True)
 
@@ -169,7 +176,7 @@ def reales(sel):
         if os.path.exists(f):
             return np.load(f)
         try:
-            a = juez(j, rutas[n], rl.LADO)
+            a = juez(j, rutas[n], rl.LADO, hoja(n))
         except Exception:
             a = np.zeros((1, 1, 3), np.uint8)
         np.save(f, a)
@@ -181,7 +188,7 @@ def reales(sel):
         return a[:h * B, :w * B].reshape(h, B, w, B, 3).mean((1, 3)).round().astype(np.uint8)
 
     def una(n):
-        e, s, ppm, sal = corre(rutas[n], rl.LADO, "r_" + n, (1,), 25)
+        e, s, ppm, sal = corre(rutas[n], rl.LADO, "r_" + n.replace("|", "_"), (hoja(n),), 25)
         if e:
             return n, e, s, sal[-160:]
         a = arena.leer_ppm(ppm)
@@ -198,9 +205,41 @@ def reales(sel):
         if pags[n]["detalle"] and not any(fino.se_parecen(fino.gris(a), fino.gris(hay[j])) for j in ok):
             return n, "detalle", s, txt
         return n, "bien", s
-    resumen(en_paralelo(una, sel or sorted(pags)))
+    xs = sel or sorted(pags)
+    if len(xs) == 1 and "/" in xs[0] and xs[0][0].isdigit():  # K/N: una de cada N, desde la K
+        k, m = map(int, xs[0].split("/"))
+        xs = sorted(pags)[k::m]
+    resumen(en_paralelo(una, xs))
+
+
+def internet(sel):
+    reales(sel, True)
+
+
+def reloj(sel):
+    """Los tiempos que puntúan en Interactividad, con los documentos de internet: pasar páginas, abrir y ampliar."""
+    import internet as it
+    c = json.load(open(os.path.join(ARENA, "medir", "internet_corpus.json")))
+    for p, (_, lado) in it.PRUEBAS.items():
+        if sel and p not in sel:
+            continue
+        ms = {}
+        for i, ks in c["sesiones"][p]:
+            for _ in range(int(os.environ.get("VECES", "3"))):
+                r = subprocess.run([EXE, os.path.join(OUT, "internet", i + ".pdf"), str(lado), os.path.join(TMP, "reloj"), *map(str, ks)], capture_output=True, timeout=60)
+                abre = 0
+                for l in r.stdout.decode("utf8", "replace").splitlines():
+                    d = json.loads(l) if l.startswith("{") else {}
+                    if d.get("paso") == "abrir" and p == "abrir":
+                        abre = d["s"]
+                    if d.get("paso") == "pagina":
+                        ms.setdefault("%s|%d" % (i, d["n"]), []).append(1000 * (abre + d["s"]))
+        ms = {q: sorted(v)[len(v) // 2] for q, v in ms.items()}
+        notas = [it.nota_pagina(ms[q], p) if q in ms else 0.0 for q in c["velocidad"][p]]
+        v = sorted(((round(x, 1), q, c["velocidad"][p][q]) for q, x in ms.items() if q in c["velocidad"][p]), reverse=True)
+        print("%-8s nota %.4f  mediana %.1f ms  faltan %d  peores (ms, página, el maduro más rápido):" % (p, it.nota_prueba(notas), v[len(v) // 2][0], sum(q not in ms for q in c["velocidad"][p])), v[:14])
 
 
 if __name__ == "__main__":
     os.makedirs(TMP, exist_ok=True)
-    {"corrientes": corrientes, "letras": letras, "conforme": conforme, "hostil": hostil, "reales": reales}[sys.argv[1]](sys.argv[2:])
+    {"corrientes": corrientes, "letras": letras, "conforme": conforme, "hostil": hostil, "reales": reales, "internet": internet, "reloj": reloj}[sys.argv[1]](sys.argv[2:])
