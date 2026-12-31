@@ -373,8 +373,13 @@ impl Vista {
                     self.pon(sal, q.1 + (k.x as usize * LADO) as i64, q.2 + (k.y as usize * LADO) as i64, t);
                 }
             }
-            pide.extend(ks);
+            let l = LADO as i64;
+            let lejos = |k: &Clave| (2 * (q.1 + k.x as i64 * l) + l - w as i64).abs() + (2 * (q.2 + k.y as i64 * l) + l - h as i64).abs();
+            pide.extend(ks.into_iter().map(|k| (lejos(&k), k)));
         }
+        // primero lo del centro, que es donde se mira
+        pide.sort_by_key(|p| p.0);
+        let mut pide: Vec<Clave> = pide.into_iter().map(|p| p.1).collect();
         // las de al lado, por si se sigue avanzando
         if let (Some(a), Some(b)) = (ven.first(), ven.last()) {
             let m = self.h as i64;

@@ -20,6 +20,9 @@ const HAY_LIBRO: u32 = 0x8002;
 const HAY_COPIA: u32 = 0x8003;
 const RELOJ_RUEDA: usize = 1;
 const RELOJ_ORILLA: usize = 2;
+/// Los puntos que se calculan en cada tesela con muchísimo detalle: tres por lado de píxel. Más casi no se nota, y tarda veinte
+/// veces más.
+const PUNTOS: usize = 10_000_000;
 
 const ABRIR: usize = 100;
 const CERRAR: usize = 101;
@@ -126,6 +129,8 @@ fn con<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 pub fn arranca() {
+    // hay alguien esperando a que se vea nítido: cuenta más acabar pronto que el último punto
+    folium_core::freno::limita(folium_core::freno::hilos(), PUNTOS, usize::MAX);
     unsafe {
         // cada pantalla, con su escala
         if let Some(p) = quiza("user32.dll", "SetProcessDpiAwarenessContext") {

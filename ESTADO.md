@@ -22,6 +22,8 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
   cuarto de la memoria del teléfono, entre 512 MB y 2 GB; y menos puntos por píxel en los grupos con fusiones muy anidados. En los
   2113 PDFs normales que se abren, el dibujo es idéntico con topes y sin ellos, también ampliado. El fractal pasa de 35 a 1,7 s
   y de 683 a 146 MB. Al dejar de verse un documento se para lo que se estuviera dibujando: no hacerlo era lo que ahogaba el teléfono.
+- En Windows, solo menos puntos por píxel en esos mismos grupos (`PUNTOS`, en `ventana.rs`): al ampliar el fractal se ve nítido en
+  3 a 5 s y antes tardaba de 79 a 164. La línea de órdenes, que es la que se mide, no lleva topes.
 - App de Windows, probada en Wine. App de Android, probada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
