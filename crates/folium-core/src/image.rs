@@ -106,7 +106,8 @@ fn promedia(w: usize, h: usize, n: usize, px: &[u8], kx: usize, ky: usize) -> (u
 /// Una imagen del documento, sin descomprimir todavía.
 pub struct Ref {
     pub s: Arc<Stream>,
-    pub id: u32,
+    /// El objeto y la marca de `color::marca`.
+    pub id: (u32, u64),
     pub w: usize,
     pub h: usize,
     pub plantilla: bool,
@@ -148,7 +149,7 @@ impl Ref {
         let bpc = if matches!(bpc, 1 | 2 | 4 | 8 | 16) { bpc as usize } else { 8 };
         let mut r = Ref {
             s: s.clone(),
-            id: s.id.0,
+            id: (s.id.0, if cs.is_some() { crate::color::marca(doc, res) } else { 0 }),
             w,
             h,
             plantilla,
@@ -180,6 +181,10 @@ impl Ref {
         }
         Some(r)
     }
+    /// ¿Trae máscara blanda? Entonces la del estado gráfico no cuenta (11.6.5.3).
+    pub fn manda_la_suya(&self) -> bool {
+        self.smask_dentro || self.s.dict.has("SMask") && self.smask.is_some()
+    }
     /// ¿Lleva opacidad propia?
     pub fn con_alfa(&self) -> bool {
         self.smask.is_some() || self.mascara.is_some() || self.clave.is_some() || self.smask_dentro
@@ -195,7 +200,7 @@ impl Ref {
             return i;
         }
         let i = Arc::new(self.descomprime(doc, red, tw, th));
-        if self.id != 0 {
+        if self.id.0 != 0 {
             let mut c = doc.cachés.imagenes.lock().unwrap();
             let mut total: usize = c.values().map(|i| i.bytes()).sum::<usize>() + i.bytes();
             if total > CACHE {
@@ -218,7 +223,7 @@ impl Ref {
         if let Some(i) = self.hecha.lock().unwrap().as_ref().filter(|i| vale(i)) {
             return Some(i.clone());
         }
-        if self.id != 0 {
+        if self.id.0 != 0 {
             return doc.cachés.imagenes.lock().unwrap().get(&self.id).filter(|i| vale(i)).cloned();
         }
         None

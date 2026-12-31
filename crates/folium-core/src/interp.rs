@@ -30,7 +30,7 @@ pub struct Comun<'a> {
     doc: &'a Doc,
     formas: HashMap<(u64, u64), Arc<Lista>>,
     mascaras: HashMap<u64, Arc<Mascara>>,
-    imagenes: HashMap<u32, Option<Arc<image::Ref>>>,
+    imagenes: HashMap<(u32, u64), Option<Arc<image::Ref>>>,
     degradados: HashMap<u32, Option<Arc<Degradado>>>,
     capas: Capas,
     en_curso: Vec<u64>,
@@ -1450,11 +1450,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             if self.c.lector.is_some() {
                 return;
             }
-            let r = match self.c.imagenes.get(&s.id.0).filter(|_| s.id.0 != 0) {
+            let clave = (s.id.0, crate::color::marca(doc, &self.res));
+            let r = match self.c.imagenes.get(&clave).filter(|_| s.id.0 != 0) {
                 Some(r) => r.clone(),
                 None => {
                     let r = image::Ref::new(doc, s, &self.res).map(Arc::new);
-                    self.c.imagenes.insert(s.id.0, r.clone());
+                    self.c.imagenes.insert(clave, r.clone());
                     r
                 }
             };
@@ -1467,7 +1468,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
     fn imagen(&mut self, r: Arc<image::Ref>) {
         let caja = Rect::new(0.0, 0.0, 1.0, 1.0).con(&self.gs.ctm);
-        let e = self.estado(self.gs.af, self.gs.bm, self.gs.masc.clone());
+        let e = self.estado(self.gs.af, self.gs.bm, self.gs.masc.clone().filter(|_| !r.manda_la_suya()));
         let m = Box::new(self.gs.ctm);
         // las que miden menos de un píxel se ensanchan al dibujar, así que la caja va con holgura
         let caja = caja.crece(1e-6 * (caja.w() + caja.h()));

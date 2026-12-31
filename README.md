@@ -35,4 +35,5 @@ Los números de ahora y lo que falta están en [ESTADO.md](ESTADO.md).
 
 ## Licencias
 
-Lo que Folium lleva dentro de otros proyectos (fuentes, CMaps y tablas) está en [NOTICE](NOTICE).
+Folium es libre, con licencia [MIT](LICENSE). Lo que lleva dentro de otros proyectos (fuentes, CMaps y tablas) tiene las suyas,
+que están en [NOTICE](NOTICE).
