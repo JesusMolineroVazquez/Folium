@@ -385,6 +385,10 @@ fn cuenta(mut l: Lista) -> Arc<Lista> {
                 let p = if let Tinta::Mosaico(p) = &l.tintas[*tinta as usize] { p.l.peso } else { 0.0 };
                 1.0 + t.np as f64 * 0.05 + p
             }
+            Que::Rect { tinta, .. } => {
+                let p = if let Tinta::Mosaico(p) = &l.tintas[*tinta as usize] { p.l.peso } else { 0.0 };
+                1.2 + p
+            }
             Que::Glifos { de, a, .. } => (a - de) as f64,
             Que::Degradado { s, .. } => s.peso(),
             Que::Forma { l, .. } | Que::Grupo { l, .. } => {
@@ -415,6 +419,7 @@ fn cuenta(mut l: Lista) -> Arc<Lista> {
     l.items.shrink_to_fit();
     l.pts.shrink_to_fit();
     l.ops.shrink_to_fit();
+    l.rects.shrink_to_fit();
     Arc::new(l)
     
 }
@@ -591,29 +596,50 @@ impl<'a, 'b> Interp<'a, 'b> {
         if caja.vacio() || self.n_ocultas > 0 {
             return;
         }
-        let q = Path::rect(&r);
+        let mete_rect = |ops: &mut Vec<u8>, pts: &mut Vec<(f64, f64)>, q: &Rect| {
+            ops.extend_from_slice(&[crate::path::MUEVE, crate::path::LINEA, crate::path::LINEA, crate::path::LINEA, crate::path::CIERRA]);
+            pts.extend_from_slice(&[(q.x0, q.y0), (q.x1, q.y0), (q.x1, q.y1), (q.x0, q.y1)]);
+        };
         if let Some((i, n)) = self.rects {
             if i + 1 == self.l.items.len() && n < 200_000 {
                 let it = &mut self.l.items[i];
                 let c = de32(&it.caja);
                 let junto = c.crece(1e-3).corta(&caja);
-                if let (Que::Relleno { t, tinta: t2, .. }, false) = (&mut it.que, junto.vacio()) {
-                    if *t2 == tinta && it.clip == self.gs.clip && (t.o + t.no) as usize == self.l.ops.len() && (t.p + t.np) as usize == self.l.pts.len() {
-                        self.l.ops.extend_from_slice(&q.ops);
-                        self.l.pts.extend_from_slice(&q.p);
-                        t.no += q.ops.len() as u32;
-                        t.np += q.p.len() as u32;
-                        it.caja = caja32(&c.une(&caja));
-                        self.rects = Some((i, n + 1));
-                        return;
+                if !junto.vacio() && it.clip == self.gs.clip {
+                    match &mut it.que {
+                        Que::Rect { i: ri, tinta: t2 } if *t2 == tinta => {
+                            let r0 = self.l.rects[*ri as usize];
+                            if *ri as usize + 1 == self.l.rects.len() {
+                                self.l.rects.pop();
+                            }
+                            let o = self.l.ops.len() as u32;
+                            let p = self.l.pts.len() as u32;
+                            mete_rect(&mut self.l.ops, &mut self.l.pts, &r0);
+                            mete_rect(&mut self.l.ops, &mut self.l.pts, &r);
+                            let t = Trozo { o, no: 10, p, np: 8 };
+                            it.que = Que::Relleno { t, par: false, tinta, sueltos: true };
+                            it.caja = caja32(&c.une(&caja));
+                            self.rects = Some((i, n + 1));
+                            return;
+                        }
+                        Que::Relleno { t, tinta: t2, .. } if *t2 == tinta && (t.o + t.no) as usize == self.l.ops.len() && (t.p + t.np) as usize == self.l.pts.len() => {
+                            mete_rect(&mut self.l.ops, &mut self.l.pts, &r);
+                            t.no += 5;
+                            t.np += 4;
+                            it.caja = caja32(&c.une(&caja));
+                            self.rects = Some((i, n + 1));
+                            return;
+                        }
+                        _ => {}
                     }
                 }
             }
         }
-        let (t, _) = self.l.mete(&q, &M::ID);
+        let idx = self.l.rects.len() as u32;
+        self.l.rects.push(r);
         let e = self.estado(1.0, Mezcla::Normal, None);
         let _ = par;
-        self.emite(Que::Relleno { t, par: false, tinta, sueltos: true }, r, e);
+        self.emite(Que::Rect { i: idx, tinta }, r, e);
         self.rects = Some((self.l.items.len() - 1, 1));
     }
     /// Acaba un objeto de texto. Si es translúcido y hay letras que se pisan, cuenta como una sola figura (ISO 32000-1, 9.3.8).
@@ -681,6 +707,12 @@ impl<'a, 'b> Interp<'a, 'b> {
             match &mut i.que {
                 Que::Relleno { t, tinta: k, .. } => {
                     trozo(t, &mut l);
+                    tinta(k, &mut l);
+                }
+                Que::Rect { i: ri, tinta: k } => {
+                    let n = l.rects.len() as u32;
+                    l.rects.push(s.rects[*ri as usize]);
+                    *ri = n;
                     tinta(k, &mut l);
                 }
                 Que::Trazo { t, trazo, tinta: k } => {
@@ -855,6 +887,51 @@ impl<'a, 'b> Interp<'a, 'b> {
                     self.path.p.extend(h.path.p[p0..p].iter().map(|q| m.ap(q.0, q.1)));
                     (self.act, self.ini) = (act, ini);
                     (o0, p0) = (o, p);
+                    self.ops.clear();
+                }
+                Orden::Rect { r: [x, y, w, h], par } => {
+                    if freno::para_de_leer(self.c.cancela) || self.c.lector.is_some() {
+                        self.ops.clear();
+                        continue;
+                    }
+                    let m = self.gs.ctm;
+                    let directa = ((m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0))
+                        && x.is_finite()
+                        && y.is_finite()
+                        && w.is_finite()
+                        && h.is_finite();
+                    if self.path.ops.is_empty()
+                        && self.recorte.is_none()
+                        && directa
+                        && self.gs.af == 1.0
+                        && self.gs.bm == Mezcla::Normal
+                        && self.gs.masc.is_none()
+                    {
+                        self.act = (x, y);
+                        self.ini = (x, y);
+                        if self.n_ocultas == 0 {
+                            if let Some(tinta) = self.tinta(false) {
+                                let (p0, p1) = (m.ap(x, y), m.ap(x + w, y + h));
+                                let r = Rect::new(p0.0.min(p1.0), p0.1.min(p1.1), p0.0.max(p1.0), p0.1.max(p1.1));
+                                if !r.corta(&self.caja_clip()).vacio() {
+                                    self.rectangulo(r, par, tinta);
+                                }
+                            }
+                        }
+                    } else {
+                        for (i, (px, py)) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].into_iter().enumerate() {
+                            let q = m.ap(px, py);
+                            if i == 0 {
+                                self.path.mueve(q.0, q.1);
+                            } else {
+                                self.path.linea(q.0, q.1);
+                            }
+                        }
+                        self.path.cierra();
+                        self.act = (x, y);
+                        self.ini = (x, y);
+                        self.cierra_path(Some(par), false);
+                    }
                     self.ops.clear();
                 }
                 Orden::Op { k, n } => {

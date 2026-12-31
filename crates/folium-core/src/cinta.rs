@@ -20,6 +20,8 @@ pub const OPERANDOS: usize = 4096;
 pub enum Orden {
     /// Trozo de trazado que empieza por `m` o `re`: hasta dónde llega en las listas del bloque, el punto actual y el inicial.
     Traza { o: u32, p: u32, act: (f64, f64), ini: (f64, f64) },
+    /// Un solo `re` seguido de `f`, `F` o `f*`.
+    Rect { r: [f64; 4], par: bool },
     /// Operador, y cuántos operandos lleva.
     Op { k: [u8; 4], n: u32 },
 }
@@ -54,13 +56,13 @@ impl Bloque {
 pub fn trocea(d: &[u8]) -> Hecho {
     let mut h = Hecho::default();
     let mut lx = Lexer::new(d, 0);
-    // el trazado que se está juntando: dónde empieza, el punto actual y el inicial
-    let mut traza: Option<(usize, (f64, f64), (f64, f64))> = None;
+    // el trazado que se está juntando: dónde empieza (ops, pts), el punto actual, el inicial y si es un único `re`
+    let mut traza: Option<(usize, usize, (f64, f64), (f64, f64), Option<[f64; 4]>)> = None;
     // operandos que aún no son de nadie, y hasta dónde está todo en orden
     let (mut pend, mut bien) = (0usize, 0usize);
     macro_rules! cierra {
         () => {
-            if let Some((_, act, ini)) = traza.take() {
+            if let Some((_, _, act, ini, _)) = traza.take() {
                 h.ordenes.push(Orden::Traza { o: h.path.ops.len() as u32, p: h.path.p.len() as u32, act, ini });
             }
         };
@@ -83,6 +85,16 @@ pub fn trocea(d: &[u8]) -> Hecho {
                     b"null" => h.objs.push(Obj::Null),
                     _ => {
                         if !traza_con(k, &mut h, pend, &mut traza) {
+                            if n == 0 && matches!(k, b"f" | b"F" | b"f*") {
+                                if let Some((o0, p0, _, _, Some(r))) = traza {
+                                    traza = None;
+                                    h.path.ops.truncate(o0);
+                                    h.path.p.truncate(p0);
+                                    h.ordenes.push(Orden::Rect { r, par: k == b"f*" });
+                                    bien = lx.p;
+                                    continue;
+                                }
+                            }
                             cierra!();
                             let mut c = [0u8; 4];
                             if k.len() <= 4 {
@@ -121,7 +133,7 @@ pub fn trocea(d: &[u8]) -> Hecho {
 /// Si `k` es un operador de trazado con sus números y se puede hacer sin saber nada de lo anterior, lo añade.
 #[inline(always)]
 #[allow(clippy::type_complexity)]
-fn traza_con(k: &[u8], h: &mut Hecho, pend: usize, traza: &mut Option<(usize, (f64, f64), (f64, f64))>) -> bool {
+fn traza_con(k: &[u8], h: &mut Hecho, pend: usize, traza: &mut Option<(usize, usize, (f64, f64), (f64, f64), Option<[f64; 4]>)>) -> bool {
     let n = match k {
         b"m" | b"l" => 2,
         b"c" => 6,
@@ -143,7 +155,8 @@ fn traza_con(k: &[u8], h: &mut Hecho, pend: usize, traza: &mut Option<(usize, (f
     }
     h.objs.truncate(pend);
     let (ops, p) = (&mut h.path.ops, &mut h.path.p);
-    let t = traza.get_or_insert((ops.len(), (0.0, 0.0), (0.0, 0.0)));
+    let nuevo = traza.is_none();
+    let t = traza.get_or_insert((ops.len(), p.len(), (0.0, 0.0), (0.0, 0.0), None));
     // dos `m` seguidos: vale el último
     let mueve = |ops: &mut Vec<u8>, p: &mut Vec<(f64, f64)>, q| {
         if ops.len() > t.0 && ops.last() == Some(&MUEVE) {
@@ -154,38 +167,42 @@ fn traza_con(k: &[u8], h: &mut Hecho, pend: usize, traza: &mut Option<(usize, (f
         p.push(q);
     };
     let q = (v[0], v[1]);
+    t.4 = None;
     match k {
         b"m" => {
             mueve(ops, p, q);
-            (t.1, t.2) = (q, q);
+            (t.2, t.3) = (q, q);
         }
         b"l" => {
             ops.push(LINEA);
             p.push(q);
-            t.1 = q;
+            t.2 = q;
         }
         b"re" => {
             let (x, y, w, h) = (v[0], v[1], v[2], v[3]);
             mueve(ops, p, q);
             ops.extend_from_slice(&[LINEA, LINEA, LINEA, CIERRA]);
             p.extend_from_slice(&[(x + w, y), (x + w, y + h), (x, y + h)]);
-            (t.1, t.2) = (q, q);
+            (t.2, t.3) = (q, q);
+            if nuevo {
+                t.4 = Some([x, y, w, h]);
+            }
         }
         b"h" => {
             if ops.last() != Some(&CIERRA) {
                 ops.push(CIERRA);
             }
-            t.1 = t.2;
+            t.2 = t.3;
         }
         _ => {
             let c = match k {
                 b"c" => [q, (v[2], v[3]), (v[4], v[5])],
-                b"v" => [t.1, q, (v[2], v[3])],
+                b"v" => [t.2, q, (v[2], v[3])],
                 _ => [q, (v[2], v[3]), (v[2], v[3])],
             };
             ops.push(CURVA);
             p.extend_from_slice(&c);
-            t.1 = c[2];
+            t.2 = c[2];
         }
     }
     true
@@ -416,5 +433,23 @@ mod pruebas {
         assert_eq!((c.en, c.sigue, h.ordenes.len()), (1, false, 1));
         // una línea sin su `m`: que lo resuelva quien sepa qué había antes
         assert!(matches!(trocea(b"1 2 l\n").ordenes[..], [Orden::Op { n: 2, .. }]));
+    }
+    #[test]
+    fn rect_suelto_en_orden() {
+        let h = trocea(b"0 g 1 2 30 0.25 re f 5 6 7 8 re f*");
+        assert!(h.path.ops.is_empty());
+        assert!(matches!(
+            h.ordenes[..],
+            [
+                Orden::Op { n: 1, .. },
+                Orden::Rect { r: [1.0, 2.0, 30.0, 0.25], par: false },
+                Orden::Rect { r: [5.0, 6.0, 7.0, 8.0], par: true },
+            ]
+        ));
+        // dos `re` seguidos o un `re S` siguen yendo como trazado
+        let h = trocea(b"1 2 3 4 re 5 6 7 8 re f");
+        assert!(matches!(h.ordenes[..], [Orden::Traza { .. }, Orden::Op { .. }]));
+        let h = trocea(b"1 2 3 4 re S");
+        assert!(matches!(h.ordenes[..], [Orden::Traza { .. }, Orden::Op { .. }]));
     }
 }

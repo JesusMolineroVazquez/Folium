@@ -311,14 +311,21 @@ fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize,
 }
 /// ¿Es un rectángulo opaco que tapa todo lo que se está pintando? Lo de antes no hace falta dibujarlo.
 fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
-    let Que::Relleno { t, tinta, .. } = &it.que else { return false };
+    let tinta = match &it.que {
+        Que::Rect { tinta, .. } | Que::Relleno { tinta, .. } => *tinta,
+        _ => return false,
+    };
     let r = base.ir.f();
     let entero = |q: Rect| q.x0 <= r.x0 && q.y0 <= r.y0 && q.x1 >= r.x1 && q.y1 >= r.y1;
     entero(de32(&it.caja).con(m))
         && m.recta()
-        && matches!(l.tintas[*tinta as usize], Tinta::Color(_))
+        && matches!(l.tintas[tinta as usize], Tinta::Color(_))
         && l.estados[it.est as usize].llano()
-        && l.tz(t).como_rect().is_some_and(|q| entero(q.con(m)))
+        && match &it.que {
+            Que::Rect { i, .. } => entero(l.rects[*i as usize].con(m)),
+            Que::Relleno { t, .. } => l.tz(t).como_rect().is_some_and(|q| entero(q.con(m))),
+            _ => false,
+        }
         && {
             let mut k = it.clip;
             loop {
@@ -336,7 +343,7 @@ fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
 /// Lo que se sale de su caja al dibujarse: los trazos finos y las imágenes minúsculas se ven aunque midan menos de un píxel. `px`: lo que mide un píxel de la página.
 fn holgura(q: &Que, r: &Rect, px: f64) -> Rect {
     match q {
-        Que::Relleno { .. } | Que::Glifos { .. } | Que::Degradado { .. } => *r,
+        Que::Relleno { .. } | Que::Rect { .. } | Que::Glifos { .. } | Que::Degradado { .. } => *r,
         _ => r.crece(px),
     }
 }
@@ -678,6 +685,27 @@ impl<'a> Pintor<'a> {
                 self.cubre(p, m, *par, *sueltos, r);
                 self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, 1.0, capa);
             }
+            Que::Rect { i, tinta } => {
+                let qr = l.rects[*i as usize];
+                if m.recta() {
+                    let mut q = qr.con(m);
+                    if self.exacto == 0 {
+                        if let Some(y) = crate::path::raya(&q, self.menudo) {
+                            q = y;
+                            rec.r = rec.r.en_pasos(self.menudo);
+                        }
+                    }
+                    let q = q.corta(&rec.r);
+                    if !q.vacio() {
+                        let rec = Recorte { r: q, ir: rec.ir, m: rec.m };
+                        self.pinta_rect(&rec, r, &l.tintas[*tinta as usize], m, est, capa);
+                    }
+                    return;
+                }
+                let p = Path::rect(&qr);
+                self.cubre(p.t(), m, false, true, r);
+                self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, 1.0, capa);
+            }
             Que::Trazo { t, trazo, tinta } => {
                 let (tr, n) = &l.trazos[*trazo as usize];
                 let (o, raya) = self.cubre_trazo(l.tz(t), m, tr, &n.por(&m.lineal()), r);
@@ -781,12 +809,23 @@ impl<'a> Pintor<'a> {
     /// Un relleno liso y opaco de todo lo que deja el recorte: se pinta el borde, y lo de dentro queda pendiente.
     #[allow(clippy::too_many_arguments)]
     fn perezoso(&mut self, l: &Lista, it: &Item, m: &M, rec: &Recorte, r: IRect, est: &Estado, capa: &mut Capa) -> bool {
-        let (Que::Relleno { t, tinta, .. }, Some(k)) = (&it.que, &rec.m) else { return false };
-        let Tinta::Color(c) = &l.tintas[*tinta as usize] else { return false };
+        let Some(k) = &rec.m else { return false };
+        let tinta = match &it.que {
+            Que::Rect { tinta, .. } | Que::Relleno { tinta, .. } => *tinta,
+            _ => return false,
+        };
+        let Tinta::Color(c) = &l.tintas[tinta as usize] else { return false };
         if k.f.is_empty() || !est.llano() || capa.ko || capa.forma.is_some() || !m.recta() {
             return false;
         }
-        let Some(q) = l.tz(t).como_rect() else { return false };
+        let q = match &it.que {
+            Que::Rect { i, .. } => l.rects[*i as usize],
+            Que::Relleno { t, .. } => {
+                let Some(q) = l.tz(t).como_rect() else { return false };
+                q
+            }
+            _ => return false,
+        };
         let (q, f) = (q.con(m).corta(&rec.r), r.f());
         if q.x0 > f.x0 || q.y0 > f.y0 || q.x1 < f.x1 || q.y1 < f.y1 {
             return false;
@@ -1002,6 +1041,12 @@ impl<'a> Pintor<'a> {
         let r = r.corta(&rec.r.enteros());
         if r.vacio() {
             return;
+        }
+        if let Tinta::Color(c) = t {
+            if rec.m.is_none() && est.llano() && !capa.ko && capa.forma.is_none() {
+                pinta_rect_solido(capa, &rec.r, r, *c);
+                return;
+            }
         }
         let tmp;
         let src = match t {
@@ -1976,3 +2021,134 @@ fn con_sat(c: Rgb, s: f32) -> Rgb {
     }
     c.map(|v| (v - n) * s / (x - n))
 }
+
+/// Pinta un rectángulo sólido y opaco en modo normal sin máscara, equivalente píxel a píxel a `Recorte::aplica` + `compon`.
+fn pinta_rect_solido(capa: &mut Capa, q: &Rect, r: IRect, c: Rgb) {
+    let w = capa.r.w();
+    let rw = r.w();
+    let s = [c[0], c[1], c[2], 1.0];
+    let x0 = r.x0 as f64;
+    let x1 = r.x1 as f64;
+    let mut ix0 = 0usize;
+    if q.x0 > x0 {
+        while ix0 < rw && ((x0 + ix0 as f64 + 1.0 - q.x0) as f32) < 1.0 {
+            ix0 += 1;
+        }
+    }
+    let mut ix1 = rw;
+    if q.x1 < x1 {
+        while ix1 > 0 && ((q.x1 - (x0 + (ix1 - 1) as f64)) as f32) < 1.0 {
+            ix1 -= 1;
+        }
+    }
+    // `compon` rellena bloques completos de 8 cuando todos tienen cobertura 1.0
+    let fill_a = if ix0 > 0 { ix0.next_multiple_of(8).min(rw) } else { 0 };
+    let fill_b = if ix1 < rw { ix1 & !7 } else { rw };
+    let dx = (r.x0 - capa.r.x0) as usize;
+    let mezcla_px = |p: &mut Px, k: f32, medios: &mut u64| {
+        if k > 0.004 && k < 0.996 {
+            *medios += 1;
+        }
+        for t in 0..4 {
+            p[t] += (s[t] - p[t]) * k;
+        }
+    };
+    for y in r.y0..r.y1 {
+        let ky = (q.y1.min(y as f64 + 1.0) - q.y0.max(y as f64)) as f32;
+        let ky = if ky < 0.9999 { ky.max(0.0) } else { 1.0 };
+        let px = &mut capa.px[(y - capa.r.y0) as usize * w + dx..][..rw];
+        if ix0 <= ix1 {
+            for (i, p) in px[..ix0].iter_mut().enumerate() {
+                let k = ky * ((x0 + i as f64 + 1.0 - q.x0) as f32).max(0.0);
+                mezcla_px(p, k, &mut capa.medios);
+            }
+            if ix0 < ix1 {
+                if ky == 1.0 {
+                    if fill_a < fill_b {
+                        for p in &mut px[ix0..fill_a] {
+                            for t in 0..4 {
+                                p[t] += s[t] - p[t];
+                            }
+                        }
+                        px[fill_a..fill_b].fill(s);
+                        for p in &mut px[fill_b..ix1] {
+                            for t in 0..4 {
+                                p[t] += s[t] - p[t];
+                            }
+                        }
+                    } else {
+                        for p in &mut px[ix0..ix1] {
+                            for t in 0..4 {
+                                p[t] += s[t] - p[t];
+                            }
+                        }
+                    }
+                } else {
+                    if ky > 0.004 && ky < 0.996 {
+                        capa.medios += (ix1 - ix0) as u64;
+                    }
+                    for p in &mut px[ix0..ix1] {
+                        for t in 0..4 {
+                            p[t] += (s[t] - p[t]) * ky;
+                        }
+                    }
+                }
+            }
+            for (j, p) in px[ix1..].iter_mut().enumerate() {
+                let i = ix1 + j;
+                let k = ky * ((q.x1 - (x0 + i as f64)) as f32).max(0.0);
+                mezcla_px(p, k, &mut capa.medios);
+            }
+        } else {
+            for (i, p) in px.iter_mut().enumerate() {
+                let mut k = ky;
+                if i < ix0 {
+                    k *= ((x0 + i as f64 + 1.0 - q.x0) as f32).max(0.0);
+                }
+                if i >= ix1 {
+                    k *= ((q.x1 - (x0 + i as f64)) as f32).max(0.0);
+                }
+                mezcla_px(p, k, &mut capa.medios);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinta_rect_solido_identico_a_compon() {
+        let base = IRect::new(0, 0, 32, 32);
+        let casos = [
+            Rect::new(2.0, 3.0, 20.0, 18.0),
+            Rect::new(2.3, 3.7, 20.6, 18.2),
+            Rect::new(4.2, 10.4, 28.8, 10.65),
+            Rect::new(15.2, 1.3, 15.45, 29.7),
+            Rect::new(7.2, 8.3, 7.6, 8.7),
+            Rect::new(9.7, 9.7, 10.3, 10.3),
+            Rect::new(0.0, 0.0, 32.0, 0.99995),
+        ];
+        for color in [[0.23f32, 0.57, 0.81], [0.1, 0.9, 0.7]] {
+            for q in casos {
+                let r = base.corta(&q.enteros());
+                let mut c1 = Capa { r: base, px: vec![[1.0, 1.0, 1.0, 1.0]; base.area()], fondo: None, ko: false, forma: None, pend: vec![], medios: 0 };
+                let mut c2 = Capa { r: base, px: c1.px.clone(), fondo: None, ko: false, forma: None, pend: vec![], medios: 0 };
+                pinta_rect_solido(&mut c1, &q, r, color);
+                let rec = Recorte { r: q, ir: base, m: None };
+                let src = Fuente::Solido(color);
+                let mut fila = Vec::new();
+                for y in r.y0..r.y1 {
+                    fila.clear();
+                    fila.resize(r.w(), 1.0);
+                    rec.aplica(y, r.x0, &mut fila);
+                    compon(&mut c2, y, r.x0, &fila, &src, 1.0, Mezcla::Normal);
+                }
+                assert_eq!(c1.medios, c2.medios, "medios distintos para {q:?}");
+                assert_eq!(c1.px, c2.px, "f32 distintos para {q:?} color={color:?}");
+            }
+        }
+    }
+}
+
