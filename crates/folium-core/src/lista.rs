@@ -50,7 +50,8 @@ pub struct Item {
     pub caja: [f32; 4],
 }
 pub enum Que {
-    Relleno { t: Trozo, par: bool, tinta: u32 },
+    /// Con `sueltos`, son rectángulos que venían por separado.
+    Relleno { t: Trozo, par: bool, tinta: u32, sueltos: bool },
     Trazo { t: Trozo, trazo: u32, tinta: u32 },
     Glifos { f: Arc<Fuente>, m: [f32; 4], de: u32, a: u32, tinta: u32 },
     Imagen { r: Arc<image::Ref>, m: Box<M> },

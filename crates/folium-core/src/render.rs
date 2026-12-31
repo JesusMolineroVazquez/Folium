@@ -531,7 +531,7 @@ impl<'a> Pintor<'a> {
         if ir.vacio() {
             return vacio;
         }
-        self.cubre(p.t(), m, par, ir);
+        self.cubre(p.t(), m, par, false, ir);
         let Some(rc) = a.m else {
             let w = ir.w();
             let mut d = vec![0.0; ir.area()];
@@ -584,11 +584,11 @@ impl<'a> Pintor<'a> {
         Recorte { r: a.r, ir, m: Some(Rc::new(k)) }
     }
     /// Cobertura de un trazado relleno, en `self.cob`.
-    fn cubre(&mut self, p: crate::path::Tz, m: &M, par: bool, r: IRect) {
+    fn cubre(&mut self, p: crate::path::Tz, m: &M, par: bool, sueltos: bool, r: IRect) {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
         a.v.clear();
-        match if self.exacto == 0 && m.recta() { p.con_rayas(m, self.menudo) } else { None } {
+        match if sueltos && self.exacto == 0 && m.recta() { p.con_rayas(m, self.menudo) } else { None } {
             Some(p) => a.relleno(p.t(), &M::ID, 0.1),
             None => a.relleno(p, m, 0.1),
         }
@@ -640,7 +640,7 @@ impl<'a> Pintor<'a> {
             rec = self.con_mascara(&rec, ms, m, r);
         }
         match &it.que {
-            Que::Relleno { t, par, tinta } => {
+            Que::Relleno { t, par, tinta, sueltos } => {
                 let p = l.tz(t);
                 if m.recta() {
                     if let Some(q) = p.como_rect() {
@@ -660,7 +660,7 @@ impl<'a> Pintor<'a> {
                         return;
                     }
                 }
-                self.cubre(p, m, *par, r);
+                self.cubre(p, m, *par, *sueltos, r);
                 self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, 1.0, capa);
             }
             Que::Trazo { t, trazo, tinta } => {
@@ -1262,7 +1262,7 @@ impl<'a> Pintor<'a> {
                 let mt = M::new(l.a * k, l.b * k, l.c, l.d, q.0, q.1);
                 let c = gl.caja.con(&mt).enteros().corta(&r);
                 if !c.vacio() {
-                    self.cubre(gl.path.t(), &mt, false, c);
+                    self.cubre(gl.path.t(), &mt, false, false, c);
                     self.pinta_cob(rec, t, m, est, 1.0, capa);
                 }
             }
@@ -1292,7 +1292,7 @@ impl<'a> Pintor<'a> {
                     let c = gl.caja.con(&mt).enteros();
                     let mut d = vec![0u8; c.area()];
                     if c.area() > 0 {
-                        self.cubre(gl.path.t(), &mt, false, c);
+                        self.cubre(gl.path.t(), &mt, false, false, c);
                         for y in 0..c.h() {
                             let (a, b, k) = self.cob.fila(y);
                             for (o, k) in d[y * c.w() + a..y * c.w() + b.max(a)].iter_mut().zip(k) {

@@ -498,7 +498,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let (t, _) = self.l.mete(p, &M::ID);
         let e = self.estado(if trazo { self.gs.as_ } else { self.gs.af }, bm, masc);
-        let que = if trazo { Que::Trazo { t, trazo: self.trazo(), tinta } } else { Que::Relleno { t, par: relleno.unwrap_or(false), tinta } };
+        let que = if trazo { Que::Trazo { t, trazo: self.trazo(), tinta } } else { Que::Relleno { t, par: relleno.unwrap_or(false), tinta, sueltos: false } };
         self.emite(que, caja, e);
     }
     /// Un rectángulo opaco. Los que van seguidos, del mismo color y pegados, se juntan en un solo trazado: sin rendijas entre ellos
@@ -530,7 +530,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let (t, _) = self.l.mete(&q, &M::ID);
         let e = self.estado(1.0, Mezcla::Normal, None);
         let _ = par;
-        self.emite(Que::Relleno { t, par: false, tinta }, r, e);
+        self.emite(Que::Relleno { t, par: false, tinta, sueltos: true }, r, e);
         self.rects = Some((self.l.items.len() - 1, 1));
     }
     /// Acaba un objeto de texto. Si es translúcido y hay letras que se pisan, cuenta como una sola figura (ISO 32000-1, 9.3.8).
