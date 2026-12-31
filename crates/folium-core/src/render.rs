@@ -164,6 +164,7 @@ fn glifos() -> &'static CacheGlifos {
 }
 /// Lo más que ocupa cada una de las 16 partes de la caché de glifos.
 const TOPE_GLIFOS: usize = 2 << 20;
+const MIOS: usize = 1024;
 
 /// Cuántas veces de media se pinta a medias cada píxel de una baldosa para volver a dibujarla con varios puntos por píxel. En las
 /// páginas corrientes no llega; y si pasa, es una maraña en la que no se distinguen los bordes.
@@ -354,7 +355,10 @@ struct Pintor<'a> {
     ras: Raster,
     cob: Cob,
     segs: Vec<crate::path::Seg>,
+    bits: Vec<u64>,
     libres: Vec<Vec<Px>>,
+    /// Los últimos glifos que ha puesto este hilo.
+    mios: Vec<Option<(ClaveGlifo, Arc<CobGlifo>)>>,
     fila: Vec<f32>,
     masc: Vec<((usize, [u64; 6]), Rc<Masc>)>,
     baldosa: usize,
@@ -380,7 +384,7 @@ const HECHOS: usize = 40;
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
     }
     /// ¿Es al menos la segunda vez que sale esta lista en este sitio? La primera no se guarda: casi nunca se repite.
     fn repetida(&mut self, l: &Lista, m: &M, r: IRect) -> bool {
@@ -598,6 +602,7 @@ impl<'a> Pintor<'a> {
     fn cubre_trazo(&mut self, p: crate::path::Tz, mp: &M, t: &Trazo, m: &M, r: IRect) -> (f32, bool) {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
+        a.hueco = std::mem::take(&mut self.bits);
         a.v.clear();
         let (e, z) = (m.estira().0, self.menudo);
         let ancho = t.ancho.abs() * e;
@@ -610,7 +615,16 @@ impl<'a> Pintor<'a> {
             }
             None => contorno(p, mp, t, m, if ancho < 0.01 * z { z } else { 0.0 }, &mut a),
         };
-        self.ras.rellena(&a.v, false, r, &mut self.cob);
+        match a.tapado {
+            Some(t) => {
+                self.cob.de_bits(&t);
+                self.bits = t.d;
+            }
+            None => {
+                self.ras.rellena(&a.v, false, r, &mut self.cob);
+                self.bits = a.hueco;
+            }
+        }
         self.segs = a.v;
         (o as f32, raya)
     }
@@ -1271,6 +1285,8 @@ impl<'a> Pintor<'a> {
         let src = Fuente::Solido(solido.unwrap());
         let lm = [l.a, l.b, l.c, l.d].map(|x| (x as f32).to_bits());
         let mut fila = std::mem::take(&mut self.fila);
+        let mut mios = std::mem::take(&mut self.mios);
+        mios.resize(MIOS, None);
         const Q: f64 = 4.0;
         for p in v {
             let q = m.ap(p.x, p.y);
@@ -1281,6 +1297,10 @@ impl<'a> Pintor<'a> {
             let (ex, ey) = ((qx / Q).floor(), (qy / Q).floor());
             let (fx, fy) = (qx - ex * Q, qy - ey * Q);
             let clave: ClaveGlifo = (f.id, p.gid, lm, p.ex.to_bits(), (fx * Q + fy) as u8);
+            // primero los que acaba de usar este hilo, sin esperar a los demás
+            let mio = &mut mios[(p.gid as usize ^ f.id.wrapping_mul(37) ^ (clave.4 as usize) << 6) % MIOS];
+            let vale = mio.as_ref().is_some_and(|m| m.0 == clave);
+            if !vale {
             let parte = &glifos().m[(p.gid as usize ^ f.id ^ clave.4 as usize) & 15];
             let hecho = parte.lock().unwrap().0.get(&clave).cloned();
             let g = match hecho {
@@ -1300,7 +1320,9 @@ impl<'a> Pintor<'a> {
                             }
                         }
                     }
-                    let g = Arc::new(CobGlifo { x: c.x0, y: c.y0, w: c.w(), d });
+                    // si no llega a verse nada, no hay nada que poner
+                    let w = if d.iter().all(|x| *x == 0) { 0 } else { c.w() };
+                    let g = Arc::new(CobGlifo { x: c.x0, y: c.y0, w, d });
                     let mut h = parte.lock().unwrap();
                     h.1 += g.d.len() + 128;
                     if h.1 > TOPE_GLIFOS {
@@ -1311,6 +1333,9 @@ impl<'a> Pintor<'a> {
                     g
                 }
             };
+            *mio = Some((clave, g));
+            }
+            let g = &mio.as_ref().unwrap().1;
             if g.w == 0 {
                 continue;
             }
@@ -1327,6 +1352,7 @@ impl<'a> Pintor<'a> {
                 compon(capa, yy, c.x0, &fila, &src, est.alfa, est.mezcla);
             }
         }
+        self.mios = mios;
         self.fila = fila;
     }
 

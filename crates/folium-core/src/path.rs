@@ -371,10 +371,14 @@ pub struct Aristas {
     pub caja: Rect,
     /// En trazados con millones de puntos, los últimos vistos: los que se repiten se apuntan una sola vez.
     vistos: Vec<Seg>,
+    /// Donde se pintan directamente las piezas de un trazo que tiene muchísimas.
+    pub tapado: Option<Tapado>,
+    /// La memoria para lo anterior.
+    pub hueco: Vec<u64>,
 }
 impl Aristas {
     pub fn new(r: Rect) -> Self {
-        Aristas { v: vec![], r, caja: Rect::NADA, vistos: vec![] }
+        Aristas { v: vec![], r, caja: Rect::NADA, vistos: vec![], tapado: None, hueco: vec![] }
     }
     #[inline(always)]
     pub fn seg(&mut self, a: (f64, f64), b: (f64, f64)) {
@@ -587,7 +591,8 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
     // en un trazo tan fino, lo que añade una esquina no llega a una milésima de píxel
     let rp = ancho * smax / 2.0;
     let hilo = rp * rp * if t.union == 0 { t.inglete.max(1.0) } else { 1.0 } < 1e-3 && guion.is_empty();
-    let mut s = Trazador { r, t, md, id: conf, tol: tol_disco, hilo, out };
+    let cos2 = (2.0 * Trazador::paso(tol_disco, r)).min(3.0).cos();
+    let mut s = Trazador { r, t, md, id: conf, tol: tol_disco, hilo, cos2, out, m: Memoria::default() };
     // lo que se ve, en el espacio de trabajo
     let vis = {
         let g = r * t.inglete.max(1.5) + 2.0 / if conf { 1.0 } else { smin.max(1e-12) };
@@ -601,6 +606,12 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
         }
     };
     let fase = t.fase * esc;
+    let mut n = 0;
+    p.visibles(&mu, &vis, |t| n += t.p.len());
+    if n > MUCHAS_PIEZAS {
+        let v = std::mem::take(&mut s.out.hueco);
+        s.out.tapado = Some(Tapado::new(s.out.r.enteros(), v));
+    }
     p.visibles(&mu, &vis, |t| {
         t.polilineas(&mu, tol, |v, cerrado, esq| {
             if guion.is_empty() {
@@ -826,6 +837,114 @@ fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64,
     }
 }
 
+/// Con más puntos que estos a la vista en una baldosa, las piezas de un trazo se pintan una a una en un mapa de bits.
+const MUCHAS_PIEZAS: usize = 30_000;
+
+/// Como `hypot`, que tarda cinco veces más por si los números son extremos.
+#[inline(always)]
+fn largo(x: f64, y: f64) -> f64 {
+    let q = x * x + y * y;
+    if q > 1e-200 && q < 1e200 { q.sqrt() } else { x.hypot(y) }
+}
+/// `f64::min` y `f64::max` se cuidan de los NaN, y eso cuesta.
+#[inline(always)]
+fn menor(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
+}
+#[inline(always)]
+fn mayor(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
+
+/// La unión de muchísimas piezas convexas: cada una se pinta en un mapa de bits con 8 líneas por píxel y 64 columnas. Lo que tarda
+/// solo depende de cuántas son, no de cómo se crucen.
+pub struct Tapado {
+    pub r: IRect,
+    pub d: Vec<u64>,
+}
+impl Tapado {
+    pub const LINEAS: usize = 8;
+    fn new(r: IRect, mut d: Vec<u64>) -> Self {
+        d.clear();
+        d.resize(r.area() * Self::LINEAS, 0);
+        Tapado { r, d }
+    }
+    fn convexo(&mut self, v: &[P]) {
+        let (ox, oy) = (self.r.x0 as f64, self.r.y0 as f64);
+        let (mut y0, mut y1, mut x0, mut x1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for p in v {
+            y0 = menor(y0, p.1);
+            y1 = mayor(y1, p.1);
+            x0 = menor(x0, p.0);
+            x1 = mayor(x1, p.0);
+        }
+        let h = self.r.h() * Self::LINEAS;
+        const L: f64 = Tapado::LINEAS as f64;
+        if !(x1 > ox && x0 < self.r.x1 as f64 && (x1 - x0 + y1 - y0).is_finite()) {
+            return;
+        }
+        // las líneas pasan por (i + 0,5) / 8; al convertir a entero, lo negativo se queda en cero
+        let linea = |y: f64| (((y - oy) * L + 0.5) as usize).min(h);
+        let (a, b) = (linea(y0), linea(y1));
+        if a >= b {
+            return;
+        }
+        if let [p, q, s, t] = v {
+            // lo más corriente: un rectángulo derecho
+            if p.0 == q.0 && q.1 == s.1 && s.0 == t.0 && t.1 == p.1 || p.1 == q.1 && q.0 == s.0 && s.1 == t.1 && t.0 == p.0 {
+                self.pinta(a, (a..b).map(|_| (x0, x1)));
+                return;
+            }
+        }
+        let mut poco = [(f64::MAX, f64::MIN); 24];
+        let mut mucho = vec![];
+        let corte = if b - a <= poco.len() {
+            &mut poco[..b - a]
+        } else {
+            mucho.resize(b - a, (f64::MAX, f64::MIN));
+            &mut mucho[..]
+        };
+        let mut p = v[v.len() - 1];
+        for &q in v {
+            let (s, t) = if p.1 < q.1 { (p, q) } else { (q, p) };
+            p = q;
+            let (i, j) = (linea(s.1), linea(t.1));
+            if i >= j {
+                continue;
+            }
+            let k = (t.0 - s.0) / (t.1 - s.1);
+            for i in i..j {
+                let x = s.0 + (oy + (i as f64 + 0.5) * (1.0 / L) - s.1) * k;
+                let c = &mut corte[i - a];
+                c.0 = menor(c.0, x);
+                c.1 = mayor(c.1, x);
+            }
+        }
+        self.pinta(a, corte.iter().copied());
+    }
+    /// Un tramo en cada línea, desde la `a`.
+    #[inline(always)]
+    fn pinta(&mut self, a: usize, v: impl Iterator<Item = (f64, f64)>) {
+        let (w, ox) = (self.r.w(), self.r.x0 as f64);
+        let col = |x: f64| (((x - ox) * 64.0 + 0.5) as usize).min(w * 64);
+        for (f, (x0, x1)) in self.d[a * w..].chunks_exact_mut(w).zip(v) {
+            let (u, v) = (col(x0), col(x1));
+            if u >= v {
+                continue;
+            }
+            let (i, j) = (u / 64, (v - 1) / 64);
+            let (m, n) = (!0u64 << (u % 64), !0u64 >> (63 - (v - 1) % 64));
+            if i == j {
+                f[i] |= m & n;
+            } else {
+                f[i] |= m;
+                f[i + 1..j].fill(!0);
+                f[j] |= n;
+            }
+        }
+    }
+}
+
 struct Trazador<'a, 'b> {
     r: f64,
     t: &'b Trazo,
@@ -833,9 +952,22 @@ struct Trazador<'a, 'b> {
     id: bool,
     tol: f64,
     hilo: bool,
+    /// El coseno del giro que cabe en un arco de dos trozos.
+    cos2: f64,
     out: &'a mut Aristas,
+    m: Memoria,
 }
 type P = (f64, f64);
+/// Listas que se vuelven a usar de un subtrazado a otro.
+#[derive(Default)]
+struct Memoria {
+    p: Vec<P>,
+    e: Vec<bool>,
+    dir: Vec<P>,
+    lar: Vec<f64>,
+    izq: Vec<P>,
+    der: Vec<P>,
+}
 impl Trazador<'_, '_> {
     fn pon(&mut self, v: &mut [P]) {
         if !self.id {
@@ -843,11 +975,27 @@ impl Trazador<'_, '_> {
                 *p = self.md.ap(p.0, p.1);
             }
         }
-        self.out.convexo(v);
+        match &mut self.out.tapado {
+            Some(t) => t.convexo(v),
+            None => self.out.convexo(v),
+        }
+    }
+    /// Una tira: los puntos de un borde y, de vuelta, los del otro.
+    fn tira(&mut self, v: &mut [P]) {
+        let n = v.len();
+        if n <= 4 || self.out.tapado.is_none() {
+            return self.pon(v);
+        }
+        for i in 0..n / 2 - 1 {
+            self.pon(&mut [v[i], v[i + 1], v[n - 2 - i], v[n - 1 - i]]);
+        }
+    }
+    fn paso(tol: f64, r: f64) -> f64 {
+        2.0 * (1.0 - (tol / r).min(1.0)).acos().max(0.05)
     }
     fn arco(&mut self, c: P, a0: f64, giro: f64) {
         let r = self.r;
-        let paso = 2.0 * (1.0 - (self.tol / r).min(1.0)).acos().max(0.05);
+        let paso = Self::paso(self.tol, r);
         let n = ((giro.abs() / paso).ceil() as usize).clamp(2, 200);
         let mut v = Vec::with_capacity(n + 2);
         let entero = giro.abs() > 6.28;
@@ -886,6 +1034,14 @@ impl Trazador<'_, '_> {
                 self.pon(&mut [p, (p.0 + n1.0, p.1 + n1.1), (p.0 + n2.0, p.1 + n2.1)]);
                 return;
             }
+            if cos > self.cos2 && (esquina || cos < 0.955) {
+                // un arco de dos trozos: el punto del medio sale sin trigonometría
+                let n1 = (-d1.1 * r * lado, d1.0 * r * lado);
+                let n2 = (-d2.1 * r * lado, d2.0 * r * lado);
+                let k = 1.0 / (2.0 + 2.0 * cos).sqrt();
+                self.pon(&mut [p, (p.0 + n1.0, p.1 + n1.1), (p.0 + (n1.0 + n2.0) * k, p.1 + (n1.1 + n2.1) * k), (p.0 + n2.0, p.1 + n2.1)]);
+                return;
+            }
             let a = (d1.0 * lado).atan2(-d1.1 * lado);
             let giro = -lado * cruz.abs().atan2(cos);
             // dentro de una curva suave basta con un triángulo
@@ -914,10 +1070,19 @@ impl Trazador<'_, '_> {
         }
     }
     fn poli(&mut self, v: &[P], cerrado: bool, esq: &[bool]) {
+        let mut m = std::mem::take(&mut self.m);
+        self.poli_con(v, cerrado, esq, &mut m);
+        self.m = m;
+    }
+    fn poli_con(&mut self, v: &[P], cerrado: bool, esq: &[bool], m: &mut Memoria) {
         let r = self.r;
+        let Memoria { p, e, dir, lar, izq, der } = m;
+        for v in [&mut *p, dir, izq, der] {
+            v.clear();
+        }
+        e.clear();
+        lar.clear();
         // sin puntos repetidos
-        let mut p: Vec<P> = Vec::with_capacity(v.len());
-        let mut e: Vec<bool> = Vec::with_capacity(v.len());
         for (q, s) in v.iter().zip(esq) {
             if p.last() != Some(q) {
                 if !(q.0.is_finite() && q.1.is_finite()) {
@@ -946,11 +1111,9 @@ impl Trazador<'_, '_> {
         }
         let n = p.len();
         let ns = if cerrado { n } else { n - 1 };
-        let mut dir: Vec<P> = Vec::with_capacity(ns);
-        let mut lar: Vec<f64> = Vec::with_capacity(ns);
         for i in 0..ns {
             let (a, b) = (p[i], p[(i + 1) % n]);
-            let l = (b.0 - a.0).hypot(b.1 - a.1);
+            let l = largo(b.0 - a.0, b.1 - a.1);
             dir.push(((b.0 - a.0) / l, (b.1 - a.1) / l));
             lar.push(l);
         }
@@ -970,8 +1133,6 @@ impl Trazador<'_, '_> {
             let k = r / (1.0 + cos);
             Some((-(a.1 + b.1) * k, (a.0 + b.0) * k))
         };
-        let mut izq: Vec<P> = vec![];
-        let mut der: Vec<P> = vec![];
         for i in 0..ns {
             let (mut a, mut b) = (p[i], p[(i + 1) % n]);
             let d = dir[i];
@@ -1000,9 +1161,9 @@ impl Trazador<'_, '_> {
             izq.push((b.0 + nn.0, b.1 + nn.1));
             der.push((b.0 - nn.0, b.1 - nn.1));
             der.reverse();
-            izq.append(&mut der);
-            let mut q = std::mem::take(&mut izq);
-            self.pon(&mut q);
+            izq.append(der);
+            self.tira(izq);
+            izq.clear();
             if hay_sig {
                 self.union(b, d, dir[j], e[(i + 1) % n]);
             }
