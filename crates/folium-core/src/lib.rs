@@ -18,6 +18,7 @@ pub mod ps;
 pub mod raster;
 pub mod render;
 pub mod shading;
+pub mod texto;
 
 /// Hilos con los que se trabaja.
 pub fn hilos() -> usize {

@@ -65,6 +65,13 @@ fn medidas_de(doc: &Doc, p: &crate::doc::Pagina) -> (f64, f64, M) {
     (w * u, h * u, m.por(&M::esc(u, u)))
 }
 
+/// Las letras de una página y dónde están, en puntos de pantalla.
+pub fn texto(doc: &Doc, i: usize) -> Option<crate::texto::Texto> {
+    let p = doc.pagina(i)?;
+    let (ancho, alto, base) = medidas(doc, i)?;
+    Some(con_pila(|| crate::interp::texto(doc, &p, &base, ancho, alto)))
+}
+
 impl Hoja {
     pub fn new(doc: &Doc, i: usize) -> Option<Hoja> {
         let p = doc.pagina(i)?;

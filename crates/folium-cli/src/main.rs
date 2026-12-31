@@ -31,8 +31,38 @@ fn a_salvo<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|e| Err(e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or("error interno".into())))
 }
 
+/// `folium texto FICHERO.pdf [PAGINA...]`: las letras de esas páginas, o de todas, con un salto de página detrás de cada una.
+fn texto(f: &str, paginas: &[String]) {
+    let doc = a_salvo(|| {
+        let d = folium_core::data::abrir(std::path::Path::new(f)).map_err(|e| e.to_string())?;
+        folium_core::hoja::con_pila(|| Doc::open(d, b""))
+    });
+    let doc = match doc {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    let v: Vec<usize> = if paginas.is_empty() { (1..=doc.num_paginas()).collect() } else { paginas.iter().filter_map(|p| p.parse().ok()).collect() };
+    let mut o = std::io::stdout().lock();
+    for p in v {
+        match a_salvo(|| p.checked_sub(1).and_then(|p| folium_core::hoja::texto(&doc, p)).ok_or("no existe esa página".into())) {
+            Ok(t) => {
+                let _ = write!(o, "{}\n\x0C", t.cadena(0, t.largo()));
+            }
+            Err(e) => eprintln!("{p}: {e}"),
+        }
+    }
+    let _ = o.flush();
+    std::process::exit(0);
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if a.len() > 2 && a[1] == "texto" {
+        return texto(&a[2], &a[3..]);
+    }
     if a.len() < 5 {
         eprintln!("uso: folium FICHERO.pdf LADO_PX PREFIJO PAGINA [PAGINA...]");
         std::process::exit(2);

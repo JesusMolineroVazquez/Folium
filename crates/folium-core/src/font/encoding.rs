@@ -92,6 +92,35 @@ pub fn unicode(n: &[u8]) -> Option<u32> {
     }
     None
 }
+/// Los nombres de ZapfDingbats (`a1`, `a202`…), que solo valen para sacar el texto.
+pub fn dingbat(n: &str) -> Option<u32> {
+    if !n.starts_with('a') || !n[1..].bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let c = tabla(DINGBATS).iter().position(|x| *x == n)? as u32;
+    Some(match c {
+        0x25 => 0x260E,
+        0x2A => 0x261B,
+        0x2B => 0x261E,
+        0x48 => 0x2605,
+        0x6C => 0x25CF,
+        0x6E => 0x25A0,
+        0x73 => 0x25B2,
+        0x74 => 0x25BC,
+        0x75 => 0x25C6,
+        0x77 => 0x25D7,
+        0x21..=0x7E => 0x2701 + c - 0x21,
+        0xA8 => 0x2663,
+        0xA9 => 0x2666,
+        0xAA => 0x2665,
+        0xAB => 0x2660,
+        0xAC..=0xB5 => 0x2460 + c - 0xAC,
+        0xD5 => 0x2192,
+        0xD6..=0xD7 => 0x2194 + c - 0xD6,
+        0xA1..=0xFE => 0x2761 + c - 0xA1,
+        _ => return None,
+    })
+}
 /// Unicode → nombre corriente del glifo.
 pub fn nombre(u: u32) -> Option<&'static str> {
     agl().1.get(&u).copied()

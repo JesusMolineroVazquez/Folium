@@ -145,6 +145,28 @@ impl TrueType {
         }
         None
     }
+    /// De cada glifo, una letra que lo usa.
+    pub fn al_reves(&self) -> HashMap<u32, u32> {
+        let mut m = HashMap::new();
+        if let Some(o) = self.unicode() {
+            for c in (32..0xD800).chain(0xF900..0xFFFE) {
+                let g = self.busca(o, c);
+                if g != 0 {
+                    m.entry(g).or_insert(c);
+                }
+            }
+        }
+        if m.is_empty() {
+            if let Some(o) = self.cmap(1, 0) {
+                for (c, n) in super::encoding::tabla(super::encoding::MAC).iter().enumerate() {
+                    if let (g @ 1.., Some(u)) = (self.busca(o, c as u32), super::encoding::unicode(n.as_bytes())) {
+                        m.entry(g).or_insert(u);
+                    }
+                }
+            }
+        }
+        m
+    }
     /// Glifo de un código en la subtabla que empieza en `o`; 0 si no está.
     pub fn busca(&self, o: usize, c: u32) -> u32 {
         let t = &self.t(b"cmap")[o..];
@@ -237,8 +259,11 @@ impl TrueType {
             _ => 0,
         }) as u32
     }
-    /// Nombres de los glifos, de la tabla `post`.
     pub fn nombre(&self, n: &[u8]) -> Option<u32> {
+        self.nombres().get(n).copied()
+    }
+    /// Nombres de los glifos, de la tabla `post`.
+    pub fn nombres(&self) -> &HashMap<Vec<u8>, u32> {
         self.nombres
             .get_or_init(|| {
                 let t = self.t(b"post");
@@ -271,8 +296,6 @@ impl TrueType {
                 }
                 m
             })
-            .get(n)
-            .copied()
     }
     /// Avance en unidades de em.
     pub fn ancho(&self, g: u32) -> Option<f64> {

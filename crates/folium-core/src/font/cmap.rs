@@ -22,6 +22,8 @@ pub struct CMap {
     pub identidad: bool,
     /// A Unicode (`bfchar`, `bfrange`).
     pub uni: HashMap<u32, u32>,
+    /// Los códigos que son varias letras a la vez.
+    pub varias: HashMap<u32, Box<str>>,
 }
 
 impl CMap {
@@ -122,6 +124,15 @@ impl CMap {
                 }
             }
         };
+        // dos letras o más, si no son las dos mitades de una
+        let varias = |s: &[u8]| -> Option<Box<str>> {
+            if s.len() < 4 {
+                return None;
+            }
+            let v: Vec<u16> = s.chunks_exact(2).take(16).map(|b| (b[0] as u16) << 8 | b[1] as u16).collect();
+            let t: String = char::decode_utf16(v).flatten().filter(|c| *c != '\0').collect();
+            (t.chars().count() > 1).then(|| t.into())
+        };
         let mut total = 0usize;
         loop {
             match lx.next() {
@@ -184,6 +195,9 @@ impl CMap {
                             for k in (0..pila.len().saturating_sub(1)).step_by(2) {
                                 if let (Some(a), Some(b)) = (s(k), s(k + 1)) {
                                     c.uni.insert(val(a), uni(b));
+                                    if let Some(t) = varias(b) {
+                                        c.varias.insert(val(a), t);
+                                    }
                                 }
                             }
                         }
@@ -196,11 +210,23 @@ impl CMap {
                                         for (i, o) in v.iter().enumerate() {
                                             if let Some(u) = o.as_str() {
                                                 c.uni.insert(a.wrapping_add(i as u32), uni(u));
+                                                if let Some(t) = varias(u) {
+                                                    c.varias.insert(a.wrapping_add(i as u32), t);
+                                                }
                                             }
                                         }
                                     }
                                     o => {
                                         if let Some(u) = o.as_str() {
+                                            if let Some(t) = varias(u) {
+                                                // la que cambia es la última
+                                                let mut c0: Vec<char> = t.chars().collect();
+                                                let z = c0.pop().unwrap_or(' ') as u32;
+                                                for i in 0..=b.saturating_sub(a).min(255) {
+                                                    let fin = char::from_u32(z + i).unwrap_or(' ');
+                                                    c.varias.insert(a + i, c0.iter().copied().chain([fin]).collect::<String>().into());
+                                                }
+                                            }
                                             let u = uni(u);
                                             total += b.saturating_sub(a) as usize;
                                             if total < 1 << 20 {
