@@ -435,4 +435,65 @@ mod tests {
         let c = [0x78, 0x01, 0x01, 0x03, 0x00, 0xfc, 0xff, b'a', b'b', b'c'];
         assert_eq!(zlib(&c, 100), b"abc");
     }
+    /// Repeticiones detrás de varios literales largos, en todas las posiciones de la recarga de bits: si la tabla se mira cuando no
+    /// quedan bits para el código entero, se lee otra longitud o un fin de bloque que no está.
+    #[test]
+    fn repeticion_tras_literales_largos() {
+        struct Bits(Vec<u8>, u32, u32);
+        impl Bits {
+            fn pon(&mut self, v: u32, k: u32) {
+                self.1 |= v << self.2;
+                self.2 += k;
+                while self.2 >= 8 {
+                    self.0.push(self.1 as u8);
+                    self.1 >>= 8;
+                    self.2 -= 8;
+                }
+            }
+            /// Un código fijo, que va del bit más alto al más bajo.
+            fn codigo(&mut self, c: u32, k: u32) {
+                self.pon(c.reverse_bits() >> (32 - k), k);
+            }
+        }
+        let mut x = 1u32;
+        let mut azar = |n: u32| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 8) % n
+        };
+        for ronda in 0..40 {
+            let mut z = Bits(vec![0x78, 0x01], 0, 0);
+            let mut d: Vec<u8> = vec![];
+            // un bloque con códigos propios: los bytes 0 a 15 y las repeticiones, de 5 bits; el fin, de 6; los demás bytes, de 10
+            z.pon(0b101, 3);
+            z.pon(8, 5);
+            z.pon(0, 5);
+            z.pon(14, 4);
+            for l in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1] {
+                z.pon(if matches!(l, 1 | 5 | 6 | 10) { 2 } else { 0 }, 3);
+            }
+            for i in 0..265 {
+                z.codigo(if i < 16 || i > 256 { 1 } else if i == 256 { 2 } else { 3 }, 2);
+            }
+            z.codigo(0, 2); // una sola distancia, 1, de 1 bit
+            for _ in 0..500 {
+                for _ in 0..1 + azar(12) {
+                    let v = azar(256);
+                    d.push(v as u8);
+                    if v < 16 {
+                        z.codigo(v, 5);
+                    } else {
+                        z.codigo(784 + v - 16, 10);
+                    }
+                }
+                // de 3 a 10 veces más el último byte
+                let l = azar(8);
+                z.codigo(16 + l, 5);
+                z.codigo(0, 1);
+                d.resize(d.len() + 3 + l as usize, d[d.len() - 1]);
+            }
+            z.codigo(48, 6);
+            z.pon(0, 7);
+            assert!(zlib(&z.0, d.len() + 10) == d, "ronda {ronda}");
+        }
+    }
 }

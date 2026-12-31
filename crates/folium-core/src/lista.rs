@@ -17,6 +17,8 @@ pub struct Lista {
     /// Trazados de toda la lista, seguidos.
     pub ops: Vec<u8>,
     pub pts: Vec<(f64, f64)>,
+    /// Rectángulos sueltos, sin necesidad de guardar sus 5 órdenes y 4 puntos.
+    pub rects: Vec<Rect>,
     /// De los trazados enormes, por dónde empiezan en `ops`, sus trozos.
     pub bloques: std::collections::HashMap<u32, Vec<Bloque>>,
     pub letras: Vec<Pos>,
@@ -52,6 +54,8 @@ pub struct Item {
 pub enum Que {
     /// Con `sueltos`, son rectángulos que venían por separado.
     Relleno { t: Trozo, par: bool, tinta: u32, sueltos: bool },
+    /// Un solo rectángulo opaco (índice en `Lista::rects`).
+    Rect { i: u32, tinta: u32 },
     Trazo { t: Trozo, trazo: u32, tinta: u32 },
     Glifos { f: Arc<Fuente>, m: [f32; 4], de: u32, a: u32, tinta: u32 },
     Imagen { r: Arc<image::Ref>, m: Box<M> },
@@ -178,7 +182,7 @@ impl Lista {
         }
         let clip = |n: &Nodo| if let Clip::Path(p, _) = &n.que { v(&p.ops) + v(&p.p) } else { 0 };
         let dentro = |l: &Arc<Lista>, vistas: &mut _| l.pesa(vistas);
-        v(&self.items) + v(&self.clips) + v(&self.ops) + v(&self.pts) + v(&self.letras)
+        v(&self.items) + v(&self.clips) + v(&self.ops) + v(&self.pts) + v(&self.rects) + v(&self.letras)
             + self.clips.iter().map(clip).sum::<usize>()
             + self.items.iter().map(|i| if let Que::Forma { l, .. } | Que::Grupo { l, .. } = &i.que { dentro(l, vistas) } else { 0 }).sum::<usize>()
             + self.tintas.iter().map(|t| if let Tinta::Mosaico(m) = t { dentro(&m.l, vistas) } else { 0 }).sum::<usize>()

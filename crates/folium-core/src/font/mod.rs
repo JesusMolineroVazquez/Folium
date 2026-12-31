@@ -154,6 +154,8 @@ pub struct Fuente {
     /// El alto de la letra por cada unidad de cuerpo: uno, menos en las de tipo 3.
     pub em: f64,
     contornos: Mutex<crate::rapido::Mapa<u32, Arc<Glifo>>>,
+    /// Los 256 primeros glifos, sin cerrojo entre hilos.
+    rapidos: Box<[OnceLock<Arc<Glifo>>; 256]>,
     /// Inclinación fingida.
     inclina: bool,
 }
@@ -320,6 +322,7 @@ impl Fuente {
             baja: -0.22,
             em: 1.0,
             contornos: Default::default(),
+            rapidos: Box::new(std::array::from_fn(|_| OnceLock::new())),
             inclina: false,
         };
         if sub.is_name("Type0") || doc.at(d, "DescendantFonts").as_array().is_some() {
@@ -855,17 +858,23 @@ impl Fuente {
     }
 
     pub fn glifo(&self, g: u32) -> Arc<Glifo> {
+        let haz = || {
+            let mut p = if g == NADA { Path::default() } else { self.prog.contorno(g).0 };
+            if self.inclina {
+                for q in &mut p.p {
+                    q.0 += q.1 * 0.2126;
+                }
+            }
+            let caja = p.caja();
+            Arc::new(Glifo { path: p, caja })
+        };
+        if (g as usize) < 256 {
+            return self.rapidos[g as usize].get_or_init(haz).clone();
+        }
         if let Some(p) = self.contornos.lock().unwrap().get(&g) {
             return p.clone();
         }
-        let mut p = if g == NADA { Path::default() } else { self.prog.contorno(g).0 };
-        if self.inclina {
-            for q in &mut p.p {
-                q.0 += q.1 * 0.2126;
-            }
-        }
-        let caja = p.caja();
-        let p = Arc::new(Glifo { path: p, caja });
+        let p = haz();
         let mut c = self.contornos.lock().unwrap();
         if c.len() > 20_000 {
             c.clear();

@@ -20,6 +20,8 @@ pub const OPERANDOS: usize = 4096;
 pub enum Orden {
     /// Trozo de trazado que empieza por `m` o `re`: hasta dónde llega en las listas del bloque, el punto actual y el inicial.
     Traza { o: u32, p: u32, act: (f64, f64), ini: (f64, f64) },
+    /// Un solo rectángulo que se rellena enseguida (`x y w h re f`).
+    Rect { x: f64, y: f64, w: f64, h: f64, par: bool },
     /// Operador, y cuántos operandos lleva.
     Op { k: [u8; 4], n: u32 },
 }
@@ -51,15 +53,34 @@ impl Bloque {
     }
 }
 
+#[inline(always)]
+fn empuja_rect([x, y, w, h]: [f64; 4], hi: &mut Hecho, traza: &mut Option<(usize, (f64, f64), (f64, f64))>) {
+    let (ops, p) = (&mut hi.path.ops, &mut hi.path.p);
+    let t = traza.get_or_insert((ops.len(), (0.0, 0.0), (0.0, 0.0)));
+    if ops.len() > t.0 && ops.last() == Some(&MUEVE) {
+        p.pop();
+    } else {
+        ops.push(MUEVE);
+    }
+    p.push((x, y));
+    ops.extend_from_slice(&[LINEA, LINEA, LINEA, CIERRA]);
+    p.extend_from_slice(&[(x + w, y), (x + w, y + h), (x, y + h)]);
+    (t.1, t.2) = ((x, y), (x, y));
+}
+
 pub fn trocea(d: &[u8]) -> Hecho {
     let mut h = Hecho::default();
     let mut lx = Lexer::new(d, 0);
     // el trazado que se está juntando: dónde empieza, el punto actual y el inicial
     let mut traza: Option<(usize, (f64, f64), (f64, f64))> = None;
+    let mut rect_pend: Option<[f64; 4]> = None;
     // operandos que aún no son de nadie, y hasta dónde está todo en orden
     let (mut pend, mut bien) = (0usize, 0usize);
     macro_rules! cierra {
         () => {
+            if let Some(rp) = rect_pend.take() {
+                empuja_rect(rp, &mut h, &mut traza);
+            }
             if let Some((_, act, ini)) = traza.take() {
                 h.ordenes.push(Orden::Traza { o: h.path.ops.len() as u32, p: h.path.p.len() as u32, act, ini });
             }
@@ -82,6 +103,38 @@ pub fn trocea(d: &[u8]) -> Hecho {
                     b"false" => h.objs.push(Obj::Bool(false)),
                     b"null" => h.objs.push(Obj::Null),
                     _ => {
+                        if n == 0 {
+                            if let Some(rp) = rect_pend.take() {
+                                if matches!(k, b"f" | b"F" | b"f*") {
+                                    h.ordenes.push(Orden::Rect { x: rp[0], y: rp[1], w: rp[2], h: rp[3], par: k == b"f*" });
+                                    bien = lx.p;
+                                    continue;
+                                }
+                                empuja_rect(rp, &mut h, &mut traza);
+                            }
+                        } else if let Some(rp) = rect_pend.take() {
+                            empuja_rect(rp, &mut h, &mut traza);
+                        }
+                        if traza.is_none() && k == b"re" && n >= 4 {
+                            let mut v = [0.0f64; 4];
+                            let mut ok = true;
+                            for (dst, o) in v.iter_mut().zip(&h.objs[h.objs.len() - 4..]) {
+                                match o {
+                                    Obj::Int(i) => *dst = *i as f64,
+                                    Obj::Real(r) => *dst = *r,
+                                    _ => {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if ok {
+                                h.objs.truncate(pend);
+                                rect_pend = Some(v);
+                                bien = lx.p;
+                                continue;
+                            }
+                        }
                         if !traza_con(k, &mut h, pend, &mut traza) {
                             cierra!();
                             let mut c = [0u8; 4];

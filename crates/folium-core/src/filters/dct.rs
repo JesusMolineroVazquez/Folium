@@ -329,12 +329,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
             let co = &c.co;
             let bw = c.bw;
             let tarea = |by0: usize, o: &mut [u8]| {
-                for (k, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
-                    for bx in 0..bw {
-                        let i = ((by0 + k) * bw + bx) * 64;
-                        idct(co[i..i + 64].try_into().unwrap(), q, &mut fila[bx * 8..], paso, des);
-                    }
-                }
+                idct_bloque(co, q, bw, by0, o, paso, des);
             };
             let nh = if c.bw * c.bh > 2000 { crate::hilos() } else { 1 };
             if nh > 1 {
@@ -702,19 +697,29 @@ fn refina(b: &mut Bits, bl: &mut [i16; 64], ha: &Huff, ss: usize, se: usize, al:
 
 /// La IDCT entera exacta de libjpeg (jidctint).
 #[inline]
-fn idct(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
+fn idct_bloque(co: &[i16], q: &[i32; 64], bw: usize, by0: usize, o: &mut [u8], paso: usize, des: u32) {
     #[cfg(target_arch = "x86_64")]
     {
         #[target_feature(enable = "avx2")]
-        fn con_avx2(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
-            idct_(c, q, o, paso, des)
+        fn con_avx2(co: &[i16], q: &[i32; 64], bw: usize, by0: usize, o: &mut [u8], paso: usize, des: u32) {
+            for (k, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
+                for bx in 0..bw {
+                    let i = ((by0 + k) * bw + bx) * 64;
+                    idct_(co[i..i + 64].try_into().unwrap(), q, &mut fila[bx * 8..], paso, des);
+                }
+            }
         }
         if is_x86_feature_detected!("avx2") {
             // SAFETY: se acaba de comprobar
-            return unsafe { con_avx2(c, q, o, paso, des) };
+            return unsafe { con_avx2(co, q, bw, by0, o, paso, des) };
         }
     }
-    idct_(c, q, o, paso, des)
+    for (k, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
+        for bx in 0..bw {
+            let i = ((by0 + k) * bw + bx) * 64;
+            idct_(co[i..i + 64].try_into().unwrap(), q, &mut fila[bx * 8..], paso, des);
+        }
+    }
 }
 #[inline(always)]
 fn idct_(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {

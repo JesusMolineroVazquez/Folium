@@ -229,12 +229,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
         }
     };
     let n = crate::hilos().min(baldosas.len());
-    std::thread::scope(|s| {
-        for _ in 0..n {
-            // pila grande: los formularios se anidan mucho
-            let _ = std::thread::Builder::new().stack_size(PILA).spawn_scoped(s, trabaja);
-        }
-    });
+    crate::pool::en_paralelo(n, &trabaja);
 }
 /// Una fila de píxeles opacos a bytes, de 16 en 16 para que el compilador lo haga con vectores.
 fn a_bytes(v: &[Px], o: &mut [u8], f: Formato) {
@@ -311,14 +306,18 @@ fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize,
 }
 /// ¿Es un rectángulo opaco que tapa todo lo que se está pintando? Lo de antes no hace falta dibujarlo.
 fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
-    let Que::Relleno { t, tinta, .. } = &it.que else { return false };
+    let (tinta, qr) = match &it.que {
+        Que::Rect { i, tinta } => (*tinta, Some(l.rects[*i as usize])),
+        Que::Relleno { t, tinta, .. } => (*tinta, l.tz(t).como_rect()),
+        _ => return false,
+    };
     let r = base.ir.f();
     let entero = |q: Rect| q.x0 <= r.x0 && q.y0 <= r.y0 && q.x1 >= r.x1 && q.y1 >= r.y1;
-    entero(de32(&it.caja).con(m))
-        && m.recta()
-        && matches!(l.tintas[*tinta as usize], Tinta::Color(_))
+    m.recta()
+        && entero(de32(&it.caja).con(m))
+        && matches!(l.tintas[tinta as usize], Tinta::Color(_))
         && l.estados[it.est as usize].llano()
-        && l.tz(t).como_rect().is_some_and(|q| entero(q.con(m)))
+        && qr.is_some_and(|q| entero(q.con(m)))
         && {
             let mut k = it.clip;
             loop {
@@ -336,7 +335,7 @@ fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
 /// Lo que se sale de su caja al dibujarse: los trazos finos y las imágenes minúsculas se ven aunque midan menos de un píxel. `px`: lo que mide un píxel de la página.
 fn holgura(q: &Que, r: &Rect, px: f64) -> Rect {
     match q {
-        Que::Relleno { .. } | Que::Glifos { .. } | Que::Degradado { .. } => *r,
+        Que::Relleno { .. } | Que::Rect { .. } | Que::Glifos { .. } | Que::Degradado { .. } => *r,
         _ => r.crece(px),
     }
 }
@@ -449,28 +448,32 @@ impl<'a> Pintor<'a> {
     }
 
     fn lista(&mut self, l: &Lista, m: &M, base: &Recorte, capa: &mut Capa) {
-        let cx = self.cx;
-        let mut clips: Vec<(u32, Recorte)> = vec![];
         if self.baldosa != usize::MAX && l.items.len() > 2048 {
-            if let Some(v) = cx.indices.get(&(l.id, clave_m(m))) {
-                let v = &v[self.baldosa];
-                let de = v.iter().rposition(|i| tapa(l, &l.items[*i as usize], m, base)).unwrap_or(0);
-                for (n, i) in v[de..].iter().enumerate() {
-                    if freno::para(cx.cancela) {
-                        return;
-                    }
-                    self.item(l, *i, m, base, capa, &mut clips);
-                }
-                capa.vuelca();
+            if let Some(v) = self.cx.indices.get(&(l.id, clave_m(m))) {
+                self.lista_indices(l, &v[self.baldosa], m, base, capa);
                 return;
             }
         }
+        let cx = self.cx;
+        let mut clips: Vec<(u32, Recorte)> = vec![];
         let de = l.items.iter().rposition(|i| tapa(l, i, m, base)).unwrap_or(0);
         for n in 0..l.items.len() - de {
             if freno::para(cx.cancela) {
                 return;
             }
             self.item(l, (de + n) as u32, m, base, capa, &mut clips);
+        }
+        capa.vuelca();
+    }
+    fn lista_indices(&mut self, l: &Lista, v: &[u32], m: &M, base: &Recorte, capa: &mut Capa) {
+        let cx = self.cx;
+        let mut clips: Vec<(u32, Recorte)> = vec![];
+        let de = v.iter().rposition(|i| tapa(l, &l.items[*i as usize], m, base)).unwrap_or(0);
+        for &i in &v[de..] {
+            if freno::para(cx.cancela) {
+                return;
+            }
+            self.item(l, i, m, base, capa, &mut clips);
         }
         capa.vuelca();
     }
@@ -655,6 +658,27 @@ impl<'a> Pintor<'a> {
             rec = self.con_mascara(&rec, ms, m, r);
         }
         match &it.que {
+            Que::Rect { i, tinta } => {
+                let qr = l.rects[*i as usize];
+                if m.recta() {
+                    let mut q = qr.con(m);
+                    if self.exacto == 0 {
+                        if let Some(y) = crate::path::raya(&q, self.menudo) {
+                            q = y;
+                            rec.r = rec.r.en_pasos(self.menudo);
+                        }
+                    }
+                    let q = q.corta(&rec.r);
+                    if !q.vacio() {
+                        let rec = Recorte { r: q, ir: rec.ir, m: rec.m };
+                        self.pinta_rect(&rec, r, &l.tintas[*tinta as usize], m, est, capa);
+                    }
+                    return;
+                }
+                let p = Path::rect(&qr);
+                self.cubre(p.t(), m, false, true, r);
+                self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, 1.0, capa);
+            }
             Que::Relleno { t, par, tinta, sueltos } => {
                 let p = l.tz(t);
                 if m.recta() {
@@ -781,12 +805,17 @@ impl<'a> Pintor<'a> {
     /// Un relleno liso y opaco de todo lo que deja el recorte: se pinta el borde, y lo de dentro queda pendiente.
     #[allow(clippy::too_many_arguments)]
     fn perezoso(&mut self, l: &Lista, it: &Item, m: &M, rec: &Recorte, r: IRect, est: &Estado, capa: &mut Capa) -> bool {
-        let (Que::Relleno { t, tinta, .. }, Some(k)) = (&it.que, &rec.m) else { return false };
-        let Tinta::Color(c) = &l.tintas[*tinta as usize] else { return false };
+        let Some(k) = &rec.m else { return false };
+        let (tinta, qr) = match &it.que {
+            Que::Rect { i, tinta } => (*tinta, Some(l.rects[*i as usize])),
+            Que::Relleno { t, tinta, .. } => (*tinta, l.tz(t).como_rect()),
+            _ => return false,
+        };
+        let Tinta::Color(c) = &l.tintas[tinta as usize] else { return false };
         if k.f.is_empty() || !est.llano() || capa.ko || capa.forma.is_some() || !m.recta() {
             return false;
         }
-        let Some(q) = l.tz(t).como_rect() else { return false };
+        let Some(q) = qr else { return false };
         let (q, f) = (q.con(m).corta(&rec.r), r.f());
         if q.x0 > f.x0 || q.y0 > f.y0 || q.x1 < f.x1 || q.y1 < f.y1 {
             return false;
@@ -1002,6 +1031,67 @@ impl<'a> Pintor<'a> {
         let r = r.corta(&rec.r.enteros());
         if r.vacio() {
             return;
+        }
+        if let Tinta::Color(c) = t {
+            if rec.m.is_none() && est.llano() && !capa.ko && capa.forma.is_none() {
+                let s = [c[0], c[1], c[2], 1.0];
+                let w = capa.r.w();
+                let ix0 = (rec.r.x0.ceil() as i32).clamp(r.x0, r.x1);
+                let ix1 = (rec.r.x1.floor() as i32).clamp(ix0, r.x1);
+                for y in r.y0..r.y1 {
+                    let ky = (rec.r.y1.min(y as f64 + 1.0) - rec.r.y0.max(y as f64)) as f32;
+                    let ky = if ky < 0.9999 { ky.max(0.0) } else { 1.0 };
+                    if ky == 0.0 {
+                        continue;
+                    }
+                    let base = (y - capa.r.y0) as usize * w;
+                    let px = &mut capa.px[base..base + w];
+                    for x in r.x0..ix0 {
+                        let mut k = ky;
+                        if rec.r.x0 > x as f64 {
+                            k *= (x as f64 + 1.0 - rec.r.x0).max(0.0) as f32;
+                        }
+                        if rec.r.x1 < x as f64 + 1.0 {
+                            k *= (rec.r.x1 - x as f64).max(0.0) as f32;
+                        }
+                        capa.medios += (k > 0.004 && k < 0.996) as u64;
+                        let p = &mut px[(x - capa.r.x0) as usize];
+                        for t in 0..4 {
+                            p[t] += (s[t] - p[t]) * k;
+                        }
+                    }
+                    if ix0 < ix1 {
+                        let seg = &mut px[(ix0 - capa.r.x0) as usize..(ix1 - capa.r.x0) as usize];
+                        if ky == 1.0 {
+                            seg.fill(s);
+                        } else {
+                            if ky > 0.004 && ky < 0.996 {
+                                capa.medios += (ix1 - ix0) as u64;
+                            }
+                            for p in seg {
+                                for t in 0..4 {
+                                    p[t] += (s[t] - p[t]) * ky;
+                                }
+                            }
+                        }
+                    }
+                    for x in ix1..r.x1 {
+                        let mut k = ky;
+                        if rec.r.x0 > x as f64 {
+                            k *= (x as f64 + 1.0 - rec.r.x0).max(0.0) as f32;
+                        }
+                        if rec.r.x1 < x as f64 + 1.0 {
+                            k *= (rec.r.x1 - x as f64).max(0.0) as f32;
+                        }
+                        capa.medios += (k > 0.004 && k < 0.996) as u64;
+                        let p = &mut px[(x - capa.r.x0) as usize];
+                        for t in 0..4 {
+                            p[t] += (s[t] - p[t]) * k;
+                        }
+                    }
+                }
+                return;
+            }
         }
         let tmp;
         let src = match t {

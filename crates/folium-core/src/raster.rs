@@ -69,6 +69,7 @@ impl Ar {
 #[derive(Default)]
 pub struct Raster {
     ar: Vec<Ar>,
+    ar_tmp: Vec<Ar>,
     vivas: Vec<Ar>,
     dif: Vec<f32>,
     cor: Vec<(f32, i32)>,
@@ -114,13 +115,13 @@ impl Raster {
                 for i in 0..h {
                     self.cubos[i + 1] += self.cubos[i];
                 }
-                let mut o = vec![self.ar[0]; self.ar.len()];
+                self.ar_tmp.resize(self.ar.len(), self.ar[0]);
                 for a in &self.ar {
                     let c = &mut self.cubos[f(a)];
-                    o[*c as usize] = *a;
+                    self.ar_tmp[*c as usize] = *a;
                     *c += 1;
                 }
-                self.ar = o;
+                std::mem::swap(&mut self.ar, &mut self.ar_tmp);
             } else {
                 self.ar.sort_unstable_by(|a, b| a.y0.total_cmp(&b.y0));
             }
@@ -234,6 +235,17 @@ impl Raster {
         if v.len() == 2 {
             if v[0].0 + v[0].1 > v[1].0 + v[1].1 {
                 v.swap(0, 1);
+            }
+        } else if v.len() <= 16 {
+            for i in 1..v.len() {
+                let x = v[i];
+                let xm = x.0 + x.1;
+                let mut j = i;
+                while j > 0 && v[j - 1].0 + v[j - 1].1 > xm {
+                    v[j] = v[j - 1];
+                    j -= 1;
+                }
+                v[j] = x;
             }
         } else {
             v.sort_unstable_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
