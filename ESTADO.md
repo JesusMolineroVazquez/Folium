@@ -17,7 +17,7 @@ Rama `motor`. Notas para retomarlo si se corta.
 
 ## Falta
 0. Las 42 páginas de internet que no salen como en los jueces (24 por detalle fino). Es lo más barato para subir la nota: en
-   PDF Arena los PDFs reales multiplican. Nota estimada con la 0.1.1: 95,5 % (entre 94,5 y 96,5), puesto 11 de 55.
+   PDF Arena los PDFs reales multiplican. Nota estimada con la 0.1.1: 95,5 % (entre 94,5 y 96,5), puesto 14 de la tabla del 31-12-2026.
 1. Buscar y seleccionar texto, índice y enlaces, en las dos aplicaciones.
 2. Instalador de Windows.
 3. Si se quiere apurar: los bordes de cebolla (piden muchos puntos por píxel y es lenta) y el tiempo del abismo, 4 s de lectura y 4
