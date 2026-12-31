@@ -65,7 +65,7 @@ impl Path {
     }
     #[inline]
     pub fn t(&self) -> Tz<'_> {
-        Tz { ops: &self.ops, p: &self.p }
+        Tz { ops: &self.ops, p: &self.p, bloques: &[] }
     }
 }
 
@@ -74,8 +74,94 @@ impl Path {
 pub struct Tz<'a> {
     pub ops: &'a [u8],
     pub p: &'a [(f64, f64)],
+    /// Los trazados enormes, por trozos con su caja; vacío en los demás.
+    pub bloques: &'a [Bloque],
 }
-impl Tz<'_> {
+/// Unos cuantos subtrazados seguidos: dónde acaban y la caja que los envuelve.
+#[derive(Clone, Copy, Debug)]
+pub struct Bloque {
+    pub o: u32,
+    pub p: u32,
+    pub caja: Rect,
+}
+impl<'a> Tz<'a> {
+    /// El subtrazado que empieza en (o, p): dónde acaba.
+    #[inline(always)]
+    fn sub(&self, o: usize, p: usize) -> (usize, usize) {
+        let (mut i, mut j) = (o, p);
+        while i < self.ops.len() {
+            j += match self.ops[i] {
+                MUEVE if i > o => break,
+                MUEVE | LINEA => 1,
+                CURVA => 3,
+                _ => 0,
+            };
+            i += 1;
+        }
+        (i, j)
+    }
+    pub fn en_bloques(&self) -> Vec<Bloque> {
+        let mut v = vec![];
+        let (mut o, mut p, mut n, mut caja) = (0, 0, 0, Rect::NADA);
+        while o < self.ops.len() {
+            let (o2, p2) = self.sub(o, p);
+            for q in &self.p[p..p2] {
+                caja.mas(q.0, q.1);
+            }
+            (o, p, n) = (o2, p2, n + 1);
+            if n == 64 || o == self.ops.len() {
+                v.push(Bloque { o: o as u32, p: p as u32, caja });
+                (n, caja) = (0, Rect::NADA);
+            }
+        }
+        v
+    }
+    /// Los subtrazados que, pasados por `m`, pueden tocar `vis`; los que van seguidos, juntos.
+    fn visibles(&self, m: &M, vis: &Rect, mut f: impl FnMut(Tz<'a>)) {
+        if self.ops.len() < 64 {
+            f(*self);
+            return;
+        }
+        let fuera = |c: &Rect| {
+            let c = c.con(m);
+            c.x1 < vis.x0 || c.x0 > vis.x1 || c.y1 < vis.y0 || c.y0 > vis.y1
+        };
+        let mut de = (0, 0);
+        let mut hasta = de;
+        let todo = [Bloque { o: self.ops.len() as u32, p: self.p.len() as u32, caja: Rect::TODO }];
+        for b in if self.bloques.is_empty() { &todo[..] } else { self.bloques } {
+            let fin = (b.o as usize, b.p as usize);
+            let mut a = hasta;
+            hasta = fin;
+            if !self.bloques.is_empty() && fuera(&b.caja) {
+                if de.0 < a.0 {
+                    f(self.trozo(de, a));
+                }
+                de = fin;
+                continue;
+            }
+            while a.0 < fin.0 {
+                let q = self.sub(a.0, a.1);
+                let mut c = Rect::NADA;
+                for p in &self.p[a.1..q.1] {
+                    c.mas(p.0, p.1);
+                }
+                if fuera(&c) {
+                    if de.0 < a.0 {
+                        f(self.trozo(de, a));
+                    }
+                    de = q;
+                }
+                a = q;
+            }
+        }
+        if de.0 < hasta.0 {
+            f(self.trozo(de, hasta));
+        }
+    }
+    fn trozo(&self, a: (usize, usize), b: (usize, usize)) -> Tz<'a> {
+        Tz { ops: &self.ops[a.0..b.0], p: &self.p[a.1..b.1], bloques: &[] }
+    }
     /// Si es un solo rectángulo derecho, cuál.
     pub fn como_rect(&self) -> Option<Rect> {
         let n = self.p.len();
@@ -290,15 +376,20 @@ impl Aristas {
     pub fn relleno(&mut self, p: Tz, m: &M, tol: f64) {
         if p.ops.len() > 1 << 20 {
             self.vistos = vec![Seg { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, n: 0 }; 1 << 16];
-            self.relleno_(p, m, tol);
+            self.relleno_visible(p, m, tol);
             for s in std::mem::take(&mut self.vistos) {
                 if s.n != 0 {
                     self.v.push(s);
                 }
             }
         } else {
-            self.relleno_(p, m, tol);
+            self.relleno_visible(p, m, tol);
         }
+    }
+    fn relleno_visible(&mut self, p: Tz, m: &M, tol: f64) {
+        // lo cerrado que no toca la caja no cambia nada, ni siquiera lo de la izquierda
+        let vis = self.r.crece(1.0);
+        p.visibles(m, &vis, |t| self.relleno_(t, m, tol));
     }
     fn relleno_(&mut self, p: Tz, m: &M, tol: f64) {
         let mut i = 0;
@@ -409,7 +500,10 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
             guion.clear();
         }
     }
-    let mut s = Trazador { r, t, md, id: conf, tol: tol_disco, out };
+    // en un trazo tan fino, lo que añade una esquina no llega a una milésima de píxel
+    let rp = ancho * smax / 2.0;
+    let hilo = rp * rp * if t.union == 0 { t.inglete.max(1.0) } else { 1.0 } < 1e-3 && guion.is_empty();
+    let mut s = Trazador { r, t, md, id: conf, tol: tol_disco, hilo, out };
     // lo que se ve, en el espacio de trabajo
     let vis = {
         let g = r * t.inglete.max(1.5) + 2.0 / if conf { 1.0 } else { smin.max(1e-12) };
@@ -423,12 +517,14 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
         }
     };
     let fase = t.fase * esc;
-    p.polilineas(&mu, tol, |v, cerrado, esq| {
-        if guion.is_empty() {
-            s.poli(v, cerrado, esq);
-        } else {
-            guiones(v, cerrado, esq, &guion, total, fase, &vis, &mut |v, c, e| s.poli(v, c, e));
-        }
+    p.visibles(&mu, &vis, |t| {
+        t.polilineas(&mu, tol, |v, cerrado, esq| {
+            if guion.is_empty() {
+                s.poli(v, cerrado, esq);
+            } else {
+                guiones(v, cerrado, esq, &guion, total, fase, &vis, &mut |v, c, e| s.poli(v, c, e));
+            }
+        })
     });
     opac
 }
@@ -652,6 +748,7 @@ struct Trazador<'a, 'b> {
     md: M,
     id: bool,
     tol: f64,
+    hilo: bool,
     out: &'a mut Aristas,
 }
 type P = (f64, f64);
@@ -686,6 +783,9 @@ impl Trazador<'_, '_> {
         }
     }
     fn union(&mut self, p: P, d1: P, d2: P, esquina: bool) {
+        if self.hilo {
+            return;
+        }
         let r = self.r;
         let cruz = d1.0 * d2.1 - d1.1 * d2.0;
         let cos = d1.0 * d2.0 + d1.1 * d2.1;
@@ -823,7 +923,7 @@ impl Trazador<'_, '_> {
                 self.union(b, d, dir[j], e[(i + 1) % n]);
             }
         }
-        if !cerrado && self.t.remate == 1 {
+        if !cerrado && self.t.remate == 1 && !self.hilo {
             let a = dir[0];
             self.arco(p[0], a.0.atan2(-a.1), std::f64::consts::PI);
             let b = dir[ns - 1];

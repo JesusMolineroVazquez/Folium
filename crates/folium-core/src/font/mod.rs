@@ -117,7 +117,7 @@ enum Modo {
 struct Cid {
     cmap: Arc<CMap>,
     a_gid: AGid,
-    anchos: HashMap<u32, f32>,
+    anchos: crate::rapido::Mapa<u32, f32>,
     dw: f64,
     w2: HashMap<u32, (f32, f32, f32)>,
     dw2: (f64, f64),
@@ -142,7 +142,7 @@ pub struct Fuente {
     pub t3: Option<Tipo3>,
     a_uni: Option<CMap>,
     unis: Option<Box<[u32; 256]>>,
-    contornos: Mutex<HashMap<u32, Arc<Glifo>>>,
+    contornos: Mutex<crate::rapido::Mapa<u32, Arc<Glifo>>>,
     /// Inclinación fingida.
     inclina: bool,
 }
@@ -380,7 +380,7 @@ impl Fuente {
             _ => usize::MAX,
         };
         let an = Self::anchos(doc, d, 0.0);
-        let mut anchos = HashMap::new();
+        let mut anchos = crate::rapido::Mapa::default();
         for c in 0x20..0x7Fu32 {
             if let (Some(Some(w)), Some(cid)) = (an.as_ref().map(|a| a[c as usize]), cmap.cid(c, 1)) {
                 anchos.insert(cid, w as f32);
@@ -693,7 +693,7 @@ impl Fuente {
                 AGid::Unicode(uni, o)
             }
         };
-        let mut anchos = HashMap::new();
+        let mut anchos = crate::rapido::Mapa::default();
         if let Some(w) = doc.at(&df, "W").as_array() {
             let mut i = 0;
             while i + 1 < w.len() {

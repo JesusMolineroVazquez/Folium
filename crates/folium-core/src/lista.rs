@@ -3,7 +3,7 @@ use crate::color::Rgb;
 use crate::font::Fuente;
 use crate::geom::{Rect, M};
 use crate::image;
-use crate::path::{Path, Trazo, Tz};
+use crate::path::{Bloque, Path, Trazo, Tz};
 use crate::shading::Degradado;
 use std::sync::Arc;
 
@@ -17,6 +17,8 @@ pub struct Lista {
     /// Trazados de toda la lista, seguidos.
     pub ops: Vec<u8>,
     pub pts: Vec<(f64, f64)>,
+    /// De los trazados enormes, por dónde empiezan en `ops`, sus trozos.
+    pub bloques: std::collections::HashMap<u32, Vec<Bloque>>,
     pub letras: Vec<Pos>,
     pub caja: Rect,
     /// Cuánto cuesta dibujarla, contando lo que lleva dentro.
@@ -164,7 +166,8 @@ pub struct Mascara {
 impl Lista {
     #[inline]
     pub fn tz(&self, t: &Trozo) -> Tz<'_> {
-        Tz { ops: &self.ops[t.o as usize..(t.o + t.no) as usize], p: &self.pts[t.p as usize..(t.p + t.np) as usize] }
+        let bloques = if self.bloques.is_empty() { &[] } else { self.bloques.get(&t.o).map_or(&[][..], |v| v) };
+        Tz { ops: &self.ops[t.o as usize..(t.o + t.no) as usize], p: &self.pts[t.p as usize..(t.p + t.np) as usize], bloques }
     }
     pub fn mete(&mut self, p: &Path, m: &M) -> (Trozo, Rect) {
         let t = Trozo { o: self.ops.len() as u32, no: p.ops.len() as u32, p: self.pts.len() as u32, np: p.p.len() as u32 };

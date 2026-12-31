@@ -154,7 +154,7 @@ struct CobGlifo {
 }
 type ClaveGlifo = (usize, u32, [u32; 4], u32, u8);
 struct CacheGlifos {
-    m: [Mutex<(HashMap<ClaveGlifo, Arc<CobGlifo>>, usize)>; 16],
+    m: [Mutex<(crate::rapido::Mapa<ClaveGlifo, Arc<CobGlifo>>, usize)>; 16],
 }
 fn glifos() -> &'static CacheGlifos {
     static C: OnceLock<CacheGlifos> = OnceLock::new();

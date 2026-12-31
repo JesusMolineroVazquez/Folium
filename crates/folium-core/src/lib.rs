@@ -25,3 +25,4 @@ pub fn hilos() -> usize {
     *N.get_or_init(|| std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16))
 }
 pub mod vm;
+mod rapido;

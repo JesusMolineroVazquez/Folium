@@ -346,6 +346,15 @@ fn cuenta(mut l: Lista) -> Arc<Lista> {
             _ => 2.0,
         };
     }
+    let mut bloques = HashMap::new();
+    for i in &l.items {
+        if let Que::Relleno { t, .. } | Que::Trazo { t, .. } = &i.que {
+            if t.no > 4096 {
+                bloques.insert(t.o, l.tz(t).en_bloques());
+            }
+        }
+    }
+    l.bloques = bloques;
     for e in &l.estados {
         if let Some(m) = &e.masc {
             peso += m.l.peso;

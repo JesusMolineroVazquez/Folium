@@ -52,6 +52,7 @@ pub struct Raster {
     vivas: Vec<Ar>,
     dif: Vec<f32>,
     cor: Vec<(f32, i32)>,
+    cor2: Vec<(f32, i32)>,
     ord: Vec<(f64, f64, i32)>,
     ev: Vec<f64>,
     cubos: Vec<u32>,
@@ -238,6 +239,52 @@ impl Raster {
         self.ord = v;
     }
 
+    /// Ordena los cortes por x. Cuando son muchos, primero por columnas y luego dentro de cada una, que quedan pocos.
+    fn ordena(&mut self, cor: &mut [(f32, i32)], w: f64) {
+        if cor.len() < 96 {
+            if cor.len() > 1 {
+                cor.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            }
+            return;
+        }
+        // van de -1 a w + 1; con el NaN se queda en la primera
+        let n = w as usize + 3;
+        let col = |x: f32| ((x + 1.0) as usize).min(n - 1);
+        self.cubos.clear();
+        self.cubos.resize(n + 1, 0);
+        for c in cor.iter() {
+            self.cubos[col(c.0) + 1] += 1;
+        }
+        for i in 0..n {
+            self.cubos[i + 1] += self.cubos[i];
+        }
+        self.cor2.clear();
+        self.cor2.extend_from_slice(cor);
+        for c in &self.cor2 {
+            let k = &mut self.cubos[col(c.0)];
+            cor[*k as usize] = *c;
+            *k += 1;
+        }
+        let mut de = 0;
+        for &a in &self.cubos[..n] {
+            let v = &mut cor[de..a as usize];
+            if v.len() > 24 {
+                v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            } else {
+                for i in 1..v.len() {
+                    let x = v[i];
+                    let mut j = i;
+                    while j > 0 && v[j - 1].0 > x.0 {
+                        v[j] = v[j - 1];
+                        j -= 1;
+                    }
+                    v[j] = x;
+                }
+            }
+            de = a as usize;
+        }
+    }
+
     fn muestras(&mut self, ya: f64, yb: f64, k: usize, par: bool, w: f64, lim: &mut (usize, usize)) {
         let mut cor = std::mem::take(&mut self.cor);
         let paso = (yb - ya) / k as f64;
@@ -250,9 +297,7 @@ impl Raster {
                     cor.push((a.x(y).clamp(-1.0, w + 1.0) as f32, a.s));
                 }
             }
-            if cor.len() > 1 {
-                cor.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            }
+            self.ordena(&mut cor, w);
             let mut c = 0;
             let mut ini = 0f32;
             for &(x, s) in &cor {

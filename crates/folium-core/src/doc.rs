@@ -64,7 +64,7 @@ pub struct Doc {
     data: Data,
     base: usize,
     xref: RwLock<Xref>,
-    cache: RwLock<HashMap<u32, Obj>>,
+    cache: RwLock<crate::rapido::Mapa<u32, Obj>>,
     stms: Mutex<HashMap<u32, Arc<ObjStm>>>,
     crypt: Option<Crypt>,
     pub trailer: Dict,
