@@ -4,11 +4,11 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
 - Páginas corrientes 408 de 408. Texto 177 de 177.
-- Conformidad 238 de 239. Falla `type3_modo` a propósito: la norma dice que las letras Type3 se ven aunque sean invisibles (`3 Tr`),
-  pero hacerlo estropea dos PDFs reales (`issue5421` y `type3_advance`), donde los tres jueces las esconden.
+- Conformidad 353 de 353 y hostiles 288 de 288 (cuatro necesitan entre 6 y 13 GB de memoria), con las 114 pruebas y los 11 casos
+  que PDF Arena añadió el 31-12-2026. `type3_modo`, la que fallaba, sale bien porque la arena la cambió: la norma dice que las letras
+  Type3 se ven aunque sean invisibles (`3 Tr`), pero en dos PDFs reales (`issue5421` y `type3_advance`) los tres jueces las esconden.
 - PDFs reales 797 de 800. `bug1671312_ArialNarrow` e `issue4934` piden una Arial Narrow que no llevan y la de repuesto es otra;
   `issue20453` da números de glifo de una Arial que no lleva, y cada juez dibuja letras distintas y ninguna es la buena.
-- Hostiles 277 de 277; cuatro necesitan entre 6 y 13 GB de memoria.
 - Documentos de internet, la lista fija de PDF Arena: 2421 de 2425 páginas (la 0.1.1, 2383). Las otras cuatro: bordes
   de rectángulos que tapan un píxel a medias (0760925, 1861254) y un «1» de una fuente de repuesto (7032068, dos páginas).
 - «Monstruos», diferencia a 1008 px (0 es idéntico): firmamento 0,05, enigma 0,06, helipuerto 0,25, infinito 0,34, ovillo 0,39,
