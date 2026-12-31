@@ -45,6 +45,8 @@ struct Capa {
     /// Rellenos lisos y opacos que aún no se han escrito, uno por fila: de qué columna a cuál y de qué color. Muchas veces otro los
     /// tapa enseguida, y así no se escriben para nada.
     pend: Vec<(i32, i32, Rgb)>,
+    /// Píxeles que se han pintado a medias, contando las veces.
+    medios: u64,
 }
 impl Capa {
     /// Escribe lo pendiente.
@@ -163,6 +165,10 @@ fn glifos() -> &'static CacheGlifos {
 /// Lo más que ocupa cada una de las 16 partes de la caché de glifos.
 const TOPE_GLIFOS: usize = 2 << 20;
 
+/// Cuántas veces de media se pinta a medias cada píxel de una baldosa para volver a dibujarla con varios puntos por píxel. En las
+/// páginas corrientes no llega; y si pasa, es una maraña en la que no se distinguen los bordes.
+const COSTURAS: std::ops::Range<f64> = 0.9..2.2;
+
 /// Dibuja `l` con la matriz `m` (de la lista a píxeles) sobre blanco. `sal` tiene `paso` bytes por fila.
 #[allow(clippy::too_many_arguments)]
 pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) {
@@ -192,6 +198,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
                 break;
             }
             p.baldosa = k;
+            p.medios = 0;
             let mut capa = p.capa(r);
             // la página es un grupo aislado y el papel se pone al final; si no hay fusiones, da lo mismo ponerlo antes
             if l.llana {
@@ -199,7 +206,13 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
             }
             p.lista(l, m, &Recorte::de(r), &mut capa);
             p.masc.clear();
-            if !l.llana {
+            // bordes contra bordes por todas partes: cada uno deja ver un poco de lo de debajo, y juntos lo cambian todo
+            let costuras = COSTURAS.contains(&((p.medios + capa.medios) as f64 / r.area() as f64));
+            if costuras {
+                let c = p.fino(l, m, r, 4, false);
+                p.suelta(std::mem::replace(&mut capa, c));
+            }
+            if !l.llana || costuras {
                 for p in &mut capa.px {
                     let k = 1.0 - p[3];
                     *p = p.map(|x| x + k);
@@ -268,7 +281,7 @@ fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize,
     let mut v: Vec<Vec<u32>> = vec![vec![]; if grande { bal.len() } else { 0 }];
     for (i, it) in l.items.iter().enumerate() {
         if grande {
-            let r = holgura(&it.que, &de32(&it.caja).con(m));
+            let r = holgura(&it.que, &de32(&it.caja).con(m), 1.0);
             if !(r.x1 >= 0.0 && r.y1 >= 0.0 && r.x0 <= w as f64 && r.y0 <= h as f64) {
                 continue;
             }
@@ -318,11 +331,11 @@ fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
             }
         }
 }
-/// Lo que se sale de su caja al dibujarse: los trazos finos y las imágenes minúsculas se ven aunque midan menos de un píxel.
-fn holgura(q: &Que, r: &Rect) -> Rect {
+/// Lo que se sale de su caja al dibujarse: los trazos finos y las imágenes minúsculas se ven aunque midan menos de un píxel. `px`: lo que mide un píxel de la página.
+fn holgura(q: &Que, r: &Rect, px: f64) -> Rect {
     match q {
         Que::Relleno { .. } | Que::Glifos { .. } | Que::Degradado { .. } => *r,
-        _ => r.crece(1.0),
+        _ => r.crece(px),
     }
 }
 
@@ -351,6 +364,10 @@ struct Pintor<'a> {
     vistas: std::collections::HashSet<ClaveHecho>,
     /// Se está dibujando con muchos puntos por píxel.
     fina: bool,
+    /// Hasta qué lado un formulario se pinta de su color medio.
+    menudo: f64,
+    /// Los píxeles pintados a medias de las capas ya soltadas.
+    medios: u64,
 }
 /// La lista, la matriz, el trozo y lo que había debajo.
 type ClaveHecho = (usize, [u64; 6], [i32; 4], u64);
@@ -361,7 +378,7 @@ const HECHOS: usize = 40;
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, menudo: 1.0, medios: 0 }
     }
     /// ¿Es al menos la segunda vez que sale esta lista en este sitio? La primera no se guarda: casi nunca se repite.
     fn repetida(&mut self, l: &Lista, m: &M, r: IRect) -> bool {
@@ -412,9 +429,10 @@ impl<'a> Pintor<'a> {
         let mut px = self.libres.pop().unwrap_or_default();
         px.clear();
         px.resize(r.area(), [0.0; 4]);
-        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![] }
+        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![], medios: 0 }
     }
     fn suelta(&mut self, c: Capa) {
+        self.medios += c.medios;
         if self.libres.len() < 32 {
             self.libres.push(c.px);
             if let Some(f) = c.fondo {
@@ -576,7 +594,7 @@ impl<'a> Pintor<'a> {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
         a.v.clear();
-        let minimo = if t.ancho.abs() * m.estira().0 < 0.01 { 1.0 } else { 0.0 };
+        let minimo = if t.ancho.abs() * m.estira().0 < 0.01 * self.menudo { self.menudo } else { 0.0 };
         let o = contorno(p, mp, t, m, minimo, &mut a);
         self.ras.rellena(&a.v, false, r, &mut self.cob);
         self.segs = a.v;
@@ -585,7 +603,7 @@ impl<'a> Pintor<'a> {
 
     fn item(&mut self, l: &Lista, ind: u32, m: &M, base: &Recorte, capa: &mut Capa, clips: &mut Vec<(u32, Recorte)>) {
         let it = &l.items[ind as usize];
-        let caja = holgura(&it.que, &de32(&it.caja).con(m));
+        let caja = holgura(&it.que, &de32(&it.caja).con(m), self.menudo);
         let b = &base.ir;
         if !(caja.x1 >= b.x0 as f64 && caja.x0 <= b.x1 as f64 && caja.y1 >= b.y0 as f64 && caja.y0 <= b.y1 as f64) {
             return;
@@ -684,7 +702,7 @@ impl<'a> Pintor<'a> {
             Que::Grupo { l: g, m: mg, aislado, ko } => {
                 let mt = mg.por(m);
                 if self.toca_fino(g) && *aislado && !*ko && !capa.ko && capa.forma.is_none() {
-                    let c = if self.fina { self.copia_fina(g, &mt, r) } else { Some(self.fino(g, &mt, r)) };
+                    let c = if self.fina { self.copia_fina(g, &mt, r) } else { Some(self.fino(g, &mt, r, self.cx.puntos, true)) };
                     if let Some(c) = c {
                         self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);
                         self.suelta(c);
@@ -789,10 +807,10 @@ impl<'a> Pintor<'a> {
         }
         o
     }
-    /// Un formulario que cabe en un píxel y lleva muchas cosas dentro se pinta de su color medio.
+    /// Un formulario que cabe en un píxel de la página y lleva muchas cosas dentro se pinta de su color medio.
     fn diminuta(&mut self, l: &Lista, m: &M, rec: &Recorte, r: IRect, est: &Estado, capa: &mut Capa) -> bool {
         let c = l.caja.con(m);
-        if l.peso < 24.0 || c.w() > 1.0 || c.h() > 1.0 {
+        if l.peso < 24.0 || c.w() > self.menudo || c.h() > self.menudo {
             return false;
         }
         let (k, _) = self.media(l, &l.caja);
@@ -1034,8 +1052,9 @@ impl<'a> Pintor<'a> {
         let area = (p.px * p.py * mt.det()).abs();
         let (tx, ty) = (mt.a.hypot(mt.b) * p.px.abs(), mt.c.hypot(mt.d) * p.py.abs());
         // tan pequeñas (o tan lejos) que no hay números para contarlas: vale la media
+        let z = self.menudo;
         let sin_cuenta = [i0, i1, j0, j1].iter().any(|x| !(x.abs() < 1e12)) || n > 1e8 && (tx < 1e-3 || ty < 1e-3);
-        if sin_cuenta || area < 3.0 && n > 16.0 && tx < 2.5 && ty < 2.5 {
+        if sin_cuenta || area < 3.0 * z * z && n > 16.0 && tx < 2.5 * z && ty < 2.5 * z {
             let (k, s) = self.media(&p.l, &cj);
             let f = (cj.w() * cj.h() / (p.px * p.py)) as f32;
             let a = (k[3] * f).min(1.0);
@@ -1706,6 +1725,7 @@ fn compon(capa: &mut Capa, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32,
                         p.fill(s);
                         continue;
                     }
+                    capa.medios += k.iter().fold(0, |n, k| n + (*k > 0.004 && *k < 0.996) as u32) as u64;
                     for (p, k) in p.iter_mut().zip(k) {
                         let a = k * alfa;
                         for t in 0..4 {

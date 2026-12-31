@@ -261,7 +261,8 @@ impl Degradado {
             Tipo::Funcion { f, dom, m: mf } => {
                 let Some(mi) = mf.inv() else { return };
                 let inv = inv.por(&mi);
-                self.por_funcion(f, dom, &inv, r, o);
+                let _ = inv;
+                self.por_funcion(f, dom, &mf.por(m), r, o);
             }
             Tipo::Axial { p, ext, tabla } => {
                 let (dx, dy) = (p[2] - p[0], p[3] - p[1]);
@@ -443,6 +444,9 @@ impl Degradado {
         }
     }
     fn por_funcion(&self, f: &Funcion, dom: &[f64; 4], inv: &M, r: IRect, o: &mut [[f32; 4]]) {
+        let total = *inv;
+        let k0 = total.det();
+        let inv = M::new(total.d / k0, -total.b / k0, -total.c / k0, total.a / k0, 0.0, 0.0);
         let n = f.salidas.max(self.cs.n()).clamp(1, MAX_SAL);
         let nc = self.cs.n().max(1);
         // por cuadros de píxeles vecinos, que suelen costar parecido
@@ -457,7 +461,7 @@ impl Degradado {
                 let mut k = 0;
                 for j in by..(by + L).min(h) {
                     for i in bx..(bx + L).min(w) {
-                        let p = inv.ap(r.x0 as f64 + i as f64 + 0.5, r.y0 as f64 + j as f64 + 0.5);
+                        let p = inv.ap(r.x0 as f64 + i as f64 + 0.5 - total.e, r.y0 as f64 + j as f64 + 0.5 - total.f);
                         if p.0 < dom[0] || p.0 > dom[1] || p.1 < dom[2] || p.1 > dom[3] {
                             continue;
                         }

@@ -46,15 +46,15 @@ impl Drop for Cuenta<'_> {
 }
 
 impl Pintor<'_> {
-    /// Un grupo dibujado con muchos puntos por píxel.
-    pub(super) fn fino(&mut self, g: &Lista, m: &M, r: IRect) -> Capa {
+    /// Un grupo dibujado con `k` por `k` puntos por píxel; con `texturas`, los de dentro que se repiten se leen de ellas.
+    pub(super) fn fino(&mut self, g: &Lista, m: &M, r: IRect, k: i32, texturas: bool) -> Capa {
         const T: i32 = 32; // de alto, en píxeles; de ancho, el doble
-        let k = self.cx.puntos;
         let mut o = self.capa(r);
         let mk = m.por(&M::new(k as f64, 0.0, 0.0, k as f64, 0.0, 0.0));
         let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
         let ms = std::mem::take(&mut self.masc);
-        self.fina = true;
+        self.fina = texturas;
+        self.menudo = if texturas { 1.0 } else { k as f64 };
         let w = r.w();
         let f = 1.0 / (k * k) as f32;
         for y0 in (r.y0..r.y1).step_by(T as usize) {
@@ -82,6 +82,7 @@ impl Pintor<'_> {
             }
         }
         self.fina = false;
+        self.menudo = 1.0;
         self.masc = ms;
         self.baldosa = bal;
         o
