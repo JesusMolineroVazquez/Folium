@@ -1,0 +1,159 @@
+//! El taller dibuja teselas en su propio hilo, primero las que se ven, y las guarda.
+use crate::libro::Libro;
+use folium_core::render::Formato;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+/// Lado de una tesela, en píxeles.
+pub const LADO: usize = 1024;
+
+/// Un trozo de página a un tamaño: la página, la escala en píxeles por punto y la columna y la fila.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Clave {
+    pub pagina: u32,
+    /// Los bits de la escala.
+    pub escala: u64,
+    pub x: u16,
+    pub y: u16,
+}
+
+pub struct Tesela {
+    pub w: usize,
+    pub h: usize,
+    /// Azul, verde, rojo y opacidad.
+    pub px: Vec<u8>,
+}
+
+/// Lo que mide una página en píxeles a una escala.
+pub fn en_pixeles(m: (f64, f64), escala: f64) -> (usize, usize) {
+    (((m.0 * escala).round() as usize).max(1), ((m.1 * escala).round() as usize).max(1))
+}
+
+struct Estado {
+    pedidos: Vec<Clave>,
+    haciendo: Option<Clave>,
+    hechas: HashMap<Clave, (Arc<Tesela>, u64)>,
+    bytes: usize,
+    turno: u64,
+    fin: bool,
+}
+struct Comun {
+    libro: Arc<Libro>,
+    e: Mutex<Estado>,
+    hay: Condvar,
+    cancela: AtomicBool,
+    tope: usize,
+    avisa: Box<dyn Fn() + Send + Sync>,
+}
+pub struct Taller {
+    c: Arc<Comun>,
+}
+
+impl Taller {
+    /// `tope`, los bytes que pueden ocupar las teselas; `avisa` se llama desde el hilo del taller cada vez que acaba una.
+    pub fn nuevo(libro: Arc<Libro>, tope: usize, avisa: Box<dyn Fn() + Send + Sync>) -> Taller {
+        let c = Arc::new(Comun {
+            libro,
+            e: Mutex::new(Estado { pedidos: vec![], haciendo: None, hechas: HashMap::new(), bytes: 0, turno: 0, fin: false }),
+            hay: Condvar::new(),
+            cancela: AtomicBool::new(false),
+            tope,
+            avisa,
+        });
+        let d = c.clone();
+        std::thread::spawn(move || trabaja(&d));
+        Taller { c }
+    }
+    /// Cambia lo que hay que hacer, por orden de prisa. Lo que se estaba dibujando y ya no hace falta se deja a medias.
+    pub fn pide(&self, v: &[Clave]) {
+        let mut e = self.c.e.lock().unwrap();
+        e.pedidos.clear();
+        for k in v {
+            if !e.hechas.contains_key(k) && e.haciendo != Some(*k) && !e.pedidos.contains(k) {
+                e.pedidos.push(*k);
+            }
+        }
+        if e.haciendo.is_some_and(|k| !v.contains(&k)) {
+            self.c.cancela.store(true, Ordering::Relaxed);
+        }
+        self.c.hay.notify_one();
+    }
+    pub fn toma(&self, k: &Clave) -> Option<Arc<Tesela>> {
+        let mut e = self.c.e.lock().unwrap();
+        e.turno += 1;
+        let t = e.turno;
+        e.hechas.get_mut(k).map(|x| {
+            x.1 = t;
+            x.0.clone()
+        })
+    }
+    /// Las teselas de una página a cualquier otra escala, para enseñar algo mientras se dibuja la buena.
+    pub fn otras(&self, pagina: u32, escala: u64) -> Vec<(Clave, Arc<Tesela>)> {
+        let e = self.c.e.lock().unwrap();
+        let mut v: Vec<_> = e.hechas.iter().filter(|(k, _)| k.pagina == pagina && k.escala != escala).map(|(k, t)| (*k, t.0.clone())).collect();
+        v.sort_by(|a, b| f64::from_bits(a.0.escala).total_cmp(&f64::from_bits(b.0.escala)));
+        v
+    }
+    /// ¿Queda algo por dibujar?
+    pub fn ocupado(&self) -> bool {
+        let e = self.c.e.lock().unwrap();
+        !e.pedidos.is_empty() || e.haciendo.is_some()
+    }
+}
+impl Drop for Taller {
+    fn drop(&mut self) {
+        self.c.e.lock().unwrap().fin = true;
+        self.c.cancela.store(true, Ordering::Relaxed);
+        self.c.hay.notify_all();
+    }
+}
+
+fn trabaja(c: &Comun) {
+    loop {
+        let k = {
+            let mut e = c.e.lock().unwrap();
+            loop {
+                if e.fin {
+                    return;
+                }
+                if !e.pedidos.is_empty() {
+                    break;
+                }
+                e = c.hay.wait(e).unwrap();
+            }
+            let k = e.pedidos.remove(0);
+            e.haciendo = Some(k);
+            c.cancela.store(false, Ordering::Relaxed);
+            k
+        };
+        let t = dibuja(&c.libro, &k, &c.cancela);
+        let mut e = c.e.lock().unwrap();
+        e.haciendo = None;
+        if c.cancela.load(Ordering::Relaxed) {
+            continue;
+        }
+        e.bytes += t.px.len();
+        e.turno += 1;
+        let turno = e.turno;
+        e.hechas.insert(k, (Arc::new(t), turno));
+        // fuera las que hace más que no se usan
+        while e.bytes > c.tope && e.hechas.len() > 1 {
+            let v = *e.hechas.iter().min_by_key(|x| x.1 .1).unwrap().0;
+            let t = e.hechas.remove(&v).unwrap();
+            e.bytes -= t.0.px.len();
+        }
+        drop(e);
+        (c.avisa)();
+    }
+}
+
+fn dibuja(l: &Libro, k: &Clave, cancela: &AtomicBool) -> Tesela {
+    let m = l.medidas(k.pagina as usize);
+    let (w, h) = en_pixeles(m, f64::from_bits(k.escala));
+    let (x, y) = (k.x as usize * LADO, k.y as usize * LADO);
+    let (tw, th) = (w.saturating_sub(x).min(LADO).max(1), h.saturating_sub(y).min(LADO).max(1));
+    let mut px = vec![255u8; tw * th * 4];
+    l.dibuja(k.pagina as usize, w as f64 / m.0, h as f64 / m.1, x as f64, y as f64, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela));
+    Tesela { w: tw, h: th, px }
+}

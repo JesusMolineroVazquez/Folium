@@ -1,0 +1,10 @@
+[package]
+name = "folium-visor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lo común a las aplicaciones de Folium: páginas seguidas, desplazamiento, ampliación y teselas en segundo plano"
+
+[dependencies]
+folium-core = { path = "../folium-core" }

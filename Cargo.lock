@@ -12,3 +12,18 @@ dependencies = [
 [[package]]
 name = "folium-core"
 version = "0.1.0"
+
+[[package]]
+name = "folium-visor"
+version = "0.1.0"
+dependencies = [
+ "folium-core",
+]
+
+[[package]]
+name = "folium-windows"
+version = "0.1.0"
+dependencies = [
+ "folium-core",
+ "folium-visor",
+]

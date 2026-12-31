@@ -1,0 +1,15 @@
+[package]
+name = "folium-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Folium para Windows"
+
+[[bin]]
+name = "Folium"
+path = "src/main.rs"
+
+[dependencies]
+folium-core = { path = "../../crates/folium-core" }
+folium-visor = { path = "../../crates/folium-visor" }

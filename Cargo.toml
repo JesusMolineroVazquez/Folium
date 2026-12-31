@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/folium-core", "crates/folium-cli"]
+members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor", "apps/windows"]
+default-members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor"]
 
 [workspace.package]
 version = "0.1.0"

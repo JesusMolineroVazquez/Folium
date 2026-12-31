@@ -1,0 +1,220 @@
+//! Lo que se usa de Windows, declarado a mano: así no hace falta ninguna dependencia.
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
+use std::ffi::c_void;
+
+pub type H = *mut c_void;
+pub type Proc = unsafe extern "system" fn(H, u32, usize, isize) -> isize;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct RECT {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct POINT {
+    pub x: i32,
+    pub y: i32,
+}
+#[repr(C)]
+pub struct WNDCLASSEXW {
+    pub tam: u32,
+    pub estilo: u32,
+    pub proc_: Proc,
+    pub mas_clase: i32,
+    pub mas_ventana: i32,
+    pub inst: H,
+    pub icono: H,
+    pub cursor: H,
+    pub fondo: H,
+    pub menu: *const u16,
+    pub nombre: *const u16,
+    pub icono_peq: H,
+}
+#[repr(C)]
+pub struct MSG {
+    pub v: H,
+    pub m: u32,
+    pub w: usize,
+    pub l: isize,
+    pub t: u32,
+    pub p: POINT,
+    pub x: u32,
+}
+#[repr(C)]
+pub struct PAINTSTRUCT {
+    pub dc: H,
+    pub borra: i32,
+    pub r: RECT,
+    pub a: i32,
+    pub b: i32,
+    pub c: [u8; 32],
+}
+#[repr(C)]
+pub struct SCROLLINFO {
+    pub tam: u32,
+    pub que: u32,
+    pub min: i32,
+    pub max: i32,
+    pub pagina: u32,
+    pub pos: i32,
+    pub pista: i32,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct BITMAPINFO {
+    pub tam: u32,
+    pub w: i32,
+    pub h: i32,
+    pub planos: u16,
+    pub bits: u16,
+    pub comp: u32,
+    pub bytes: u32,
+    pub px: i32,
+    pub py: i32,
+    pub usados: u32,
+    pub importan: u32,
+    pub colores: [u32; 1],
+}
+#[repr(C)]
+pub struct OPENFILENAMEW {
+    pub tam: u32,
+    pub v: H,
+    pub inst: H,
+    pub filtro: *const u16,
+    pub a: *mut u16,
+    pub b: u32,
+    pub c: u32,
+    pub fichero: *mut u16,
+    pub max: u32,
+    pub d: *mut u16,
+    pub e: u32,
+    pub dir: *const u16,
+    pub titulo: *const u16,
+    pub opciones: u32,
+    pub f: u16,
+    pub g: u16,
+    pub ext: *const u16,
+    pub i: isize,
+    pub j: H,
+    pub k: *const u16,
+    pub l: H,
+    pub m: u32,
+    pub n: u32,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct WINDOWPLACEMENT {
+    pub tam: u32,
+    pub op: u32,
+    pub muestra: u32,
+    pub min: POINT,
+    pub max: POINT,
+    pub r: RECT,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct MONITORINFO {
+    pub tam: u32,
+    pub todo: RECT,
+    pub libre: RECT,
+    pub op: u32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn RegisterClassExW(c: *const WNDCLASSEXW) -> u16;
+    pub fn CreateWindowExW(ex: u32, clase: *const u16, tit: *const u16, est: u32, x: i32, y: i32, w: i32, h: i32, padre: H, menu: H, inst: H, p: *mut c_void) -> H;
+    pub fn DefWindowProcW(v: H, m: u32, w: usize, l: isize) -> isize;
+    pub fn DestroyWindow(v: H) -> i32;
+    pub fn ShowWindow(v: H, c: i32) -> i32;
+    pub fn GetMessageW(m: *mut MSG, v: H, a: u32, b: u32) -> i32;
+    pub fn TranslateMessage(m: *const MSG) -> i32;
+    pub fn DispatchMessageW(m: *const MSG) -> isize;
+    pub fn TranslateAcceleratorW(v: H, t: H, m: *const MSG) -> i32;
+    pub fn CreateAcceleratorTableW(a: *const [u16; 3], n: i32) -> H;
+    pub fn IsDialogMessageW(v: H, m: *const MSG) -> i32;
+    pub fn PostQuitMessage(c: i32);
+    pub fn PostMessageW(v: H, m: u32, w: usize, l: isize) -> i32;
+    pub fn SendMessageW(v: H, m: u32, w: usize, l: isize) -> isize;
+    pub fn BeginPaint(v: H, p: *mut PAINTSTRUCT) -> H;
+    pub fn EndPaint(v: H, p: *const PAINTSTRUCT) -> i32;
+    pub fn InvalidateRect(v: H, r: *const RECT, borra: i32) -> i32;
+    pub fn GetClientRect(v: H, r: *mut RECT) -> i32;
+    pub fn GetWindowRect(v: H, r: *mut RECT) -> i32;
+    pub fn SetWindowTextW(v: H, t: *const u16) -> i32;
+    pub fn GetWindowTextW(v: H, t: *mut u16, n: i32) -> i32;
+    pub fn SetScrollInfo(v: H, b: i32, s: *const SCROLLINFO, r: i32) -> i32;
+    pub fn GetScrollInfo(v: H, b: i32, s: *mut SCROLLINFO) -> i32;
+    pub fn LoadCursorW(i: H, n: usize) -> H;
+    pub fn LoadIconW(i: H, n: usize) -> H;
+    pub fn SetCursor(c: H) -> H;
+    pub fn SetCapture(v: H) -> H;
+    pub fn ReleaseCapture() -> i32;
+    pub fn ScreenToClient(v: H, p: *mut POINT) -> i32;
+    pub fn SetTimer(v: H, id: usize, ms: u32, f: *const c_void) -> usize;
+    pub fn KillTimer(v: H, id: usize) -> i32;
+    pub fn GetKeyState(k: i32) -> i16;
+    pub fn CreateMenu() -> H;
+    pub fn CreatePopupMenu() -> H;
+    pub fn AppendMenuW(m: H, f: u32, id: usize, t: *const u16) -> i32;
+    pub fn RemoveMenu(m: H, i: u32, f: u32) -> i32;
+    pub fn GetMenuItemCount(m: H) -> i32;
+    pub fn CheckMenuItem(m: H, id: u32, f: u32) -> u32;
+    pub fn SetMenu(v: H, m: H) -> i32;
+    pub fn MessageBoxW(v: H, t: *const u16, c: *const u16, f: u32) -> i32;
+    pub fn SetWindowLongPtrW(v: H, i: i32, x: isize) -> isize;
+    pub fn GetWindowLongPtrW(v: H, i: i32) -> isize;
+    pub fn SetWindowPos(v: H, d: H, x: i32, y: i32, w: i32, h: i32, f: u32) -> i32;
+    pub fn GetWindowPlacement(v: H, p: *mut WINDOWPLACEMENT) -> i32;
+    pub fn SetWindowPlacement(v: H, p: *const WINDOWPLACEMENT) -> i32;
+    pub fn MonitorFromWindow(v: H, f: u32) -> H;
+    pub fn GetMonitorInfoW(m: H, i: *mut MONITORINFO) -> i32;
+    pub fn SetFocus(v: H) -> H;
+    pub fn EnableWindow(v: H, s: i32) -> i32;
+    pub fn SetForegroundWindow(v: H) -> i32;
+    pub fn GetDC(v: H) -> H;
+    pub fn ReleaseDC(v: H, d: H) -> i32;
+    pub fn DrawTextW(d: H, t: *const u16, n: i32, r: *mut RECT, f: u32) -> i32;
+}
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateCompatibleDC(d: H) -> H;
+    pub fn CreateDIBSection(d: H, b: *const BITMAPINFO, u: u32, p: *mut *mut c_void, s: H, o: u32) -> H;
+    pub fn SelectObject(d: H, o: H) -> H;
+    pub fn DeleteObject(o: H) -> i32;
+    pub fn BitBlt(d: H, x: i32, y: i32, w: i32, h: i32, s: H, sx: i32, sy: i32, op: u32) -> i32;
+    pub fn GetDeviceCaps(d: H, i: i32) -> i32;
+    pub fn SetBkMode(d: H, m: i32) -> i32;
+    pub fn SetTextColor(d: H, c: u32) -> u32;
+    pub fn CreateFontW(h: i32, w: i32, a: i32, b: i32, peso: i32, i: u32, u: u32, s: u32, j: u32, o: u32, c: u32, q: u32, p: u32, n: *const u16) -> H;
+    pub fn GdiFlush() -> i32;
+}
+#[link(name = "comdlg32")]
+extern "system" {
+    pub fn GetOpenFileNameW(o: *mut OPENFILENAMEW) -> i32;
+}
+#[link(name = "shell32")]
+extern "system" {
+    pub fn DragAcceptFiles(v: H, s: i32);
+    pub fn DragQueryFileW(d: H, i: u32, b: *mut u16, n: u32) -> u32;
+    pub fn DragFinish(d: H);
+}
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetModuleHandleW(n: *const u16) -> H;
+    pub fn GetProcAddress(m: H, n: *const u8) -> *const c_void;
+}
+
+pub fn ancho(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+/// Una función que solo tienen los Windows más nuevos.
+pub fn quiza(dll: &str, n: &str) -> Option<*const c_void> {
+    let n = format!("{n}\0");
+    let p = unsafe { GetProcAddress(GetModuleHandleW(ancho(dll).as_ptr()), n.as_ptr()) };
+    (!p.is_null()).then_some(p)
+}
