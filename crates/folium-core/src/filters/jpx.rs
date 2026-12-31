@@ -629,26 +629,42 @@ fn codestream(d: &[u8], mitades: u32) -> R<Jpx> {
             (x0, y0, dc(siz.x1.div_ceil(c.dx)) - x0, dc(siz.y1.div_ceil(c.dy)) - y0)
         })
         .collect();
-    let mut planos: Vec<Vec<i32>> = dims.iter().map(|d| vec![0; d.2 * d.3]).collect();
+    let planos: Vec<std::sync::Mutex<Vec<i32>>> = dims.iter().map(|d| std::sync::Mutex::new(vec![0; d.2 * d.3])).collect();
     if tiles.is_empty() {
         return Err(MAL);
     }
-    for (it, t) in &tiles {
-        if let Ok(v) = tile(&siz, *it, t, e) {
+    // muchas teselas: una por hilo; pocas: los hilos se reparten cada una por dentro
+    let lista: Vec<_> = tiles.iter().collect();
+    let (fuera, dentro) = if lista.len() >= 4 && siz.tw.saturating_mul(siz.th) <= 1 << 22 { (crate::hilos().min(lista.len()), 1) } else { (1, crate::hilos()) };
+    let sig = std::sync::atomic::AtomicUsize::new(0);
+    let trabaja = || {
+        while let Some((it, t)) = lista.get(sig.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let Ok(v) = tile(&siz, **it, t, e, dentro) else { continue };
             for (c, (tc, dat)) in v.iter().enumerate() {
                 let (x0, y0, pw, _) = dims[c];
                 let tw = tc.x1 - tc.x0;
                 let z = &siz.comps[c];
-                let (off, mx) = if z.signo { (1i64 << (z.prec - 1), (1i64 << z.prec) - 1) } else { (1i64 << (z.prec - 1), (1i64 << z.prec) - 1) };
+                let (off, mx) = (1i32 << (z.prec - 1), ((1i64 << z.prec) - 1) as i32);
+                let mut pl = planos[c].lock().unwrap();
                 for y in tc.y0..tc.y1 {
-                    let o = &mut planos[c][(y - y0) * pw + tc.x0 - x0..][..tw];
+                    let o = &mut pl[(y - y0) * pw + tc.x0 - x0..][..tw];
                     for (a, b) in o.iter_mut().zip(&dat[(y - tc.y0) * tw..][..tw]) {
-                        *a = (*b as i64 + off).clamp(0, mx) as i32;
+                        *a = b.saturating_add(off).clamp(0, mx);
                     }
                 }
             }
         }
+    };
+    if fuera > 1 {
+        std::thread::scope(|s| {
+            for _ in 0..fuera {
+                s.spawn(trabaja);
+            }
+        });
+    } else {
+        trabaja();
     }
+    let planos: Vec<Vec<i32>> = planos.into_iter().map(|p| p.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
     // a resolución completa
     let mut canales = vec![];
     for (c, pl) in planos.into_iter().enumerate() {
@@ -675,7 +691,7 @@ fn codestream(d: &[u8], mitades: u32) -> R<Jpx> {
     Ok(Jpx { w, h, canales, bits, espacio: Espacio::Otro, alfa: None, mitades: e as u32 })
 }
 
-fn tile(siz: &Siz, it: usize, t: &TileDatos, mitades: usize) -> R<Vec<(TComp, Vec<i32>)>> {
+fn tile(siz: &Siz, it: usize, t: &TileDatos, mitades: usize, hilos: usize) -> R<Vec<(TComp, Vec<i32>)>> {
     let ntx = (siz.x1 - siz.tx0).div_ceil(siz.tw);
     let (tp, tq) = (it % ntx, it / ntx);
     let x0 = (siz.tx0 + tp * siz.tw).max(siz.x0);
@@ -704,7 +720,7 @@ fn tile(siz: &Siz, it: usize, t: &TileDatos, mitades: usize) -> R<Vec<(TComp, Ve
     // descomprimir los bloques
     let mut planos: Vec<Plano> = vec![];
     for (i, c) in comps.iter().enumerate() {
-        planos.push(componente(c, &t.cod.cod[i], t.cod.roi[i], &datos));
+        planos.push(componente(c, &t.cod.cod[i], t.cod.roi[i], &datos, hilos));
     }
     let n0 = (comps[0].x1 - comps[0].x0) * (comps[0].y1 - comps[0].y0);
     if t.cod.mct && comps.len() >= 3 && comps[..3].iter().all(|c| (c.x1 - c.x0) * (c.y1 - c.y0) == n0) {
@@ -738,7 +754,7 @@ fn tile(siz: &Siz, it: usize, t: &TileDatos, mitades: usize) -> R<Vec<(TComp, Ve
         .map(|(c, p)| {
             let v = match p {
                 Plano::I(v) => v,
-                Plano::F(v) => v.into_iter().map(|x| x.round() as i32).collect(),
+                Plano::F(v) => v.into_iter().map(|x| (x + 0.5f32.copysign(x)) as i32).collect(),
             };
             (c, v)
         })
@@ -1024,7 +1040,7 @@ enum Plano {
     F(Vec<f32>),
 }
 
-fn componente(c: &TComp, cod: &Cod, roi: u32, d: &[u8]) -> Plano {
+fn componente(c: &TComp, cod: &Cod, roi: u32, d: &[u8], hilos: usize) -> Plano {
     let (w, h) = (c.x1 - c.x0, c.y1 - c.y0);
     let n = w * h;
     // todos los bloques, repartidos entre hilos; cada uno devuelve sus coeficientes
@@ -1053,7 +1069,7 @@ fn componente(c: &TComp, cod: &Cod, roi: u32, d: &[u8]) -> Plano {
             }
         }
     }
-    let nh = if ts.len() > 16 { crate::hilos() } else { 1 };
+    let nh = if ts.len() > 16 { hilos } else { 1 };
     let sig = std::sync::atomic::AtomicUsize::new(0);
     let sal = std::sync::Mutex::new((if cod.rev { vec![0i32; n] } else { vec![] }, if cod.rev { vec![] } else { vec![0f32; n] }));
     std::thread::scope(|s| {
@@ -1100,9 +1116,9 @@ fn componente(c: &TComp, cod: &Cod, roi: u32, d: &[u8]) -> Plano {
     for r in 1..c.res.len() {
         let re = &c.res[r];
         if cod.rev {
-            ondicula(&mut vi, w, re, |l, p| sintesis53(l, p));
+            ondicula(&mut vi, w, re, hilos, |l, p| sintesis53(l, p));
         } else {
-            ondicula(&mut vf, w, re, |l, p| sintesis97(l, p));
+            ondicula(&mut vf, w, re, hilos, |l, p| sintesis97(l, p));
         }
     }
     if cod.rev {
@@ -1112,130 +1128,126 @@ fn componente(c: &TComp, cod: &Cod, roi: u32, d: &[u8]) -> Plano {
     }
 }
 
+/// Cuántas filas o columnas se hacen a la vez.
+const LOTE: usize = 8;
+
 /// Un nivel de la ondícula inversa. `v` tiene las subbandas de este nivel en su esquina.
-fn ondicula<T: Copy + Default + Send + Sync>(v: &mut [T], paso: usize, re: &Res, f: impl Fn(&mut [T], usize) + Sync) {
+fn ondicula<T: Copy + Default + Send + Sync>(v: &mut [T], paso: usize, re: &Res, hilos: usize, f: impl Fn(&mut [[T; LOTE]], usize) + Sync) {
     let (w, h) = (re.x1 - re.x0, re.y1 - re.y0);
     if w == 0 || h == 0 {
         return;
     }
-    let nh = if w * h > 100_000 { crate::hilos() } else { 1 };
+    let nh = if w * h > 60_000 { hilos } else { 1 };
     let (px, py) = (re.x0 & 1, re.y0 & 1);
+    let f = &f;
     // filas
     let nl = re.x1.div_ceil(2) - re.x0.div_ceil(2);
-    let por = h.div_ceil(nh);
-    std::thread::scope(|s| {
-        for tr in v[..(h - 1) * paso + w].chunks_mut(por * paso) {
-            let f = &f;
-            let mut ir = move || {
-                let mut t = vec![T::default(); w];
-                for fila in tr.chunks_mut(paso) {
-                    let fila = &mut fila[..w];
-                    for i in 0..nl {
-                        t[2 * i + px] = fila[i];
-                    }
-                    for i in 0..w - nl {
-                        t[2 * i + 1 - px] = fila[nl + i];
-                    }
-                    f(&mut t, px);
-                    fila.copy_from_slice(&t);
+    let por = h.div_ceil(nh).next_multiple_of(LOTE);
+    let v = &mut v[..(h - 1) * paso + w];
+    let filas = |tr: &mut [T]| {
+        let mut t = vec![[T::default(); LOTE]; w];
+        for g in tr.chunks_mut(paso * LOTE) {
+            for (k, fila) in g.chunks_mut(paso).enumerate() {
+                for (i, x) in fila[..nl].iter().enumerate() {
+                    t[2 * i + px][k] = *x;
                 }
-            };
-            if nh > 1 {
-                s.spawn(ir);
-            } else {
-                ir();
+                for (i, x) in fila[nl..w].iter().enumerate() {
+                    t[2 * i + 1 - px][k] = *x;
+                }
+            }
+            f(&mut t, px);
+            for (k, fila) in g.chunks_mut(paso).enumerate() {
+                for (x, t) in fila[..w].iter_mut().zip(&t) {
+                    *x = t[k];
+                }
             }
         }
-    });
-    // columnas, de 16 en 16 para no saltar tanto por la memoria
+    };
+    if nh > 1 {
+        std::thread::scope(|s| {
+            for tr in v.chunks_mut(por * paso) {
+                s.spawn(|| filas(tr));
+            }
+        });
+    } else {
+        filas(v);
+    }
+    // columnas
     let nl = re.y1.div_ceil(2) - re.y0.div_ceil(2);
-    let mut cols = vec![T::default(); 16 * h];
-    let mut x = 0;
-    while x < w {
-        let n = (w - x).min(16);
-        for y in 0..h {
-            let d = if y < nl { 2 * y + py } else { 2 * (y - nl) + 1 - py };
-            for k in 0..n {
-                cols[k * h + d] = v[y * paso + x + k];
+    struct Todo<T>(*mut T);
+    unsafe impl<T> Sync for Todo<T> {}
+    let p = &Todo(v.as_mut_ptr());
+    let columnas = |x0: usize, x1: usize| {
+        let mut t = vec![[T::default(); LOTE]; h];
+        for x in (x0..x1).step_by(LOTE) {
+            let n = (x1 - x).min(LOTE);
+            for y in 0..h {
+                let d = if y < nl { 2 * y + py } else { 2 * (y - nl) + 1 - py };
+                // SAFETY: (x + n, y) está dentro de `v`, y cada hilo toca solo sus columnas
+                t[d][..n].copy_from_slice(unsafe { std::slice::from_raw_parts(p.0.add(y * paso + x), n) });
+            }
+            f(&mut t, py);
+            for (y, t) in t.iter().enumerate() {
+                // SAFETY: igual que arriba
+                unsafe { std::slice::from_raw_parts_mut(p.0.add(y * paso + x), n) }.copy_from_slice(&t[..n]);
             }
         }
-        for k in 0..n {
-            f(&mut cols[k * h..(k + 1) * h], py);
-        }
-        for y in 0..h {
-            for k in 0..n {
-                v[y * paso + x + k] = cols[k * h + y];
+    };
+    if nh > 1 {
+        let por = w.div_ceil(nh).next_multiple_of(LOTE);
+        std::thread::scope(|s| {
+            let columnas = &columnas;
+            for x in (0..w).step_by(por) {
+                s.spawn(move || columnas(x, (x + por).min(w)));
             }
-        }
-        x += n;
+        });
+    } else {
+        columnas(0, w);
     }
 }
 
-#[inline]
-fn espejo(i: isize, n: usize) -> usize {
-    let n = n as isize;
-    let mut i = i;
-    loop {
-        if i < 0 {
-            i = -i
-        } else if i >= n {
-            i = 2 * (n - 1) - i
-        } else {
-            return i as usize;
+/// `t[i] = f(t[i], vecino de antes, vecino de después)` de dos en dos desde `ini`; en los extremos, el otro vecino hace de los dos.
+#[inline(always)]
+fn alza<T: Copy>(t: &mut [[T; LOTE]], ini: usize, f: impl Fn(T, T, T) -> T) {
+    let n = t.len();
+    let mut i = ini;
+    while i < n {
+        let a = t[if i == 0 { 1 } else { i - 1 }];
+        let b = t[if i + 1 == n { n - 2 } else { i + 1 }];
+        let v = &mut t[i];
+        for k in 0..LOTE {
+            v[k] = f(v[k], a[k], b[k]);
         }
+        i += 2;
     }
 }
 /// `p`: paridad de la primera muestra (0, par: es de la banda baja).
-fn sintesis53(t: &mut [i32], p: usize) {
-    let n = t.len();
-    if n == 1 {
+fn sintesis53(t: &mut [[i32; LOTE]], p: usize) {
+    if t.len() == 1 {
         if p == 1 {
-            t[0] >>= 1;
+            t[0] = t[0].map(|x| x >> 1);
         }
         return;
     }
-    let mut i = p;
-    while i < n {
-        let a = t[espejo(i as isize - 1, n)];
-        let b = t[espejo(i as isize + 1, n)];
-        t[i] = t[i].wrapping_sub(a.wrapping_add(b).wrapping_add(2) >> 2);
-        i += 2;
-    }
-    let mut i = 1 - p;
-    while i < n {
-        let a = t[espejo(i as isize - 1, n)];
-        let b = t[espejo(i as isize + 1, n)];
-        t[i] = t[i].wrapping_add(a.wrapping_add(b) >> 1);
-        i += 2;
-    }
+    alza(t, p, |x, a, b| x.wrapping_sub(a.wrapping_add(b).wrapping_add(2) >> 2));
+    alza(t, 1 - p, |x, a, b| x.wrapping_add(a.wrapping_add(b) >> 1));
 }
-fn sintesis97(t: &mut [f32], p: usize) {
-    let n = t.len();
-    if n == 1 {
+fn sintesis97(t: &mut [[f32; LOTE]], p: usize) {
+    if t.len() == 1 {
         if p == 1 {
-            t[0] *= 0.5;
+            t[0] = t[0].map(|x| x * 0.5);
         }
         return;
     }
     const K: f32 = 1.230_174_1;
-    let mut i = p;
-    while i < n {
-        t[i] *= K;
-        i += 2;
-    }
-    let mut i = 1 - p;
-    while i < n {
-        t[i] /= K;
-        i += 2;
+    for (i, v) in t.iter_mut().enumerate() {
+        let k = if i & 1 == p { K } else { 1.0 / K };
+        for x in v {
+            *x *= k;
+        }
     }
     for (ini, c) in [(p, 0.443_506_85f32), (1 - p, 0.882_911_1), (p, -0.052_980_12), (1 - p, -1.586_134_3)] {
-        let mut i = ini;
-        while i < n {
-            let a = t[espejo(i as isize - 1, n)];
-            let b = t[espejo(i as isize + 1, n)];
-            t[i] -= c * (a + b);
-            i += 2;
-        }
+        alza(t, ini, |x, a, b| x - c * (a + b));
     }
 }
 
@@ -1251,6 +1263,8 @@ struct T1 {
     w: usize,
     h: usize,
     est: Vec<u8>, // con un marco de uno
+    /// Qué vecinos de cada uno son ya significativos, un bit cada uno. Con el mismo marco.
+    viz: Vec<u8>,
     mag: Vec<u32>,
     bajo: u32, // último plano leído, para el punto medio
     np: Vec<u8>,
@@ -1259,6 +1273,45 @@ struct T1 {
 enum Ent<'a> {
     Mq(Mq<'a>),
     Crudo(Cab<'a>),
+}
+
+/// Los vecinos de debajo, que no cuentan en el modo causal.
+const ABAJO: u8 = 2 | 64 | 128;
+/// El contexto de cada combinación de vecinos, según la orientación de la banda.
+fn contextos(o: u8) -> &'static [u8; 256] {
+    static T: std::sync::OnceLock<[[u8; 256]; 4]> = std::sync::OnceLock::new();
+    &T.get_or_init(|| {
+        std::array::from_fn(|o| {
+            std::array::from_fn(|b| {
+                let q = |m: usize| (b & m).count_ones();
+                contexto(o as u8, q(4 | 8), q(1 | 2), q(16 | 32 | 64 | 128)) as u8
+            })
+        })
+    })[o as usize & 3]
+}
+fn contexto(o: u8, mut h: u32, mut v: u32, d: u32) -> usize {
+    if o == 3 {
+        let hv = h + v;
+        return match d {
+            0 => hv.min(2) as usize,
+            1 => 3 + hv.min(2) as usize,
+            2 => 6 + hv.min(1) as usize,
+            _ => 8,
+        };
+    }
+    if o == 1 {
+        std::mem::swap(&mut h, &mut v);
+    }
+    match (h, v, d) {
+        (2, _, _) => 8,
+        (1, 1.., _) => 7,
+        (1, 0, 1..) => 6,
+        (1, 0, 0) => 5,
+        (0, 2, _) => 4,
+        (0, 1, _) => 3,
+        (0, 0, d) => d.min(2) as usize,
+        _ => 8,
+    }
 }
 
 impl T1 {
@@ -1279,6 +1332,8 @@ impl T1 {
         self.h = b.y1 - b.y0;
         self.est.clear();
         self.est.resize((self.w + 2) * (self.h + 2), 0);
+        self.viz.clear();
+        self.viz.resize((self.w + 2) * (self.h + 2), 0);
         self.mag.clear();
         self.mag.resize(self.w * self.h, 0);
         self.np.clear();
@@ -1347,45 +1402,20 @@ impl T1 {
         }
     }
 
+    /// Marca un coeficiente como significativo y se lo dice a sus vecinos.
     #[inline(always)]
-    fn vecinos(&self, i: usize, causal: bool) -> (u32, u32, u32) {
+    fn marca(&mut self, i: usize) {
+        self.est[i] |= SIG;
         let s = self.w + 2;
-        let e = &self.est;
-        let v = |j: usize| (e[j] & SIG) as u32;
-        let h = v(i - 1) + v(i + 1);
-        let mut ve = v(i - s);
-        let mut di = v(i - s - 1) + v(i - s + 1);
-        if !causal {
-            ve += v(i + s);
-            di += v(i + s - 1) + v(i + s + 1);
-        }
-        (h, ve, di)
-    }
-    #[inline(always)]
-    fn cero(&self, i: usize, o: u8, causal: bool) -> usize {
-        let (mut h, mut v, d) = self.vecinos(i, causal);
-        if o == 3 {
-            let hv = h + v;
-            return match d {
-                0 => hv.min(2) as usize,
-                1 => 3 + hv.min(2) as usize,
-                2 => 6 + hv.min(1) as usize,
-                _ => 8,
-            };
-        }
-        if o == 1 {
-            std::mem::swap(&mut h, &mut v);
-        }
-        match (h, v, d) {
-            (2, _, _) => 8,
-            (1, 1.., _) => 7,
-            (1, 0, 1..) => 6,
-            (1, 0, 0) => 5,
-            (0, 2, _) => 4,
-            (0, 1, _) => 3,
-            (0, 0, d) => d.min(2) as usize,
-            _ => 8,
-        }
+        let v = &mut self.viz[i - s - 1..i + s + 2];
+        v[0] |= 128;
+        v[1] |= 2;
+        v[2] |= 64;
+        v[s] |= 8;
+        v[s + 2] |= 4;
+        v[2 * s] |= 32;
+        v[2 * s + 1] |= 1;
+        v[2 * s + 2] |= 16;
     }
     #[inline(always)]
     fn signo(&mut self, m: &mut Mq, cx: &mut [Cx; 19], i: usize, causal: bool) {
@@ -1419,23 +1449,28 @@ impl T1 {
     }
     fn significancia(&mut self, e: &mut Ent, cx: &mut [Cx; 19], pl: u32, o: u8, vc: bool) {
         let (w, h) = (self.w, self.h);
+        let tabla = contextos(o);
         for y0 in (0..h).step_by(4) {
             for x in 0..w {
                 for y in y0..(y0 + 4).min(h) {
                     let i = (y + 1) * (w + 2) + x + 1;
-                    if self.est[i] & SIG != 0 {
+                    let mut v = self.viz[i];
+                    if v == 0 || self.est[i] & SIG != 0 {
                         continue;
                     }
                     let ca = vc && y == y0 + 3;
-                    let c = self.cero(i, o, ca);
-                    if c == 0 {
-                        continue;
+                    if ca {
+                        v &= !ABAJO;
+                        if v == 0 {
+                            continue;
+                        }
                     }
                     let b = match e {
-                        Ent::Mq(m) => m.bit(&mut cx[c]),
+                        Ent::Mq(m) => m.bit(&mut cx[tabla[v as usize] as usize]),
                         Ent::Crudo(r) => r.bit(),
                     };
-                    self.np[y * w + x] = pl as u8;
+                    let j = y * w + x;
+                    self.np[j] = pl as u8;
                     if b == 1 {
                         match e {
                             Ent::Mq(m) => self.signo(m, cx, i, ca),
@@ -1445,8 +1480,8 @@ impl T1 {
                                 }
                             }
                         }
-                        self.mag[y * w + x] = 1 << pl;
-                        self.est[i] |= SIG;
+                        self.mag[j] = 1 << pl;
+                        self.marca(i);
                     }
                     self.est[i] |= VIS;
                 }
@@ -1467,12 +1502,8 @@ impl T1 {
                             let c = if self.est[i] & REF != 0 {
                                 16
                             } else {
-                                let (a, b, c) = self.vecinos(i, vc && y == y0 + 3);
-                                if a + b + c > 0 {
-                                    15
-                                } else {
-                                    14
-                                }
+                                let v = if vc && y == y0 + 3 { self.viz[i] & !ABAJO } else { self.viz[i] };
+                                14 + (v != 0) as usize
                             };
                             m.bit(&mut cx[c])
                         }
@@ -1487,6 +1518,7 @@ impl T1 {
     }
     fn limpieza(&mut self, m: &mut Mq, cx: &mut [Cx; 19], pl: u32, o: u8, vc: bool) {
         let (w, h) = (self.w, self.h);
+        let tabla = contextos(o);
         for y0 in (0..h).step_by(4) {
             for x in 0..w {
                 let mut y = y0;
@@ -1494,7 +1526,7 @@ impl T1 {
                 if y0 + 4 <= h
                     && (0..4).all(|k| {
                         let i = (y0 + k + 1) * (w + 2) + x + 1;
-                        self.est[i] & (SIG | VIS) == 0 && self.cero(i, o, vc && k == 3) == 0
+                        self.est[i] & (SIG | VIS) == 0 && if vc && k == 3 { self.viz[i] & !ABAJO == 0 } else { self.viz[i] == 0 }
                     })
                 {
                     if m.bit(&mut cx[17]) == 0 {
@@ -1509,12 +1541,12 @@ impl T1 {
                     let i = (y + 1) * (w + 2) + x + 1;
                     if self.est[i] & (SIG | VIS) == 0 {
                         let ca = vc && y == y0 + 3;
-                        let b = if ya { 1 } else { m.bit(&mut cx[self.cero(i, o, ca)]) };
+                        let b = if ya { 1 } else { m.bit(&mut cx[tabla[if ca { self.viz[i] & !ABAJO } else { self.viz[i] } as usize] as usize]) };
                         if b == 1 {
                             self.signo(m, cx, i, ca);
                             self.mag[y * w + x] = 1 << pl;
                             self.np[y * w + x] = pl as u8;
-                            self.est[i] |= SIG;
+                            self.marca(i);
                         }
                     }
                     ya = false;

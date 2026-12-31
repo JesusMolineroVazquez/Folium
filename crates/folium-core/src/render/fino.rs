@@ -104,20 +104,8 @@ impl Pintor<'_> {
         let w = r.w();
         for y in 0..r.h() {
             let p = inv.ap(r.x0 as f64 + 0.5, (r.y0 + y as i32) as f64 + 0.5);
-            // qué tramo de la fila cae dentro
-            let (mut a, mut b) = (0.0f64, w as f64);
-            for (p, d) in [(p.0, inv.a), (p.1, inv.b)] {
-                if d.abs() < 1e-12 {
-                    if !(p >= 0.0 && p < nf) {
-                        b = -1.0;
-                    }
-                } else {
-                    let (u, v) = (-p / d, (nf - p) / d);
-                    a = a.max(u.min(v));
-                    b = b.min(u.max(v));
-                }
-            }
-            let (a, b) = (a.ceil() as usize, (b.ceil().max(0.0) as usize).min(w));
+            let ((a, b), (c, d)) = (tramo_dentro(p.0, inv.a, nf, w), tramo_dentro(p.1, inv.b, nf, w));
+            let (a, b) = (a.max(c), b.min(d));
             if a >= b {
                 continue;
             }

@@ -3,7 +3,7 @@ use crate::color::Rgb;
 use crate::doc::Doc;
 use crate::font::Fuente as Letras;
 use crate::geom::{IRect, Rect, M};
-use crate::image::{Imagen, Plano};
+use crate::image::Imagen;
 use crate::lista::*;
 use crate::path::{contorno, Aristas, Path, Trazo};
 use crate::raster::{Cob, Raster};
@@ -208,24 +208,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
             for y in r.y0..r.y1 {
                 // SAFETY: cada baldosa escribe solo en su rectángulo, que está dentro de `sal` (comprobado arriba) y no se solapa con otro
                 let o = unsafe { std::slice::from_raw_parts_mut(destino.0.add(y as usize * paso + r.x0 as usize * f.bytes()), r.w() * f.bytes()) };
-                let b = |x: f32| (x * 255.0 + 0.5) as u8;
-                match f {
-                    Formato::Rgb => {
-                        for (o, p) in o.chunks_exact_mut(3).zip(capa.fila(y)) {
-                            o.copy_from_slice(&[b(p[0]), b(p[1]), b(p[2])]);
-                        }
-                    }
-                    Formato::Rgba => {
-                        for (o, p) in o.chunks_exact_mut(4).zip(capa.fila(y)) {
-                            o.copy_from_slice(&[b(p[0]), b(p[1]), b(p[2]), 255]);
-                        }
-                    }
-                    Formato::Bgra => {
-                        for (o, p) in o.chunks_exact_mut(4).zip(capa.fila(y)) {
-                            o.copy_from_slice(&[b(p[2]), b(p[1]), b(p[0]), 255]);
-                        }
-                    }
-                }
+                a_bytes(capa.fila(y), o, f);
             }
             p.suelta(capa);
         }
@@ -237,6 +220,37 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
             let _ = std::thread::Builder::new().stack_size(PILA).spawn_scoped(s, trabaja);
         }
     });
+}
+/// Una fila de píxeles opacos a bytes, de 16 en 16 para que el compilador lo haga con vectores.
+fn a_bytes(v: &[Px], o: &mut [u8], f: Formato) {
+    const N: usize = 16;
+    let n = f.bytes();
+    let orden = if f == Formato::Bgra { [2, 1, 0] } else { [0, 1, 2] };
+    let mut t = [0u8; N * 4 + 4];
+    for (v, o) in v.chunks(N).zip(o.chunks_mut(N * n)) {
+        for (t, x) in t.iter_mut().zip(v.as_flattened()) {
+            // SAFETY: entre 0 y 256 siempre; `max` quita los NaN
+            *t = unsafe { (x * 255.0 + 0.5).max(0.0).min(255.0).to_int_unchecked::<i32>() } as u8;
+        }
+        if n == 3 {
+            if v.len() == N {
+                // de cuatro en cuatro bytes, y el siguiente pisa el que sobra
+                for i in 0..N - 1 {
+                    let p: [u8; 4] = t[i * 4..i * 4 + 4].try_into().unwrap();
+                    o[i * 3..i * 3 + 4].copy_from_slice(&p);
+                }
+                o[N * 3 - 3..].copy_from_slice(&t[N * 4 - 4..N * 4 - 1]);
+            } else {
+                for (o, t) in o.chunks_exact_mut(3).zip(t.chunks_exact(4)) {
+                    o.copy_from_slice(&t[..3]);
+                }
+            }
+        } else {
+            for (o, t) in o.chunks_exact_mut(4).zip(t.chunks_exact(4)) {
+                o.copy_from_slice(&[t[orden[0]], t[orden[1]], t[orden[2]], 255]);
+            }
+        }
+    }
 }
 pub const PILA: usize = if cfg!(target_pointer_width = "64") { 512 << 20 } else { 32 << 20 };
 
@@ -334,6 +348,7 @@ struct Pintor<'a> {
     /// Formularios y mosaicos que cuestan mucho, ya dibujados en este trozo de página: si salen otra vez, no se repiten.
     hechos: Vec<(ClaveHecho, Capa)>,
     turno: usize,
+    vistas: std::collections::HashSet<ClaveHecho>,
     /// Se está dibujando con muchos puntos por píxel.
     fina: bool,
 }
@@ -346,7 +361,15 @@ const HECHOS: usize = 40;
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, fina: false }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false }
+    }
+    /// ¿Es al menos la segunda vez que sale esta lista en este sitio? La primera no se guarda: casi nunca se repite.
+    fn repetida(&mut self, l: &Lista, m: &M, r: IRect) -> bool {
+        let k = (l.id, clave_m(m), [r.x0, r.y0, r.x1, r.y1], 0);
+        if self.vistas.len() > 100_000 {
+            self.vistas.clear();
+        }
+        !self.vistas.insert(k)
     }
     /// Una lista pesada dibujada en una capa propia, o la que se hizo antes igual que esta.
     fn hecha(&mut self, l: &Lista, m: &M, r: IRect, fondo: Option<Vec<Px>>, ko: bool, forma: bool) -> Capa {
@@ -611,6 +634,10 @@ impl<'a> Pintor<'a> {
                 let mt = mi.por(m);
                 let (tw, th) = (mt.a.hypot(mt.b), mt.c.hypot(mt.d));
                 let im = im.carga(self.cx.doc, tw, th);
+                let entera = rec.m.is_none() && rec.r.x0 <= r.x0 as f64 && rec.r.y0 <= r.y0 as f64 && rec.r.x1 >= r.x1 as f64 && rec.r.y1 >= r.y1 as f64;
+                if entera && est.llano() && !capa.ko && capa.forma.is_none() && im.alfa.is_none() && self.directa(&im, &mt, r, capa) {
+                    return;
+                }
                 let mut tmp = self.capa(r);
                 let r = self.muestrea(&im, &mt, true, &mut tmp);
                 self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa, true);
@@ -645,7 +672,7 @@ impl<'a> Pintor<'a> {
                 if self.diminuta(f, &mt, &rec, r, est, capa) {
                     return;
                 }
-                if f.peso > PESADA && !capa.ko && !self.fina {
+                if f.peso > PESADA && !capa.ko && !self.fina && self.repetida(f, &mt, r) {
                     let fondo = (!f.llana).then(|| self.fondo(capa, r));
                     let c = self.hecha(f, &mt, r, fondo, false, capa.forma.is_some());
                     self.pinta_capa(&rec, r, &c, 1.0, Mezcla::Normal, capa, false);
@@ -667,7 +694,7 @@ impl<'a> Pintor<'a> {
                 if self.diminuta(g, &mt, &rec, r, est, capa) {
                     return;
                 }
-                if g.peso > PESADA && !self.fina {
+                if g.peso > PESADA && !self.fina && self.repetida(g, &mt, r) {
                     let fondo = (!aislado && (!g.llana || *ko)).then(|| self.fondo(capa, r));
                     let c = self.hecha(g, &mt, r, fondo, *ko, capa.ko || capa.forma.is_some());
                     self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);
@@ -1255,6 +1282,65 @@ impl<'a> Pintor<'a> {
     // ---- imágenes ----
 
     /// Dibuja la imagen (el cuadrado unidad por `m`) en `c`. Devuelve los píxeles que ha tocado.
+    /// Una imagen opaca y derecha, directamente sobre la capa. Falso si no es de esas.
+    fn directa(&mut self, im: &Imagen, m: &M, r: IRect, c: &mut Capa) -> bool {
+        let m = M::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0).por(m);
+        if im.w == 0 || im.h == 0 || !m.recta() || m.a.abs() <= m.b.abs() {
+            return false;
+        }
+        let q = Rect::new(0.0, 0.0, 1.0, 1.0).con(&m);
+        let (x0, x1) = a_enteros(q.x0, q.x1);
+        let (y0, y1) = a_enteros(q.y0, q.y1);
+        let r = Rect::new(x0, y0, x1, y1).enteros().corta(&c.r).corta(&r);
+        if r.vacio() {
+            return true;
+        }
+        let (ex, ey) = (pesos(r.x0, r.x1, x0, x1, im.w, m.a < 0.0), pesos(r.y0, r.y1, y0, y1, im.h, m.d < 0.0));
+        let (w, n) = (c.r.w(), im.n);
+        let x = (r.x0 - c.r.x0) as usize;
+        let mut antes = u32::MAX;
+        let mut t = vec![];
+        for y in 0..r.h() {
+            let i = (r.y0 - c.r.y0) as usize + y;
+            let (de, wy) = ey.de(y);
+            if wy.len() == 1 && antes == de {
+                // ampliada: la misma fila otra vez
+                c.px.copy_within((i - 1) * w + x..(i - 1) * w + x + r.w(), i * w + x);
+                continue;
+            }
+            antes = if wy.len() == 1 { de } else { u32::MAX };
+            let o = &mut c.px[i * w + x..][..r.w()];
+            if wy.len() == 1 && ex.simple {
+                let f = &im.px[de as usize * im.w * n..][..im.w * n];
+                if n == 1 {
+                    for (o, (j, ..)) in o.iter_mut().zip(&ex.v) {
+                        let v = f[*j as usize] as f32 * (1.0 / 255.0);
+                        *o = [v, v, v, 1.0];
+                    }
+                } else {
+                    for (o, (j, ..)) in o.iter_mut().zip(&ex.v) {
+                        let p = &f[*j as usize * 3..][..3];
+                        *o = [p[0], p[1], p[2], 255].map(|v| v as f32 * (1.0 / 255.0));
+                    }
+                }
+                continue;
+            }
+            columnas(&im.px, im.w, n, &ex, de, wy, &mut t);
+            const K: f32 = 1.0 / 255.0;
+            if n == 1 {
+                for (x, o) in o.iter_mut().enumerate() {
+                    let v = ex.suma1(x, &t).min(255.0) * K;
+                    *o = [v, v, v, 1.0];
+                }
+            } else {
+                for (x, o) in o.iter_mut().enumerate() {
+                    let s = ex.suma3(x, &t);
+                    *o = [s[0].min(255.0) * K, s[1].min(255.0) * K, s[2].min(255.0) * K, 1.0];
+                }
+            }
+        }
+        true
+    }
     fn muestrea(&mut self, im: &Imagen, m: &M, ajusta: bool, c: &mut Capa) -> IRect {
         if im.w == 0 || im.h == 0 {
             return IRect::NADA;
@@ -1266,13 +1352,7 @@ impl<'a> Pintor<'a> {
             let q = Rect::new(0.0, 0.0, 1.0, 1.0).con(&m);
             let borde = |a: f64, b: f64| -> (f64, f64) {
                 if ajusta {
-                    // a píxeles enteros, para que dos imágenes seguidas no dejen rendija
-                    let (x, y) = (a.round(), b.round());
-                    if x == y {
-                        (a.floor(), a.floor() + 1.0)
-                    } else {
-                        (x, y)
-                    }
+                    a_enteros(a, b)
                 } else if b - a < 1.0 {
                     let k = (a + b) / 2.0;
                     (k - 0.5, k + 0.5)
@@ -1304,10 +1384,10 @@ impl<'a> Pintor<'a> {
             });
             for y in 0..r.h() {
                 let o = &mut c.px[(r.y0 - c.r.y0) as usize * c.r.w() + y * c.r.w() + (r.x0 - c.r.x0) as usize..][..ancho];
-                let ky = ey.1[y];
+                let ky = ey.c[y];
                 for (x, o) in o.iter_mut().enumerate() {
                     let i = (y * ancho + x) * im.n;
-                    let mut a = ky * ex.1[x];
+                    let mut a = ky * ex.c[x];
                     if let Some(f) = &alfa {
                         a *= f[y * ancho + x] / 255.0;
                     }
@@ -1340,39 +1420,81 @@ impl<'a> Pintor<'a> {
             (x, y) => a.a_menos(x, y),
         });
         let al = al.as_deref();
-        let muestra = |p: &Plano, u: f64, v: f64| p.px[((v * p.h as f64) as usize).min(p.h - 1) * p.w + ((u * p.w as f64) as usize).min(p.w - 1)] as f32;
+        // por cada píxel, cuatro filas de cuatro muestras; por cada fila, el tramo que cae dentro de la imagen, en coma fija
+        const F: f64 = (1u64 << 32) as f64;
+        let w = r.w();
+        let (gu, gv) = (g.w as f64, g.h as f64);
+        let (du, dv) = (inv.a * 0.25 * gu, inv.b * 0.25 * gv);
+        let mut fila: Vec<Px> = vec![];
         for y in r.y0..r.y1 {
-            for x in r.x0..r.x1 {
-                let mut s = [0f32; 4];
-                for k in 0..16 {
-                    let (dx, dy) = ((k % 4) as f64 * 0.25 + 0.125, (k / 4) as f64 * 0.25 + 0.125);
-                    let (u, v) = inv.ap(x as f64 + dx, y as f64 + dy);
-                    if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
-                        continue;
-                    }
-                    let i = (((v * g.h as f64) as usize).min(g.h - 1) * g.w + ((u * g.w as f64) as usize).min(g.w - 1)) * g.n;
-                    let a = al.map_or(1.0, |p| muestra(p, u, v) / 255.0);
-                    if g.n == 3 {
-                        for j in 0..3 {
-                            s[j] += g.px[i + j] as f32 * a;
-                        }
-                    } else {
-                        let v = g.px[i] as f32 * a;
-                        s[0] += v;
-                        s[1] += v;
-                        s[2] += v;
-                    }
-                    s[3] += a;
+            fila.clear();
+            fila.resize(w, [0.0; 4]);
+            for k in 0..4 {
+                let (u, v) = inv.ap(r.x0 as f64 + 0.125, y as f64 + k as f64 * 0.25 + 0.125);
+                let (u, v) = (u * gu, v * gv);
+                let (a, b) = tramo_dentro(u, du, gu, w * 4);
+                let (c, d) = tramo_dentro(v, dv, gv, w * 4);
+                let (a, b) = (a.max(c), b.min(d));
+                if a >= b {
+                    continue;
                 }
-                let k = 1.0 / (16.0 * 255.0);
-                c.px[(y - c.r.y0) as usize * c.r.w() + (x - c.r.x0) as usize] = [s[0] * k, s[1] * k, s[2] * k, s[3] / 16.0];
+                let (mut pu, mut pv) = (((u + a as f64 * du) * F) as i64, ((v + a as f64 * dv) * F) as i64);
+                let (su, sv) = ((du * F) as i64, (dv * F) as i64);
+                let (mu, mv) = (g.w as i64 - 1, g.h as i64 - 1);
+                match al {
+                    None if g.n == 3 => {
+                        for q in a..b {
+                            let i = ((pv >> 32).clamp(0, mv) * g.w as i64 + (pu >> 32).clamp(0, mu)) as usize * 3;
+                            let p: &[u8; 3] = g.px[i..i + 3].try_into().unwrap();
+                            let s = &mut fila[q >> 2];
+                            *s = [s[0] + p[0] as f32, s[1] + p[1] as f32, s[2] + p[2] as f32, s[3] + 1.0];
+                            pu += su;
+                            pv += sv;
+                        }
+                    }
+                    None => {
+                        for q in a..b {
+                            let p = g.px[((pv >> 32).clamp(0, mv) * g.w as i64 + (pu >> 32).clamp(0, mu)) as usize] as f32;
+                            let s = &mut fila[q >> 2];
+                            *s = [s[0] + p, s[1] + p, s[2] + p, s[3] + 1.0];
+                            pu += su;
+                            pv += sv;
+                        }
+                    }
+                    Some(m) => {
+                        let (ku, kv) = (m.w as f64 / gu / F, m.h as f64 / gv / F);
+                        for q in a..b {
+                            let i = ((pv >> 32).clamp(0, mv) * g.w as i64 + (pu >> 32).clamp(0, mu)) as usize * g.n;
+                            let (x, y) = ((pu as f64 * ku) as usize, (pv as f64 * kv) as usize);
+                            let o = m.px[y.min(m.h - 1) * m.w + x.min(m.w - 1)] as f32 * (1.0 / 255.0);
+                            let p = if g.n == 3 { [g.px[i], g.px[i + 1], g.px[i + 2]] } else { [g.px[i]; 3] };
+                            let s = &mut fila[q >> 2];
+                            *s = [s[0] + p[0] as f32 * o, s[1] + p[1] as f32 * o, s[2] + p[2] as f32 * o, s[3] + o];
+                            pu += su;
+                            pv += sv;
+                        }
+                    }
+                }
+            }
+            const K: f32 = 1.0 / (16.0 * 255.0);
+            let i = (y - c.r.y0) as usize * c.r.w() + (r.x0 - c.r.x0) as usize;
+            for (o, s) in c.px[i..i + w].iter_mut().zip(&fila) {
+                *o = [s[0] * K, s[1] * K, s[2] * K, s[3] / 16.0];
             }
         }
         r
     }
 }
 
-/// Copia una celda de mosaico en (x, y), por encima de lo que haya.
+/// Para qué `i` de `0..n` cae `p + i*d` entre 0 y `tope`: desde cuál y hasta cuál.
+fn tramo_dentro(p: f64, d: f64, tope: f64, n: usize) -> (usize, usize) {
+    if d.abs() < 1e-12 {
+        return if p >= 0.0 && p < tope { (0, n) } else { (0, 0) };
+    }
+    let (u, v) = (-p / d, (tope - p) / d);
+    (u.min(v).ceil().max(0.0) as usize, (u.max(v).ceil().max(0.0) as usize).min(n))
+}
+
 /// Pone una celda en `c`, encima de lo que haya o, si `suma`, a su lado.
 fn copia(s: &Capa, x: i32, y: i32, c: &mut Capa, suma: bool) {
     let r = IRect::new(x, y, x + s.r.w() as i32, y + s.r.h() as i32).corta(&c.r);
@@ -1408,15 +1530,60 @@ fn nodo_caja(r: &Rect) -> Nodo {
     Nodo { padre: 0, que: Clip::Rect(*r), caja: *r, hasta: 0 }
 }
 
-/// Por cada píxel: el primer píxel de la imagen que toca y lo que pesa cada uno. Lo segundo es cuánto del píxel ocupa la imagen.
-type Eje = (Vec<(u32, Vec<f32>)>, Vec<f32>);
+/// A píxeles enteros, para que dos imágenes seguidas no dejen rendija.
+fn a_enteros(a: f64, b: f64) -> (f64, f64) {
+    let (x, y) = (a.round(), b.round());
+    if x == y {
+        (a.floor(), a.floor() + 1.0)
+    } else {
+        (x, y)
+    }
+}
+
+/// Qué píxeles de la imagen tocan a cada uno de la página, a lo ancho o a lo alto.
+struct Eje {
+    /// El primero de la imagen, dónde empiezan sus pesos y cuántos son.
+    v: Vec<(u32, u32, u32)>,
+    k: Vec<f32>,
+    /// Cuánto del píxel ocupa la imagen.
+    c: Vec<f32>,
+    /// Cada píxel cae entero dentro de uno de la imagen.
+    simple: bool,
+    /// Los píxeles de la imagen que hacen falta: desde cuál y hasta cuál.
+    a0: usize,
+    a1: usize,
+}
+impl Eje {
+    #[inline(always)]
+    fn de(&self, x: usize) -> (u32, &[f32]) {
+        let (i, p, n) = self.v[x];
+        (i, &self.k[p as usize..][..n as usize])
+    }
+    #[inline(always)]
+    fn suma1(&self, x: usize, t: &[f32]) -> f32 {
+        let (j, w) = self.de(x);
+        t[j as usize - self.a0..][..w.len()].iter().zip(w).map(|(a, b)| a * b).sum()
+    }
+    #[inline(always)]
+    fn suma3(&self, x: usize, t: &[f32]) -> [f32; 3] {
+        let (j, w) = self.de(x);
+        let f = &t[(j as usize - self.a0) * 3..][..w.len() * 3];
+        let mut s = [0f32; 3];
+        for (p, k) in f.as_chunks::<3>().0.iter().zip(w) {
+            for i in 0..3 {
+                s[i] += p[i] * k;
+            }
+        }
+        s
+    }
+}
 fn pesos(a: i32, b: i32, x0: f64, x1: f64, n: usize, inv: bool) -> Eje {
     let k = n as f64 / (x1 - x0);
-    let mut v = Vec::with_capacity((b - a) as usize);
-    let mut c = Vec::with_capacity((b - a) as usize);
+    let m = (b - a) as usize;
+    let mut e = Eje { v: Vec::with_capacity(m), k: Vec::with_capacity(m * (k as usize + 2)), c: Vec::with_capacity(m), simple: true, a0: usize::MAX, a1: 0 };
     for x in a..b {
         let (p, q) = ((x as f64).max(x0), (x as f64 + 1.0).min(x1));
-        c.push((q - p).clamp(0.0, 1.0) as f32);
+        e.c.push((q - p).clamp(0.0, 1.0) as f32);
         let (mut s, mut t) = ((p - x0) * k, (q - x0) * k);
         if inv {
             (s, t) = (n as f64 - t, n as f64 - s);
@@ -1426,22 +1593,53 @@ fn pesos(a: i32, b: i32, x0: f64, x1: f64, n: usize, inv: bool) -> Eje {
         let i = (s.floor() as usize).min(n - 1);
         let j = (t.ceil() as usize).clamp(i + 1, n);
         let l = (t - s).max(1e-12);
-        let w: Vec<f32> = (i..j).map(|q| (((q as f64 + 1.0).min(t) - (q as f64).max(s)).max(0.0) / l) as f32).collect();
+        let de = e.k.len();
+        e.k.extend((i..j).map(|q| (((q as f64 + 1.0).min(t) - (q as f64).max(s)).max(0.0) / l) as f32));
         // ampliada: casi siempre cae entera dentro de un solo píxel
-        v.push((i as u32, if w.iter().sum::<f32>() < 0.5 { vec![1.0] } else { w }));
+        if e.k[de..].iter().sum::<f32>() < 0.5 {
+            e.k.truncate(de);
+            e.k.push(1.0);
+        }
+        let l = e.k.len() - de;
+        e.simple &= l == 1;
+        e.a0 = e.a0.min(i);
+        e.a1 = e.a1.max(i + l);
+        e.v.push((i as u32, de as u32, l as u32));
     }
-    (v, c)
+    e
+}
+/// Las filas de la imagen que tocan a una de la página, ya sumadas: solo las columnas que harán falta.
+fn columnas(px: &[u8], paso: usize, n: usize, ex: &Eje, de: u32, wy: &[f32], t: &mut Vec<f32>) {
+    let l = (ex.a1 - ex.a0) * n;
+    let fila = |b: usize| &px[((de as usize + b) * paso + ex.a0) * n..][..l];
+    t.clear();
+    t.extend(fila(0).iter().map(|p| *p as f32 * wy[0]));
+    let mut b = 1;
+    while b + 1 < wy.len() {
+        let (k, q) = (wy[b], wy[b + 1]);
+        for ((t, p), r) in t.iter_mut().zip(fila(b)).zip(fila(b + 1)) {
+            *t += *p as f32 * k + *r as f32 * q;
+        }
+        b += 2;
+    }
+    if b < wy.len() {
+        for (t, p) in t.iter_mut().zip(fila(b)) {
+            *t += *p as f32 * wy[b];
+        }
+    }
 }
 /// Promedia la caja de la imagen que cae en cada píxel de salida.
 fn caja(px: &[u8], paso: usize, n: usize, ex: &Eje, ey: &Eje, girada: bool, o: &mut [f32]) {
-    let w = ex.0.len();
+    let w = ex.v.len();
     if girada {
-        for (y, (i, wy)) in ey.0.iter().enumerate() {
-            for (x, (j, wx)) in ex.0.iter().enumerate() {
+        for y in 0..ey.v.len() {
+            let (i, wy) = ey.de(y);
+            for x in 0..w {
+                let (j, wx) = ex.de(x);
                 let d = &mut o[(y * w + x) * n..][..n];
                 for (b, kb) in wx.iter().enumerate() {
                     for (a, ka) in wy.iter().enumerate() {
-                        let p = ((*j as usize + b) * paso + *i as usize + a) * n;
+                        let p = ((j as usize + b) * paso + i as usize + a) * n;
                         for t in 0..n {
                             d[t] += px[p + t] as f32 * ka * kb;
                         }
@@ -1452,39 +1650,25 @@ fn caja(px: &[u8], paso: usize, n: usize, ex: &Eje, ey: &Eje, girada: bool, o: &
         return;
     }
     // primero a lo alto y después a lo ancho
-    let a0 = ex.0.iter().map(|e| e.0 as usize).min().unwrap_or(0);
-    let a1 = ex.0.iter().map(|e| e.0 as usize + e.1.len()).max().unwrap_or(0);
-    let mut t = vec![0f32; (a1 - a0) * n];
-    let mut ultima = usize::MAX;
-    for (y, (i, wy)) in ey.0.iter().enumerate() {
-        // ampliada: la misma fila se repite
-        let clave = if wy.len() == 1 { *i as usize } else { usize::MAX - 1 };
-        if clave != ultima || clave == usize::MAX - 1 {
-            t.fill(0.0);
-            for (b, k) in wy.iter().enumerate() {
-                let f = &px[((*i as usize + b) * paso + a0) * n..][..t.len()];
-                for (t, p) in t.iter_mut().zip(f) {
-                    *t += *p as f32 * k;
-                }
-            }
+    let mut t = vec![];
+    let mut antes = u32::MAX;
+    for y in 0..ey.v.len() {
+        let (i, wy) = ey.de(y);
+        if wy.len() == 1 && antes == i {
+            // ampliada: la misma fila se repite
+            o.copy_within((y - 1) * w * n..y * w * n, y * w * n);
+            continue;
         }
-        ultima = clave;
+        antes = if wy.len() == 1 { i } else { u32::MAX };
+        columnas(px, paso, n, ex, i, wy, &mut t);
         let d = &mut o[y * w * n..(y + 1) * w * n];
         if n == 1 {
-            for (d, (j, wx)) in d.iter_mut().zip(&ex.0) {
-                let f = &t[*j as usize - a0..][..wx.len()];
-                *d = f.iter().zip(wx).map(|(a, b)| a * b).sum();
+            for (x, d) in d.iter_mut().enumerate() {
+                *d = ex.suma1(x, &t);
             }
         } else {
-            for (d, (j, wx)) in d.chunks_exact_mut(3).zip(&ex.0) {
-                let f = &t[(*j as usize - a0) * 3..][..wx.len() * 3];
-                let mut s = [0f32; 3];
-                for (p, k) in f.chunks_exact(3).zip(wx) {
-                    for i in 0..3 {
-                        s[i] += p[i] * k;
-                    }
-                }
-                d.copy_from_slice(&s);
+            for (x, d) in d.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                *d = ex.suma3(x, &t);
             }
         }
     }
@@ -1516,10 +1700,17 @@ fn compon(capa: &mut Capa, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32,
         match src {
             Fuente::Solido(c) => {
                 let s = [c[0], c[1], c[2], 1.0];
-                for (p, k) in px.iter_mut().zip(cov) {
-                    let a = k * alfa;
-                    for t in 0..4 {
-                        p[t] += (s[t] - p[t]) * a;
+                for (p, k) in px.chunks_mut(8).zip(cov.chunks(8)) {
+                    // casi todo es de dentro o de fuera del todo
+                    if alfa == 1.0 && k.iter().fold(true, |b, k| b & (*k == 1.0)) {
+                        p.fill(s);
+                        continue;
+                    }
+                    for (p, k) in p.iter_mut().zip(k) {
+                        let a = k * alfa;
+                        for t in 0..4 {
+                            p[t] += (s[t] - p[t]) * a;
+                        }
                     }
                 }
             }

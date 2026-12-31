@@ -375,11 +375,25 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
                 1 => f.copy_from_slice(&tmp[0][..w]),
                 3 if ycc => {
                     let (a, b, c) = (&tmp[0][..w], &tmp[1][..w], &tmp[2][..w]);
-                    for (x, o) in f.chunks_exact_mut(3).enumerate() {
-                        let (r, g, bl) = ycc_rgb(a[x], b[x], c[x]);
-                        o[0] = r;
-                        o[1] = g;
-                        o[2] = bl;
+                    const N: usize = 16;
+                    let mut t = [[0u8; N]; 3];
+                    for (((o, a), b), c) in f.chunks_mut(3 * N).zip(a.chunks(N)).zip(b.chunks(N)).zip(c.chunks(N)) {
+                        if a.len() == N {
+                            // de 16 en 16, con vectores
+                            let (a, b, c): (&[u8; N], &[u8; N], &[u8; N]) = (a.try_into().unwrap(), b.try_into().unwrap(), c.try_into().unwrap());
+                            let [r, g, z] = &mut t;
+                            for x in 0..N {
+                                (r[x], g[x], z[x]) = ycc_rgb(a[x], b[x], c[x]);
+                            }
+                            for (x, o) in o.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                                *o = [t[0][x], t[1][x], t[2][x]];
+                            }
+                        } else {
+                            for (x, o) in o.chunks_exact_mut(3).enumerate() {
+                                let (r, g, z) = ycc_rgb(a[x], b[x], c[x]);
+                                o.copy_from_slice(&[r, g, z]);
+                            }
+                        }
                     }
                 }
                 4 if ycc => {
@@ -456,7 +470,31 @@ fn ampliar(pl: &[u8], paso: usize, pw: usize, ph: usize, y: usize, (hm, ch): (us
             a
         };
         let m = |x: usize| 3 * a[x] as u32 + b[x] as u32;
+        // lo de dentro, de ocho en ocho
+        let (mut o, mut de) = (o, 0);
+        const N: usize = 8;
+        if w > 2 {
+            let (p, r) = o.split_at_mut(2);
+            p[0] = (3 * m(0) + m(0) + 8 >> 4) as u8;
+            p[1] = (3 * m(0) + m(1.min(pw - 1)) + 7 >> 4) as u8;
+            (o, de) = (r, 1);
+            while o.len() >= 2 * N && de + N < pw {
+                let v = |k: usize| -> [u16; N] {
+                    let (a, b): (&[u8; N], &[u8; N]) = (a[k..k + N].try_into().unwrap(), b[k..k + N].try_into().unwrap());
+                    std::array::from_fn(|i| 3 * a[i] as u16 + b[i] as u16)
+                };
+                let (z, m, d) = (v(de - 1), v(de), v(de + 1));
+                let i: [u8; N] = std::array::from_fn(|k| (3 * m[k] + z[k] + 8 >> 4) as u8);
+                let j: [u8; N] = std::array::from_fn(|k| (3 * m[k] + d[k] + 7 >> 4) as u8);
+                let (p, r) = o.split_at_mut(2 * N);
+                for (p, (i, j)) in p.as_chunks_mut::<2>().0.iter_mut().zip(i.into_iter().zip(j)) {
+                    *p = [i, j];
+                }
+                (o, de) = (r, de + N);
+            }
+        }
         for (x, v) in o.iter_mut().enumerate() {
+            let x = x + 2 * de;
             let sx = (x / 2).min(pw - 1);
             let vx = if x % 2 == 0 { sx.saturating_sub(1) } else { (sx + 1).min(pw - 1) };
             *v = ((3 * m(sx) + m(vx) + if x % 2 == 0 { 8 } else { 7 }) >> 4) as u8;
@@ -665,6 +703,21 @@ fn refina(b: &mut Bits, bl: &mut [i16; 64], ha: &Huff, ss: usize, se: usize, al:
 /// La IDCT entera exacta de libjpeg (jidctint).
 #[inline]
 fn idct(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx2")]
+        fn con_avx2(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
+            idct_(c, q, o, paso, des)
+        }
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: se acaba de comprobar
+            return unsafe { con_avx2(c, q, o, paso, des) };
+        }
+    }
+    idct_(c, q, o, paso, des)
+}
+#[inline(always)]
+fn idct_(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
     const F: [i32; 12] = [2446, 4433, 6270, 7373, 9633, 12299, 15137, 16069, 16819, 20995, 25172, 0];
     let med = 128 << des;
     if c[1..].iter().all(|&x| x == 0) {
@@ -674,57 +727,66 @@ fn idct(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
         }
         return;
     }
-    let mut t = [0i32; 64];
-    #[inline(always)]
-    fn paso1(v: [i32; 8], sh0: u32) -> ([i32; 4], [i32; 4], u32) {
-        let z1 = (v[2].wrapping_add(v[6])).wrapping_mul(F[1]);
-        let t2 = z1.wrapping_sub(v[6].wrapping_mul(F[6]));
-        let t3 = z1.wrapping_add(v[2].wrapping_mul(F[2]));
-        let t0 = v[0].wrapping_add(v[4]) << 13;
-        let t1 = v[0].wrapping_sub(v[4]) << 13;
-        let a = [t0.wrapping_add(t3), t1.wrapping_add(t2), t1.wrapping_sub(t2), t0.wrapping_sub(t3)];
-        let (z0, z1b, z2, z3) = (v[7], v[5], v[3], v[1]);
-        let mut s1 = z0.wrapping_add(z3);
-        let mut s2 = z1b.wrapping_add(z2);
-        let mut s3 = z0.wrapping_add(z2);
-        let mut s4 = z1b.wrapping_add(z3);
-        let z5 = s3.wrapping_add(s4).wrapping_mul(F[4]);
-        let a0 = z0.wrapping_mul(F[0]);
-        let a1 = z1b.wrapping_mul(F[8]);
-        let a2 = z2.wrapping_mul(F[10]);
-        let a3 = z3.wrapping_mul(F[5]);
-        s1 = s1.wrapping_mul(-F[3]);
-        s2 = s2.wrapping_mul(-F[9]);
-        s3 = s3.wrapping_mul(-F[7]).wrapping_add(z5);
-        s4 = s4.wrapping_mul(-3196).wrapping_add(z5);
-        (
-            a,
-            [
-                a3.wrapping_add(s1).wrapping_add(s4),
-                a2.wrapping_add(s2).wrapping_add(s3),
-                a1.wrapping_add(s2).wrapping_add(s4),
-                a0.wrapping_add(s1).wrapping_add(s3),
-            ],
-            sh0,
-        )
-    }
-    for x in 0..8 {
-        let v: [i32; 8] = std::array::from_fn(|y| (c[y * 8 + x] as i32).wrapping_mul(q[y * 8 + x]));
-        let (a, b, s) = paso1(v, 11);
-        let r = 1 << (s - 1);
-        for i in 0..4 {
-            t[i * 8 + x] = a[i].wrapping_add(b[i]).wrapping_add(r) >> s;
-            t[(7 - i) * 8 + x] = a[i].wrapping_sub(b[i]).wrapping_add(r) >> s;
+    // las ocho columnas a la vez, se traspone y otra vez
+    let mut v: [V8; 8] = std::array::from_fn(|y| std::array::from_fn(|x| (c[y * 8 + x] as i32).wrapping_mul(q[y * 8 + x])));
+    mariposa(&mut v, &F, 11);
+    let mut v: [V8; 8] = std::array::from_fn(|y| std::array::from_fn(|x| v[x][y]));
+    mariposa(&mut v, &F, 18);
+    if des == 0 {
+        for v in &mut v {
+            for x in v {
+                *x = (*x + med).clamp(0, 255);
+            }
+        }
+    } else {
+        for x in v.as_flattened_mut() {
+            *x = (*x + med >> des).clamp(0, 255);
         }
     }
-    for y in 0..8 {
-        let v: [i32; 8] = std::array::from_fn(|x| t[y * 8 + x]);
-        let (a, b, s) = paso1(v, 18);
-        let r = 1 << (s - 1);
-        let f = &mut o[y * paso..y * paso + 8];
-        for i in 0..4 {
-            f[i] = ((a[i].wrapping_add(b[i]).wrapping_add(r) >> s) + med >> des).clamp(0, 255) as u8;
-            f[7 - i] = ((a[i].wrapping_sub(b[i]).wrapping_add(r) >> s) + med >> des).clamp(0, 255) as u8;
-        }
+    for (y, f) in o.chunks_mut(paso).take(8).enumerate() {
+        let f: &mut [u8; 8] = (&mut f[..8]).try_into().unwrap();
+        *f = std::array::from_fn(|x| v[x][y] as u8);
+    }
+}
+
+type V8 = [i32; 8];
+#[inline(always)]
+fn mas(a: V8, b: V8) -> V8 {
+    std::array::from_fn(|i| a[i].wrapping_add(b[i]))
+}
+#[inline(always)]
+fn menos(a: V8, b: V8) -> V8 {
+    std::array::from_fn(|i| a[i].wrapping_sub(b[i]))
+}
+#[inline(always)]
+fn por(a: V8, k: i32) -> V8 {
+    std::array::from_fn(|i| a[i].wrapping_mul(k))
+}
+/// La transformada de ocho puntos de libjpeg («islow»), en ocho series a la vez.
+#[inline(always)]
+fn mariposa(v: &mut [V8; 8], f: &[i32; 12], s: u32) {
+    let z1 = por(mas(v[2], v[6]), f[1]);
+    let t2 = menos(z1, por(v[6], f[6]));
+    let t3 = mas(z1, por(v[2], f[2]));
+    let t0 = por(mas(v[0], v[4]), 1 << 13);
+    let t1 = por(menos(v[0], v[4]), 1 << 13);
+    let a = [mas(t0, t3), mas(t1, t2), menos(t1, t2), menos(t0, t3)];
+    let (z0, z1, z2, z3) = (v[7], v[5], v[3], v[1]);
+    let (s3, s4) = (mas(z0, z2), mas(z1, z3));
+    let z5 = por(mas(s3, s4), f[4]);
+    let s1 = por(mas(z0, z3), -f[3]);
+    let s2 = por(mas(z1, z2), -f[9]);
+    let s3 = mas(por(s3, -f[7]), z5);
+    let s4 = mas(por(s4, -3196), z5);
+    let b = [
+        mas(mas(por(z3, f[5]), s1), s4),
+        mas(mas(por(z2, f[10]), s2), s3),
+        mas(mas(por(z1, f[8]), s2), s4),
+        mas(mas(por(z0, f[0]), s1), s3),
+    ];
+    let r = 1i32 << (s - 1);
+    for i in 0..4 {
+        v[i] = std::array::from_fn(|k| a[i][k].wrapping_add(b[i][k]).wrapping_add(r) >> s);
+        v[7 - i] = std::array::from_fn(|k| a[i][k].wrapping_sub(b[i][k]).wrapping_add(r) >> s);
     }
 }
