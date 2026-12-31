@@ -89,8 +89,11 @@ impl M {
     }
     /// ¿Conserva los ángulos? Entonces un trazo es igual de grueso en todas las direcciones.
     pub fn conforme(&self) -> bool {
+        self.casi_conforme(1e-6)
+    }
+    pub fn casi_conforme(&self, tol: f64) -> bool {
         let m = self.a.abs() + self.b.abs() + self.c.abs() + self.d.abs();
-        let e = 1e-6 * m;
+        let e = tol * m;
         ((self.a - self.d).abs() <= e && (self.b + self.c).abs() <= e) || ((self.a + self.d).abs() <= e && (self.b - self.c).abs() <= e)
     }
     /// ¿Lleva rectángulos derechos a rectángulos derechos?
@@ -170,6 +173,11 @@ impl Rect {
             r.mas(p.0, p.1);
         }
         r
+    }
+    /// Hacia fuera, hasta los múltiplos de `z`.
+    pub fn en_pasos(&self, z: f64) -> Rect {
+        let e = 1e-6 * z;
+        Rect::new(((self.x0 + e) / z).floor() * z, ((self.y0 + e) / z).floor() * z, ((self.x1 - e) / z).ceil() * z, ((self.y1 - e) / z).ceil() * z)
     }
     pub fn enteros(&self) -> IRect {
         if self.vacio() {

@@ -1,4 +1,5 @@
 //! Intérprete de contenidos: convierte los operadores de la página en una `Lista`.
+use crate::cinta::{self, Cinta, Hecho, Orden};
 use crate::color::Cs;
 use crate::doc::{Doc, Pagina};
 use crate::filters::flate::{Estado as EstZ, Inflater};
@@ -271,6 +272,34 @@ struct Interp<'a, 'b> {
     /// Dentro de un glifo `d1` o de un mosaico sin color no se puede cambiar el color.
     sin_color: bool,
     ops: Vec<Obj>,
+    vistos: Vistos,
+}
+
+/// Lo que ya se ha buscado por su nombre en los recursos de este contenido: hay páginas que lo piden un millón de veces.
+#[derive(Default)]
+struct Vistos {
+    fuentes: Vec<(Name, Arc<Fuente>)>,
+    espacios: Vec<(Name, Arc<Cs>)>,
+    /// Gris, RGB y CMYK.
+    basicos: [Option<Arc<Cs>>; 3],
+    /// Las cajas de los últimos glifos: fuente, glifo y caja (nada si está vacío).
+    cajas: Vec<(usize, u32, Option<Rect>)>,
+    letras: Vec<Letra>,
+}
+const VISTOS: usize = 64;
+const CAJAS: usize = 512;
+impl Vistos {
+    fn caja(&mut self, f: &Fuente, g: u32) -> Option<Rect> {
+        if self.cajas.is_empty() {
+            self.cajas.resize(CAJAS, (0, NADA, None));
+        }
+        let c = &mut self.cajas[(g as usize ^ f.id.wrapping_mul(101)) % CAJAS];
+        if (c.0, c.1) != (f.id, g) || g == NADA {
+            let gl = f.glifo(g);
+            *c = (f.id, g, (!gl.path.vacio()).then_some(gl.caja));
+        }
+        c.2
+    }
 }
 
 /// La lista de una página, en puntos de PDF (sin girar).
@@ -286,27 +315,27 @@ pub fn pagina(doc: &Doc, p: &Pagina) -> Arc<Lista> {
         directas: HashMap::new(),
         espacios: HashMap::new(),
     };
-    let mut datos: Vec<u8> = vec![];
-    match doc.at(&p.dict, "Contents") {
-        Obj::Stream(s) => datos = doc.stream(&s),
-        Obj::Array(a) => {
-            for o in a.iter() {
-                if let Obj::Stream(s) = doc.resolve(o) {
-                    let b = doc.stream(&s);
-                    if datos.is_empty() {
-                        datos = b;
-                    } else {
-                        datos.push(b'\n');
-                        datos.extend_from_slice(&b);
-                    }
-                }
+    let v: Vec<Arc<crate::obj::Stream>> = match doc.at(&p.dict, "Contents") {
+        Obj::Stream(s) => vec![s],
+        Obj::Array(a) => a.iter().filter_map(|o| if let Obj::Stream(s) = doc.resolve(o) { Some(s) } else { None }).collect(),
+        _ => vec![],
+    };
+    let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
+    if crate::cinta::compensa(doc, &v) {
+        crate::cinta::Cinta::con(doc, &v, |c| i.corre_cinta(c));
+    } else {
+        let mut datos: Vec<u8> = vec![];
+        for s in &v {
+            let b = doc.stream(s);
+            if datos.is_empty() {
+                datos = b;
+            } else {
+                datos.push(b'\n');
+                datos.extend_from_slice(&b);
             }
         }
-        _ => {}
+        i.corre(&datos);
     }
-    let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
-    i.corre(&datos);
-    drop(datos);
     i.pila.clear();
     i.gs = Gs::new();
     i.anotaciones(p);
@@ -392,6 +421,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             n_ocultas: 0,
             sin_color: false,
             ops: vec![],
+            vistos: Vistos::default(),
         }
     }
     fn fin(mut self) -> Arc<Lista> {
@@ -498,7 +528,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let (t, _) = self.l.mete(p, &M::ID);
         let e = self.estado(if trazo { self.gs.as_ } else { self.gs.af }, bm, masc);
-        let que = if trazo { Que::Trazo { t, trazo: self.trazo(), tinta } } else { Que::Relleno { t, par: relleno.unwrap_or(false), tinta } };
+        let que = if trazo { Que::Trazo { t, trazo: self.trazo(), tinta } } else { Que::Relleno { t, par: relleno.unwrap_or(false), tinta, sueltos: false } };
         self.emite(que, caja, e);
     }
     /// Un rectángulo opaco. Los que van seguidos, del mismo color y pegados, se juntan en un solo trazado: sin rendijas entre ellos
@@ -530,7 +560,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         let (t, _) = self.l.mete(&q, &M::ID);
         let e = self.estado(1.0, Mezcla::Normal, None);
         let _ = par;
-        self.emite(Que::Relleno { t, par: false, tinta }, r, e);
+        self.emite(Que::Relleno { t, par: false, tinta, sueltos: true }, r, e);
         self.rects = Some((self.l.items.len() - 1, 1));
     }
     /// Acaba un objeto de texto. Si es translúcido y hay letras que se pisan, cuenta como una sola figura (ISO 32000-1, 9.3.8).
@@ -721,6 +751,66 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.ops.clear();
     }
 
+    /// Lo mismo, con los datos ya troceados por otros hilos.
+    fn corre_cinta(&mut self, c: &Cinta) {
+        // lo que ha quedado a medias del bloque anterior
+        let mut cola: Vec<u8> = vec![];
+        while let Some((b, mut h)) = c.toma() {
+            let mut d = std::borrow::Cow::Borrowed(b.datos());
+            if !cola.is_empty() {
+                cola.extend_from_slice(b.datos());
+                d = std::mem::take(&mut cola).into();
+                h = cinta::trocea(&d);
+            }
+            let corte = h.corte;
+            self.ordenes(h);
+            if let Some(k) = corte {
+                let r = &d[k.en..];
+                if k.sigue && r.len() < 1 << 20 {
+                    cola = r.to_vec();
+                } else {
+                    let r = c.resto(r.to_vec());
+                    self.corre(&r);
+                    return;
+                }
+            }
+        }
+        self.corre(&cola);
+    }
+    fn ordenes(&mut self, h: Hecho) {
+        let (mut o0, mut p0) = (0, 0);
+        let mut objs = h.objs.into_iter();
+        for x in h.ordenes {
+            match x {
+                Orden::Traza { o, p, act, ini } => {
+                    let (o, p) = (o as usize, p as usize);
+                    // dos `m` seguidos: vale el último
+                    if self.path.ops.last() == Some(&crate::path::MUEVE) {
+                        self.path.ops.pop();
+                        self.path.p.pop();
+                    }
+                    self.path.ops.extend_from_slice(&h.path.ops[o0..o]);
+                    let m = self.gs.ctm;
+                    self.path.p.extend(h.path.p[p0..p].iter().map(|q| m.ap(q.0, q.1)));
+                    (self.act, self.ini) = (act, ini);
+                    (o0, p0) = (o, p);
+                    self.ops.clear();
+                }
+                Orden::Op { k, n } => {
+                    self.ops.extend(objs.by_ref().take(n as usize));
+                    let l = k.iter().position(|c| *c == 0).unwrap_or(4);
+                    self.operador(&k[..l]);
+                    self.ops.clear();
+                }
+            }
+        }
+        // operandos cuyo operador viene en el bloque siguiente
+        self.ops.extend(objs);
+        if self.ops.len() > cinta::OPERANDOS {
+            self.ops.drain(..cinta::OPERANDOS / 2);
+        }
+    }
+
     fn operador(&mut self, k: &[u8]) {
         match k {
             // trazados
@@ -838,17 +928,21 @@ impl<'a, 'b> Interp<'a, 'b> {
             // color
             b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" => {
                 let t = k[0].is_ascii_uppercase();
-                let (n, nc) = match k.to_ascii_lowercase().as_slice() {
-                    b"g" => ("DeviceGray", 1),
-                    b"rg" => ("DeviceRGB", 3),
+                let (n, nc) = match k[0] | 32 {
+                    b'g' => ("DeviceGray", 1),
+                    b'r' => ("DeviceRGB", 3),
                     _ => ("DeviceCMYK", 4),
                 };
                 if self.sin_color {
                     return;
                 }
-                let v: Vec<f64> = (0..nc).map(|i| self.n(i, nc)).collect();
-                if let Some(cs) = Cs::new(self.c.doc, &Obj::name(n), &self.res) {
-                    let tinta = Tinta::Color(cs.rgb(&v));
+                let v: [f64; 4] = std::array::from_fn(|i| if i < nc { self.n(i, nc) } else { 0.0 });
+                let hecho = &mut self.vistos.basicos[nc / 2];
+                if hecho.is_none() {
+                    *hecho = Cs::new(self.c.doc, &Obj::name(n), &self.res);
+                }
+                if let Some(cs) = hecho.clone() {
+                    let tinta = Tinta::Color(cs.rgb(&v[..nc]));
                     self.pon(t, Color { cs, tinta });
                 }
             }
@@ -857,6 +951,12 @@ impl<'a, 'b> Interp<'a, 'b> {
                     return;
                 }
                 if let Some(o) = self.ops.last().cloned() {
+                    let nombre = if let Obj::Name(n) = &o { Some(n.clone()) } else { None };
+                    if let Some((_, cs)) = nombre.as_ref().and_then(|n| self.vistos.espacios.iter().find(|x| x.0 == *n)) {
+                        let cs = cs.clone();
+                        self.pon_espacio(k[0] == b'C', cs);
+                        return;
+                    }
                     let o = match o.as_name() {
                         Some(n) => {
                             let r = self.recurso("ColorSpace", n);
@@ -883,12 +983,10 @@ impl<'a, 'b> Interp<'a, 'b> {
                         o => Cs::new(self.c.doc, o, &self.res),
                     };
                     if let Some(cs) = cs {
-                        let tinta = match &*cs {
-                            Cs::Patron(_) => Tinta::Nada,
-                            c if c.invisible() => Tinta::Nada,
-                            c => Tinta::Color(c.rgb(&c.inicial())),
-                        };
-                        self.pon(k[0] == b'C', Color { cs, tinta });
+                        if let Some(n) = nombre.filter(|_| self.vistos.espacios.len() < VISTOS) {
+                            self.vistos.espacios.push((n, cs.clone()));
+                        }
+                        self.pon_espacio(k[0] == b'C', cs);
                     }
                 }
             }
@@ -987,9 +1085,18 @@ impl<'a, 'b> Interp<'a, 'b> {
             b"Tr" => self.gs.modo = (self.n(0, 1) as i64).clamp(0, 7),
             b"Tf" => {
                 self.gs.cuerpo = self.n(1, 2);
-                if let Some(n) = self.ops.iter().rev().find_map(|o| o.as_name()) {
-                    let o = self.recurso("Font", n);
-                    self.gs.fuente = Some(self.fuente(&o));
+                if let Some(n) = self.ops.iter().rev().find_map(|o| if let Obj::Name(n) = o { Some(n) } else { None }) {
+                    if let Some((_, f)) = self.vistos.fuentes.iter().find(|x| x.0 == *n) {
+                        self.gs.fuente = Some(f.clone());
+                        return;
+                    }
+                    let n = n.clone();
+                    let o = self.recurso("Font", &n);
+                    let f = self.fuente(&o);
+                    if self.vistos.fuentes.len() < VISTOS {
+                        self.vistos.fuentes.push((n, f.clone()));
+                    }
+                    self.gs.fuente = Some(f);
                 }
             }
             b"Td" => {
@@ -1061,6 +1168,15 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         self.path.curva(a, b, q);
         self.act = c;
+    }
+    /// Un espacio de color recién puesto, con su color inicial.
+    fn pon_espacio(&mut self, trazo: bool, cs: Arc<Cs>) {
+        let tinta = match &*cs {
+            Cs::Patron(_) => Tinta::Nada,
+            c if c.invisible() => Tinta::Nada,
+            c => Tinta::Color(c.rgb(&c.inicial())),
+        };
+        self.pon(trazo, Color { cs, tinta });
     }
     fn pon(&mut self, trazo: bool, c: Color) {
         if trazo {
@@ -1386,7 +1502,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.tm.f += x * self.tm.b + y * self.tm.d;
     }
     fn muestra_ultimo(&mut self) {
-        if let (Some(Obj::Str(s)), Some(f)) = (self.ops.last().cloned(), self.gs.fuente.clone()) {
+        if let (Some(Obj::Str(s)), Some(f)) = (self.ops.pop(), self.gs.fuente.clone()) {
             self.muestra(&f, &s);
         }
     }
@@ -1396,16 +1512,20 @@ impl<'a, 'b> Interp<'a, 'b> {
         // del glifo (1 = cuerpo) a la lista, sin la posición
         let base = M::new(cuerpo * th, 0.0, 0.0, cuerpo, 0.0, self.gs.alza);
         let lin = base.por(&self.tm).por(&self.gs.ctm);
-        let mut letras: Vec<Letra> = Vec::with_capacity(s.len());
-        f.letras(s, |l| letras.push(l));
+        let mut letras = std::mem::take(&mut self.vistos.letras);
+        letras.clear();
         if f.t3.is_some() {
-            for l in letras {
-                // la norma dice que el modo no cuenta aquí (9.3.6), pero todos los lectores esconden el texto invisible
-                if modo != 3 {
-                    self.glifo_t3(f, l);
+            for s in f.trozos(s) {
+                f.letras(s, |l| letras.push(l));
+                for l in letras.drain(..) {
+                    // la norma dice que el modo no cuenta aquí (9.3.6), pero todos los lectores esconden el texto invisible
+                    if modo != 3 {
+                        self.glifo_t3(f, l);
+                    }
+                    self.avanza((l.ancho * cuerpo + tc + if l.cod == 32 { tw } else { 0.0 }) * th, 0.0);
                 }
-                self.avanza((l.ancho * cuerpo + tc + if l.cod == 32 { tw } else { 0.0 }) * th, 0.0);
             }
+            self.vistos.letras = letras;
             return;
         }
         let rellena = matches!(modo, 0 | 2 | 4 | 6);
@@ -1414,39 +1534,66 @@ impl<'a, 'b> Interp<'a, 'b> {
         let de = self.l.letras.len();
         let mut caja = Rect::NADA;
         let m32 = [lin.a as f32, lin.b as f32, lin.c as f32, lin.d as f32];
-        for l in &letras {
-            // origen del glifo, en la lista
-            let (vx, vy) = (l.vert.0 as f64, l.vert.1 as f64);
-            let p = M::new(1.0, 0.0, 0.0, 1.0, -vx * cuerpo * th, self.gs.alza - vy * cuerpo).por(&self.tm);
-            let (x, y) = self.gs.ctm.ap(p.e, p.f);
-            if l.gid != NADA && modo != 3 {
-                let g = f.glifo(l.gid);
-                if !g.path.vacio() {
-                    let ex = l.ex as f64;
-                    if traza || recorta {
-                        let mg = M::new(lin.a * ex, lin.b * ex, lin.c, lin.d, x, y);
-                        let q = g.path.con(&mg);
-                        if traza {
-                            self.pinta(&q, if rellena { Some(false) } else { None }, true);
-                        }
-                        if recorta {
-                            self.clip_texto.get_or_insert_with(Path::default).junta(&q, &M::ID);
+        let llano = rellena && !traza && !recorta && !f.vertical;
+        for s in f.trozos(s) {
+            f.letras(s, |l| letras.push(l));
+            for l in letras.drain(..) {
+                if llano && l.vert == (0.0, 0.0) {
+                    // casi siempre es así, y es lo mismo que abajo
+                    if l.gid != NADA {
+                        if let Some(g) = self.vistos.caja(f, l.gid) {
+                            let (x, y) = self.gs.ctm.ap(self.gs.alza * self.tm.c + self.tm.e, self.gs.alza * self.tm.d + self.tm.f);
+                            let ex = l.ex as f64;
+                            let (x0, x1) = (g.x0 * ex, g.x1 * ex);
+                            let (ax, bx, ay, by) = (lin.a * x0, lin.a * x1, lin.b * x0, lin.b * x1);
+                            let (cx, dx, cy, dy) = (lin.c * g.y0, lin.c * g.y1, lin.d * g.y0, lin.d * g.y1);
+                            if g.x0 <= g.x1 && g.y0 <= g.y1 {
+                                caja.mas(x + ax.min(bx) + cx.min(dx), y + ay.min(by) + cy.min(dy));
+                                caja.mas(x + ax.max(bx) + cx.max(dx), y + ay.max(by) + cy.max(dy));
+                            }
+                            self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
                         }
                     }
-                    if rellena && !traza {
-                        let b = Rect::new(g.caja.x0 * ex, g.caja.y0, g.caja.x1 * ex, g.caja.y1).con(&M { e: x, f: y, ..lin });
-                        caja = caja.une(&b);
-                        self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
+                    let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };
+                    self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
+                    continue;
+                }
+                // origen del glifo, en la lista
+                let (vx, vy) = (l.vert.0 as f64, l.vert.1 as f64);
+                let p = M::new(1.0, 0.0, 0.0, 1.0, -vx * cuerpo * th, self.gs.alza - vy * cuerpo).por(&self.tm);
+                let (x, y) = self.gs.ctm.ap(p.e, p.f);
+                if l.gid != NADA && modo != 3 {
+                    let g = f.glifo(l.gid);
+                    if !g.path.vacio() {
+                        let ex = l.ex as f64;
+                        if traza || recorta {
+                            let mg = M::new(lin.a * ex, lin.b * ex, lin.c, lin.d, x, y);
+                            let q = g.path.con(&mg);
+                            if traza {
+                                Arc::make_mut(&mut self.gs.trazo).letra = true;
+                                self.pinta(&q, if rellena { Some(false) } else { None }, true);
+                                Arc::make_mut(&mut self.gs.trazo).letra = false;
+                            }
+                            if recorta {
+                                self.clip_texto.get_or_insert_with(Path::default).junta(&q, &M::ID);
+                            }
+                        }
+                        if rellena && !traza {
+                            let b = Rect::new(g.caja.x0 * ex, g.caja.y0, g.caja.x1 * ex, g.caja.y1).con(&M { e: x, f: y, ..lin });
+                            caja = caja.une(&b);
+                            self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
+                        }
                     }
                 }
-            }
-            let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };
-            if f.vertical {
-                self.avanza(0.0, l.ancho * cuerpo + esp);
-            } else {
-                self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
+                let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };
+                if f.vertical {
+                    self.avanza(0.0, l.ancho * cuerpo + esp);
+                } else {
+                    self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
+                }
             }
         }
+        self.vistos.letras = letras;
         if recorta && self.clip_texto.is_none() {
             self.clip_texto = Some(Path::default());
         }
@@ -1688,6 +1835,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 continue;
             }
             self.res = Obj::Null;
+            self.vistos = Vistos::default();
             self.forma(s, Some(m.por(&a)));
         }
     }

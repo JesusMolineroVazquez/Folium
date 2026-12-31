@@ -164,6 +164,7 @@ fn glifos() -> &'static CacheGlifos {
 }
 /// Lo más que ocupa cada una de las 16 partes de la caché de glifos.
 const TOPE_GLIFOS: usize = 2 << 20;
+const MIOS: usize = 1024;
 
 /// Cuántas veces de media se pinta a medias cada píxel de una baldosa para volver a dibujarla con varios puntos por píxel. En las
 /// páginas corrientes no llega; y si pasa, es una maraña en la que no se distinguen los bordes.
@@ -354,7 +355,10 @@ struct Pintor<'a> {
     ras: Raster,
     cob: Cob,
     segs: Vec<crate::path::Seg>,
+    bits: Vec<u64>,
     libres: Vec<Vec<Px>>,
+    /// Los últimos glifos que ha puesto este hilo.
+    mios: Vec<Option<(ClaveGlifo, Arc<CobGlifo>)>>,
     fila: Vec<f32>,
     masc: Vec<((usize, [u64; 6]), Rc<Masc>)>,
     baldosa: usize,
@@ -364,6 +368,8 @@ struct Pintor<'a> {
     vistas: std::collections::HashSet<ClaveHecho>,
     /// Se está dibujando con muchos puntos por píxel.
     fina: bool,
+    /// Dentro de un mosaico: las rayas finas se quedan como están.
+    exacto: u32,
     /// Hasta qué lado un formulario se pinta de su color medio.
     menudo: f64,
     /// Los píxeles pintados a medias de las capas ya soltadas.
@@ -378,7 +384,7 @@ const HECHOS: usize = 40;
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, menudo: 1.0, medios: 0 }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
     }
     /// ¿Es al menos la segunda vez que sale esta lista en este sitio? La primera no se guarda: casi nunca se repite.
     fn repetida(&mut self, l: &Lista, m: &M, r: IRect) -> bool {
@@ -529,7 +535,7 @@ impl<'a> Pintor<'a> {
         if ir.vacio() {
             return vacio;
         }
-        self.cubre(p.t(), m, par, ir);
+        self.cubre(p.t(), m, par, false, ir);
         let Some(rc) = a.m else {
             let w = ir.w();
             let mut d = vec![0.0; ir.area()];
@@ -582,23 +588,45 @@ impl<'a> Pintor<'a> {
         Recorte { r: a.r, ir, m: Some(Rc::new(k)) }
     }
     /// Cobertura de un trazado relleno, en `self.cob`.
-    fn cubre(&mut self, p: crate::path::Tz, m: &M, par: bool, r: IRect) {
+    fn cubre(&mut self, p: crate::path::Tz, m: &M, par: bool, sueltos: bool, r: IRect) {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
         a.v.clear();
-        a.relleno(p, m, 0.1);
+        match if sueltos && self.exacto == 0 && m.recta() { p.con_rayas(m, self.menudo) } else { None } {
+            Some(p) => a.relleno(p.t(), &M::ID, 0.1),
+            None => a.relleno(p, m, 0.1),
+        }
         self.ras.rellena(&a.v, par, r, &mut self.cob);
         self.segs = a.v;
     }
-    fn cubre_trazo(&mut self, p: crate::path::Tz, mp: &M, t: &Trazo, m: &M, r: IRect) -> f32 {
+    fn cubre_trazo(&mut self, p: crate::path::Tz, mp: &M, t: &Trazo, m: &M, r: IRect) -> (f32, bool) {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
+        a.hueco = std::mem::take(&mut self.bits);
         a.v.clear();
-        let minimo = if t.ancho.abs() * m.estira().0 < 0.01 * self.menudo { self.menudo } else { 0.0 };
-        let o = contorno(p, mp, t, m, minimo, &mut a);
-        self.ras.rellena(&a.v, false, r, &mut self.cob);
+        let (e, z) = (m.estira().0, self.menudo);
+        let ancho = t.ancho.abs() * e;
+        let fino = if ancho < z && self.exacto == 0 && !t.letra && m.casi_conforme(0.02) { p.al_centro(mp, z) } else { None };
+        let raya = fino.is_some();
+        let o = match fino {
+            Some(p) => {
+                let t = Trazo { ancho: z, guion: t.guion.iter().map(|g| g * e).collect(), fase: t.fase * e, ..*t };
+                contorno(p.t(), &M::ID, &t, &M::ID, 0.0, &mut a)
+            }
+            None => contorno(p, mp, t, m, if ancho < 0.01 * z { z } else { 0.0 }, &mut a),
+        };
+        match a.tapado {
+            Some(t) => {
+                self.cob.de_bits(&t);
+                self.bits = t.d;
+            }
+            None => {
+                self.ras.rellena(&a.v, false, r, &mut self.cob);
+                self.bits = a.hueco;
+            }
+        }
         self.segs = a.v;
-        o as f32
+        (o as f32, raya)
     }
 
     fn item(&mut self, l: &Lista, ind: u32, m: &M, base: &Recorte, capa: &mut Capa, clips: &mut Vec<(u32, Recorte)>) {
@@ -626,12 +654,19 @@ impl<'a> Pintor<'a> {
             rec = self.con_mascara(&rec, ms, m, r);
         }
         match &it.que {
-            Que::Relleno { t, par, tinta } => {
+            Que::Relleno { t, par, tinta, sueltos } => {
                 let p = l.tz(t);
                 if m.recta() {
                     if let Some(q) = p.como_rect() {
                         // un rectángulo derecho: la cobertura sale directa, y el recorte se aplica al rectángulo y no a sus bordes
-                        let q = q.con(m).corta(&rec.r);
+                        let mut q = q.con(m);
+                        if self.exacto == 0 {
+                            if let Some(y) = crate::path::raya(&q, self.menudo) {
+                                q = y;
+                                rec.r = rec.r.en_pasos(self.menudo);
+                            }
+                        }
+                        let q = q.corta(&rec.r);
                         if !q.vacio() {
                             let rec = Recorte { r: q, ir: rec.ir, m: rec.m };
                             self.pinta_rect(&rec, r, &l.tintas[*tinta as usize], m, est, capa);
@@ -639,17 +674,24 @@ impl<'a> Pintor<'a> {
                         return;
                     }
                 }
-                self.cubre(p, m, *par, r);
+                self.cubre(p, m, *par, *sueltos, r);
                 self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, 1.0, capa);
             }
             Que::Trazo { t, trazo, tinta } => {
                 let (tr, n) = &l.trazos[*trazo as usize];
-                let o = self.cubre_trazo(l.tz(t), m, tr, &n.por(&m.lineal()), r);
+                let (o, raya) = self.cubre_trazo(l.tz(t), m, tr, &n.por(&m.lineal()), r);
+                if raya {
+                    rec.r = rec.r.en_pasos(self.menudo);
+                }
                 self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, o, capa);
             }
             Que::Glifos { f, m: ml, de, a, tinta } => self.glifos(f, ml, &l.letras[*de as usize..*a as usize], &l.tintas[*tinta as usize], m, est, &rec, r, capa),
             Que::Imagen { r: im, m: mi } => {
                 let mt = mi.por(m);
+                // las imágenes ocupan píxeles enteros, y las que van a tiras no deben dejar rendijas
+                if mt.recta() {
+                    rec.r = rec.r.en_pasos(self.menudo);
+                }
                 let (tw, th) = (mt.a.hypot(mt.b), mt.c.hypot(mt.d));
                 let im = im.carga(self.cx.doc, tw, th);
                 let entera = rec.m.is_none() && rec.r.x0 <= r.x0 as f64 && rec.r.y0 <= r.y0 as f64 && rec.r.x1 >= r.x1 as f64 && rec.r.y1 >= r.y1 as f64;
@@ -840,7 +882,9 @@ impl<'a> Pintor<'a> {
             capa.forma = Some(vec![0.0; r.area()]);
             let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
             let ms = std::mem::take(&mut self.masc);
+            self.exacto += 1;
             self.lista(l, &m, &Recorte::de(r), &mut capa);
+            self.exacto -= 1;
             self.baldosa = bal;
             self.masc = ms;
             for p in &capa.px {
@@ -1018,7 +1062,9 @@ impl<'a> Pintor<'a> {
                         return c;
                     }
                 }
+                self.exacto += 1;
                 self.mosaico(p, m, &mut c);
+                self.exacto -= 1;
                 if repite {
                     let mut g = self.capa(r);
                     g.px.copy_from_slice(&c.px);
@@ -1230,7 +1276,7 @@ impl<'a> Pintor<'a> {
                 let mt = M::new(l.a * k, l.b * k, l.c, l.d, q.0, q.1);
                 let c = gl.caja.con(&mt).enteros().corta(&r);
                 if !c.vacio() {
-                    self.cubre(gl.path.t(), &mt, false, c);
+                    self.cubre(gl.path.t(), &mt, false, false, c);
                     self.pinta_cob(rec, t, m, est, 1.0, capa);
                 }
             }
@@ -1239,6 +1285,8 @@ impl<'a> Pintor<'a> {
         let src = Fuente::Solido(solido.unwrap());
         let lm = [l.a, l.b, l.c, l.d].map(|x| (x as f32).to_bits());
         let mut fila = std::mem::take(&mut self.fila);
+        let mut mios = std::mem::take(&mut self.mios);
+        mios.resize(MIOS, None);
         const Q: f64 = 4.0;
         for p in v {
             let q = m.ap(p.x, p.y);
@@ -1249,36 +1297,45 @@ impl<'a> Pintor<'a> {
             let (ex, ey) = ((qx / Q).floor(), (qy / Q).floor());
             let (fx, fy) = (qx - ex * Q, qy - ey * Q);
             let clave: ClaveGlifo = (f.id, p.gid, lm, p.ex.to_bits(), (fx * Q + fy) as u8);
-            let parte = &glifos().m[(p.gid as usize ^ f.id ^ clave.4 as usize) & 15];
-            let hecho = parte.lock().unwrap().0.get(&clave).cloned();
-            let g = match hecho {
-                Some(g) => g,
-                None => {
-                    let gl = f.glifo(p.gid);
-                    let k = p.ex as f64;
-                    let mt = M::new(l.a * k, l.b * k, l.c, l.d, fx / Q, fy / Q);
-                    let c = gl.caja.con(&mt).enteros();
-                    let mut d = vec![0u8; c.area()];
-                    if c.area() > 0 {
-                        self.cubre(gl.path.t(), &mt, false, c);
-                        for y in 0..c.h() {
-                            let (a, b, k) = self.cob.fila(y);
-                            for (o, k) in d[y * c.w() + a..y * c.w() + b.max(a)].iter_mut().zip(k) {
-                                *o = (k * 255.0 + 0.5) as u8;
+            // primero los que acaba de usar este hilo, sin esperar a los demás
+            let mio = &mut mios[(p.gid as usize ^ f.id.wrapping_mul(37) ^ (clave.4 as usize) << 6) % MIOS];
+            let vale = mio.as_ref().is_some_and(|m| m.0 == clave);
+            if !vale {
+                let parte = &glifos().m[(p.gid as usize ^ f.id ^ clave.4 as usize) & 15];
+                let hecho = parte.lock().unwrap().0.get(&clave).cloned();
+                let g = match hecho {
+                    Some(g) => g,
+                    None => {
+                        let gl = f.glifo(p.gid);
+                        let k = p.ex as f64;
+                        let mt = M::new(l.a * k, l.b * k, l.c, l.d, fx / Q, fy / Q);
+                        let c = gl.caja.con(&mt).enteros();
+                        let mut d = vec![0u8; c.area()];
+                        if c.area() > 0 {
+                            self.cubre(gl.path.t(), &mt, false, false, c);
+                            for y in 0..c.h() {
+                                let (a, b, k) = self.cob.fila(y);
+                                for (o, k) in d[y * c.w() + a..y * c.w() + b.max(a)].iter_mut().zip(k) {
+                                    *o = (k * 255.0 + 0.5) as u8;
+                                }
                             }
                         }
+                        // si no llega a verse nada, no hay nada que poner
+                        let w = if d.iter().all(|x| *x == 0) { 0 } else { c.w() };
+                        let g = Arc::new(CobGlifo { x: c.x0, y: c.y0, w, d });
+                        let mut h = parte.lock().unwrap();
+                        h.1 += g.d.len() + 128;
+                        if h.1 > TOPE_GLIFOS {
+                            h.0.clear();
+                            h.1 = g.d.len() + 128;
+                        }
+                        h.0.insert(clave, g.clone());
+                        g
                     }
-                    let g = Arc::new(CobGlifo { x: c.x0, y: c.y0, w: c.w(), d });
-                    let mut h = parte.lock().unwrap();
-                    h.1 += g.d.len() + 128;
-                    if h.1 > TOPE_GLIFOS {
-                        h.0.clear();
-                        h.1 = g.d.len() + 128;
-                    }
-                    h.0.insert(clave, g.clone());
-                    g
-                }
-            };
+                };
+                *mio = Some((clave, g));
+            }
+            let g = &mio.as_ref().unwrap().1;
             if g.w == 0 {
                 continue;
             }
@@ -1295,6 +1352,7 @@ impl<'a> Pintor<'a> {
                 compon(capa, yy, c.x0, &fila, &src, est.alfa, est.mezcla);
             }
         }
+        self.mios = mios;
         self.fila = fila;
     }
 
@@ -1551,7 +1609,7 @@ fn nodo_caja(r: &Rect) -> Nodo {
 
 /// A píxeles enteros, para que dos imágenes seguidas no dejen rendija.
 fn a_enteros(a: f64, b: f64) -> (f64, f64) {
-    let (x, y) = (a.round(), b.round());
+    let (x, y) = ((a + 0.01).floor(), (b - 0.01).ceil());
     if x == y {
         (a.floor(), a.floor() + 1.0)
     } else {

@@ -750,6 +750,10 @@ impl Fuente {
     }
 
     /// Recorre una cadena letra a letra.
+    /// La cadena en trozos por los que se puede partir, para no tener de una vez todas las letras de una que mida cien megas.
+    pub fn trozos<'a>(&self, s: &'a [u8]) -> std::slice::Chunks<'a, u8> {
+        s.chunks(if let Modo::Simple(_) = &self.modo { 4096 } else { s.len().max(1) })
+    }
     pub fn letras(&self, s: &[u8], mut f: impl FnMut(Letra)) {
         match &self.modo {
             Modo::Simple(t) => {

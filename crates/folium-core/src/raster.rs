@@ -3,7 +3,7 @@
 //! Cada fila de píxeles se parte en bandas entre los extremos de las aristas. Si en una banda no se cruzan, la cobertura es el área
 //! exacta; si se cruzan (o hay muchísimas), se calcula en varias líneas horizontales, exactas a lo ancho.
 use crate::geom::IRect;
-use crate::path::Seg;
+use crate::path::{Seg, Tapado};
 
 /// Cobertura de un trozo de página, de 0 a 1.
 #[derive(Default)]
@@ -22,6 +22,26 @@ impl Cob {
         }
         self.filas.clear();
         self.filas.resize(r.h(), (0, 0));
+    }
+    pub fn de_bits(&mut self, t: &Tapado) {
+        const N: usize = Tapado::LINEAS;
+        self.prepara(t.r);
+        let w = t.r.w();
+        for (y, v) in t.d.chunks_exact(w * N).enumerate() {
+            let o = &mut self.d[y * w..][..w];
+            let (mut a, mut b) = (w, 0);
+            for (x, o) in o.iter_mut().enumerate() {
+                let c: u32 = (0..N).map(|k| v[k * w + x].count_ones()).sum();
+                *o = c as f32 * (1.0 / (64 * N) as f32);
+                if c > 0 {
+                    a = a.min(x);
+                    b = x + 1;
+                }
+            }
+            if a < b {
+                self.filas[y] = (a as u32, b as u32);
+            }
+        }
     }
     #[inline(always)]
     pub fn fila(&self, y: usize) -> (usize, usize, &[f32]) {
@@ -377,4 +397,42 @@ fn arista(d: &mut [f32], x0: f64, x1: f64, v: f64, w: f64, lim: &mut (usize, usi
     d[j] += (v * (1.0 - prev)) as f32;
     lim.0 = lim.0.min(i);
     lim.1 = lim.1.max(j.min(w as usize - 1));
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::geom::M;
+    use crate::path::{contorno, Aristas, Path, Trazo};
+
+    /// Un trazo con muchísimas piezas se pinta de otra manera, y tiene que salir lo mismo.
+    #[test]
+    fn el_mapa_de_bits_da_lo_mismo() {
+        let r = IRect::new(3, 5, 103, 69);
+        let mut p = Path::default();
+        for i in 0..9000 {
+            let (x, y) = ((i * 37 % 1009) as f64 * 0.11, (i * 53 % 907) as f64 * 0.08);
+            p.mueve(x, y);
+            p.linea(x + 0.9, y + 0.1);
+            p.linea(x + 0.7, y + 0.8);
+            p.cierra();
+        }
+        let t = Trazo { ancho: 0.12, union: 1, ..Trazo::default() };
+        let hace = |veces: usize| {
+            let mut q = Path::default();
+            (0..veces).for_each(|_| q.junta(&p, &M::ID));
+            let mut a = Aristas::new(r.f());
+            contorno(q.t(), &M::ID, &t, &M::ID, 0.0, &mut a);
+            let mut c = Cob::default();
+            match &a.tapado {
+                Some(t) => c.de_bits(t),
+                None => Raster::default().rellena(&a.v, false, r, &mut c),
+            }
+            (a.tapado.is_some(), c.d)
+        };
+        let ((no, a), (si, b)) = (hace(1), hace(2));
+        assert!(!no && si);
+        let peor = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(peor < 0.05, "{peor}");
+    }
 }
