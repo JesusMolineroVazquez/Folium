@@ -329,6 +329,29 @@ fn comun(i: usize) -> Arc<Cs> {
     static C: std::sync::OnceLock<[Arc<Cs>; 4]> = std::sync::OnceLock::new();
     C.get_or_init(|| [Cs::Gris, Cs::Rgb, Cs::Cmyk, Cs::Patron(None)].map(Arc::new))[i].clone()
 }
+/// Lo que distingue unos recursos de otros a la hora de leer un color: los espacios por defecto (0 si no hay).
+pub fn marca(doc: &Doc, res: &Obj) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let r = doc.resolve(res);
+    let Some(d) = r.as_dict() else { return 0 };
+    let c = doc.at(d, "ColorSpace");
+    let Some(c) = c.as_dict() else { return 0 };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut hay = false;
+    for k in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] {
+        let v = c.get(k);
+        if !v.is_null() {
+            hay = true;
+            (k, format!("{v:?}")).hash(&mut h);
+        }
+    }
+    if hay {
+        h.finish() | 1
+    } else {
+        0
+    }
+}
+
 impl Cs {
     pub fn gris() -> Arc<Cs> {
         comun(0)
@@ -351,14 +374,15 @@ impl Cs {
             return None;
         }
         let id = if let Obj::Ref(n, _) = o { *n } else { 0 };
+        let clave = (id, if id != 0 { marca(doc, res) } else { 0 });
         if id != 0 {
-            if let Some(c) = doc.cachés.cs.lock().unwrap().get(&id) {
+            if let Some(c) = doc.cachés.cs.lock().unwrap().get(&clave) {
                 return c.clone();
             }
         }
         let r = Self::hacer(doc, &doc.resolve(o), res, prof);
         if id != 0 {
-            doc.cachés.cs.lock().unwrap().insert(id, r.clone());
+            doc.cachés.cs.lock().unwrap().insert(clave, r.clone());
         }
         r
     }

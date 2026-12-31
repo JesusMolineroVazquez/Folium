@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub struct Caches {
-    pub cs: Mutex<HashMap<u32, Option<Arc<Cs>>>>,
+    /// Con la marca de `color::marca`: el mismo espacio puede salir distinto con otros espacios por defecto.
+    pub cs: Mutex<HashMap<(u32, u64), Option<Arc<Cs>>>>,
     pub fuentes: Mutex<HashMap<u32, Arc<crate::font::Fuente>>>,
-    pub imagenes: Mutex<HashMap<u32, Arc<crate::image::Imagen>>>,
+    pub imagenes: Mutex<HashMap<(u32, u64), Arc<crate::image::Imagen>>>,
 }
