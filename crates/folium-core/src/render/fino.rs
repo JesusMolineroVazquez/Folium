@@ -50,10 +50,16 @@ impl Pintor<'_> {
         let mut o = self.capa(r);
         let mk = m.por(&M::new(k as f64, 0.0, 0.0, k as f64, 0.0, 0.0));
         let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
+        let sub_idx = if bal != usize::MAX && g.items.len() > 2048 {
+            self.cx.indices.get(&(g.id, clave_m(m))).map(|v| &v[bal][..])
+        } else {
+            None
+        };
         let ms = std::mem::take(&mut self.masc);
         self.fina = texturas;
         self.menudo = if texturas { 1.0 } else { k as f64 };
         let w = r.w();
+        let ku = k as usize;
         let f = 1.0 / (k * k) as f32;
         for y0 in (r.y0..r.y1).step_by(T as usize) {
             for x0 in (r.x0..r.x1).step_by(2 * T as usize) {
@@ -63,19 +69,35 @@ impl Pintor<'_> {
                 let q = IRect::new(x0, y0, (x0 + 2 * T).min(r.x1), (y0 + T).min(r.y1));
                 let p = IRect::new(q.x0 * k, q.y0 * k, q.x1 * k, q.y1 * k);
                 let mut c = self.capa(p);
-                self.lista(g, &mk, &Recorte::de(p), &mut c);
-                for y in p.y0..p.y1 {
-                    let i = (y.div_euclid(k) - r.y0) as usize * w + (q.x0 - r.x0) as usize;
-                    for (o, v) in o.px[i..i + q.w()].iter_mut().zip(c.fila(y).chunks_exact(k as usize)) {
-                        let mut s = [0.0f32; 4];
-                        for v in v {
-                            for (s, v) in s.iter_mut().zip(v) {
-                                *s += v;
+                match sub_idx {
+                    Some(v) => self.lista_indices(g, v, &mk, &Recorte::de(p), &mut c),
+                    None => self.lista(g, &mk, &Recorte::de(p), &mut c),
+                }
+                let qw = q.w();
+                let ox0 = (q.x0 - r.x0) as usize;
+                for dy in 0..q.h() {
+                    let dst = &mut o.px[(q.y0 - r.y0 + dy as i32) as usize * w + ox0..][..qw];
+                    for sy in 0..ku {
+                        let src = c.fila(p.y0 + (dy * ku + sy) as i32);
+                        for (o, v) in dst.iter_mut().zip(src.chunks_exact(ku)) {
+                            let mut s = [0.0f32; 4];
+                            for v in v {
+                                s[0] += v[0];
+                                s[1] += v[1];
+                                s[2] += v[2];
+                                s[3] += v[3];
                             }
+                            o[0] += s[0];
+                            o[1] += s[1];
+                            o[2] += s[2];
+                            o[3] += s[3];
                         }
-                        for (o, s) in o.iter_mut().zip(s) {
-                            *o += s * f;
-                        }
+                    }
+                    for o in dst {
+                        o[0] *= f;
+                        o[1] *= f;
+                        o[2] *= f;
+                        o[3] *= f;
                     }
                 }
                 self.suelta(c);
@@ -102,8 +124,12 @@ impl Pintor<'_> {
         // del cuadrado de la textura a los puntos en los que se dibuja, y al revés
         let inv = M::new(c.w() / nf, 0.0, 0.0, c.h() / nf, c.x0, c.y0).por(m).inv()?;
         self.textura(g, &t);
+        // SAFETY: `textura` ha esperado a que todos los hilos acaben de escribir `t.px`; a partir de aquí solo se lee.
+        let tex: &[u32] = unsafe { std::slice::from_raw_parts(t.px.as_ptr().cast(), t.px.len()) };
+        let shift = t.n.trailing_zeros();
         let mut o = self.capa(r);
         let w = r.w();
+        let tope = t.n as i64 - 1;
         for y in 0..r.h() {
             let p = inv.ap(r.x0 as f64 + 0.5, (r.y0 + y as i32) as f64 + 0.5);
             let ((a, b), (c, d)) = (tramo_dentro(p.0, inv.a, nf, w), tramo_dentro(p.1, inv.b, nf, w));
@@ -115,10 +141,9 @@ impl Pintor<'_> {
             const F: f64 = (1u64 << 24) as f64;
             let (mut u, mut v) = (((p.0 + a as f64 * inv.a) * F) as i64, ((p.1 + a as f64 * inv.b) * F) as i64);
             let (du, dv) = ((inv.a * F) as i64, (inv.b * F) as i64);
-            let tope = t.n as i64 - 1;
             for o in &mut o.px[y * w + a..y * w + b] {
-                let q = &t.px[((v >> 24).clamp(0, tope) * t.n as i64 + (u >> 24).clamp(0, tope)) as usize];
-                *o = q.load(Ordering::Relaxed).to_le_bytes().map(|x| x as f32 * (1.0 / 255.0));
+                let idx = (((v >> 24).clamp(0, tope) as usize) << shift) | ((u >> 24).clamp(0, tope) as usize);
+                *o = tex[idx].to_le_bytes().map(|x| x as f32 * (1.0 / 255.0));
                 u += du;
                 v += dv;
             }

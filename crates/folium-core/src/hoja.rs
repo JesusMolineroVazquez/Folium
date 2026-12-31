@@ -17,13 +17,7 @@ pub struct Hoja {
 
 /// Ejecuta `f` con una pila grande: los objetos de un PDF pueden anidarse mucho.
 pub fn con_pila<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|s| match std::thread::Builder::new().stack_size(render::PILA).spawn_scoped(s, f) {
-        Ok(h) => match h.join() {
-            Ok(v) => v,
-            Err(e) => std::panic::resume_unwind(e),
-        },
-        Err(_) => panic!("no hay memoria para otro hilo"),
-    })
+    crate::pool::con_pila(f)
 }
 
 /// Medidas de una página en puntos y su giro, sin interpretarla.

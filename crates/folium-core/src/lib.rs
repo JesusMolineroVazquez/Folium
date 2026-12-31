@@ -24,4 +24,5 @@ pub mod texto;
 use freno::hilos;
 pub mod vm;
 mod cinta;
+pub(crate) mod pool;
 mod rapido;
