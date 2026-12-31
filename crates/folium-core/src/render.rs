@@ -1583,7 +1583,7 @@ fn nodo_caja(r: &Rect) -> Nodo {
 
 /// A píxeles enteros, para que dos imágenes seguidas no dejen rendija.
 fn a_enteros(a: f64, b: f64) -> (f64, f64) {
-    let (x, y) = (a.round(), b.round());
+    let (x, y) = ((a + 0.01).floor(), (b - 0.01).ceil());
     if x == y {
         (a.floor(), a.floor() + 1.0)
     } else {
