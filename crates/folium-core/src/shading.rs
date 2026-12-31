@@ -445,16 +445,35 @@ impl Degradado {
     fn por_funcion(&self, f: &Funcion, dom: &[f64; 4], inv: &M, r: IRect, o: &mut [[f32; 4]]) {
         let n = f.salidas.max(self.cs.n()).clamp(1, MAX_SAL);
         let nc = self.cs.n().max(1);
-        for (j, fila) in o.chunks_exact_mut(r.w()).enumerate() {
-            for (i, q) in fila.iter_mut().enumerate() {
-                let (x, y) = inv.ap(r.x0 as f64 + i as f64 + 0.5, r.y0 as f64 + j as f64 + 0.5);
-                if x < dom[0] || x > dom[1] || y < dom[2] || y > dom[3] {
+        // por cuadros de píxeles vecinos, que suelen costar parecido
+        const L: usize = 20;
+        let (w, h) = (r.w(), r.h());
+        let mut mem = Default::default();
+        let mut x = [vec![0.0; L * L], vec![0.0; L * L]];
+        let mut sitio = [0usize; L * L];
+        let mut v = vec![0.0; n * L * L];
+        for by in (0..h).step_by(L) {
+            for bx in (0..w).step_by(L) {
+                let mut k = 0;
+                for j in by..(by + L).min(h) {
+                    for i in bx..(bx + L).min(w) {
+                        let p = inv.ap(r.x0 as f64 + i as f64 + 0.5, r.y0 as f64 + j as f64 + 0.5);
+                        if p.0 < dom[0] || p.0 > dom[1] || p.1 < dom[2] || p.1 > dom[3] {
+                            continue;
+                        }
+                        (x[0][k], x[1][k], sitio[k]) = (p.0, p.1, j * w + i);
+                        k += 1;
+                    }
+                }
+                if k == 0 {
                     continue;
                 }
-                let mut v = [0.0; MAX_SAL];
-                f.eval(&[x, y], &mut v[..n]);
-                let c = self.cs.rgb(&v[..nc]);
-                *q = [c[0], c[1], c[2], 1.0];
+                f.eval_lote(&mut x, k, &mut v[..n * k], &mut mem);
+                for (i, q) in sitio[..k].iter().enumerate() {
+                    let c: [f64; MAX_SAL] = std::array::from_fn(|j| if j < n { v[j * k + i] } else { 0.0 });
+                    let c = self.cs.rgb(&c[..nc]);
+                    o[*q] = [c[0], c[1], c[2], 1.0];
+                }
             }
         }
     }

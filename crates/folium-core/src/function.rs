@@ -153,7 +153,7 @@ impl Funcion {
             4 => {
                 let s = o.as_stream()?;
                 let b = doc.stream(s);
-                Tipo::Ps(Arc::new(Prog::new(&b, dominio.len(), rango.len())?))
+                Tipo::Ps(Arc::new(Prog::new(&b, &dominio, rango.len())?))
             }
             _ => return None,
         };
@@ -181,6 +181,53 @@ impl Funcion {
             Tipo::Ps(p) => Some((p, &self.dominio, &self.rango)),
             Tipo::Misma(f) => f.ps(),
             _ => None,
+        }
+    }
+    /// Muchos puntos a la vez, si se puede: `x`, los de cada entrada; `o`, `n` seguidos de cada salida.
+    pub fn eval_lote(&self, x: &mut [Vec<f64>], n: usize, o: &mut [f64], mem: &mut crate::vm::Memoria) {
+        match &self.tipo {
+            Tipo::Misma(f) => f.eval_lote(x, n, o, mem),
+            Tipo::Lista(f) if f.iter().all(|f| f.salidas == 1) => {
+                for (f, o) in f.iter().zip(o.chunks_mut(n)) {
+                    f.eval_lote(&mut x.to_vec(), n, o, mem);
+                }
+            }
+            Tipo::Ps(p) if p.plano.is_some() && x.len() <= 32 => {
+                for (x, d) in x.iter_mut().zip(&self.dominio) {
+                    for v in &mut x[..n] {
+                        *v = acota(*v, *d);
+                    }
+                }
+                let c = p.plano.as_ref().unwrap();
+                let ns = self.rango.len();
+                let mut t = vec![];
+                let mut de = 0;
+                while de < n {
+                    let k = c.lote.min(n - de);
+                    let v: [&[f64]; 32] = std::array::from_fn(|i| x.get(i).map_or(&[][..], |x| &x[de..de + k]));
+                    t.resize(ns * k, 0.0);
+                    c.eval(&v[..x.len()], k, &mut t, mem);
+                    for (j, r) in self.rango.iter().enumerate() {
+                        for (a, b) in o[j * n + de..j * n + de + k].iter_mut().zip(&t[j * k..]) {
+                            *a = acota(*b, *r);
+                        }
+                    }
+                    de += k;
+                }
+            }
+            _ => {
+                let mut e = [0.0; 32];
+                let mut s = [0.0; MAX_SAL];
+                for i in 0..n {
+                    for (e, x) in e.iter_mut().zip(x.iter()) {
+                        *e = x[i];
+                    }
+                    self.eval(&e[..x.len().min(32)], &mut s[..self.salidas.clamp(1, MAX_SAL)]);
+                    for j in 0..self.salidas {
+                        o[j * n + i] = s[j];
+                    }
+                }
+            }
         }
     }
     pub fn partes(&self) -> Option<&[Arc<Funcion>]> {

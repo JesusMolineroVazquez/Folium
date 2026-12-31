@@ -3,6 +3,7 @@
 //! El programa se pasa a una lista de operaciones sin pila (cada valor, en su registro), que se evalúa de una vez para muchos puntos:
 //! así una función con cientos de miles de operaciones no cuesta una interpretación por píxel.
 use crate::obj::{Lexer, Tok};
+use crate::vm::Codigo;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,21 +47,15 @@ pub enum Nodo {
 #[derive(Debug)]
 pub struct Prog {
     ins: Vec<Ins>,
-    /// Sin pila: nodos en orden y cuáles son las salidas. Falta si el programa mueve la pila según los datos.
-    pub plano: Option<Plano>,
+    /// Sin pila, para muchos puntos a la vez. Falta si el programa mueve la pila según los datos.
+    pub plano: Option<Codigo>,
     ns: usize,
-}
-#[derive(Debug)]
-pub struct Plano {
-    pub nodos: Vec<Nodo>,
-    pub tipos: Vec<T>,
-    pub sal: Vec<u32>,
 }
 
 const PILA: usize = 256;
 
 impl Prog {
-    pub fn new(b: &[u8], ne: usize, ns: usize) -> Option<Prog> {
+    pub fn new(b: &[u8], dominio: &[(f64, f64)], ns: usize) -> Option<Prog> {
         let mut lx = Lexer::new(b, 0);
         while !matches!(lx.next(), Tok::BraceOpen) {
             lx.skip_ws();
@@ -69,7 +64,7 @@ impl Prog {
             }
         }
         let ins = Self::bloque(&mut lx, 0)?;
-        let plano = aplana(&ins, ne, ns);
+        let plano = aplana(&ins, dominio, ns);
         Some(Prog { ins: if plano.is_some() { vec![] } else { ins }, plano, ns })
     }
     fn bloque(lx: &mut Lexer, prof: usize) -> Option<Vec<Ins>> {
@@ -122,7 +117,9 @@ impl Prog {
     /// Un punto.
     pub fn eval(&self, x: &[f64], o: &mut [f64]) {
         if let Some(p) = &self.plano {
-            p.uno(x, o);
+            thread_local!(static MEM: std::cell::RefCell<crate::vm::Memoria> = Default::default());
+            let v: [&[f64]; 32] = std::array::from_fn(|i| if i < x.len() { &x[i..i + 1] } else { &[0.0][..] });
+            MEM.with(|m| p.eval(&v, 1, o, &mut m.borrow_mut()));
             return;
         }
         let mut s: Vec<(f64, T)> = x.iter().map(|v| (*v, T::Real)).collect();
@@ -140,7 +137,7 @@ impl Prog {
 }
 
 #[inline]
-fn bin(op: Op, a: f64, b: f64, ta: T, tb: T) -> f64 {
+pub fn bin(op: Op, a: f64, b: f64, ta: T, tb: T) -> f64 {
     use Op::*;
     let l = |x: bool| x as u8 as f64;
     match op {
@@ -227,12 +224,12 @@ fn bin(op: Op, a: f64, b: f64, ta: T, tb: T) -> f64 {
     }
 }
 #[inline]
-fn un(op: Op, a: f64, ta: T) -> f64 {
+pub fn un(op: Op, a: f64, ta: T) -> f64 {
     use Op::*;
     match op {
         Abs => a.abs(),
         Ceil => a.ceil(),
-        Cos => coseno(a),
+        Cos => crate::vm::seno_grados(a, true),
         Cvi | Trunc => a.trunc(),
         Cvr => a,
         Floor => a.floor(),
@@ -252,7 +249,7 @@ fn un(op: Op, a: f64, ta: T) -> f64 {
         }
         Neg => -a,
         Round => (a + 0.5).floor(),
-        Sin => seno(a),
+        Sin => crate::vm::seno_grados(a, false),
         Sqrt => a.max(0.0).sqrt(),
         Not => {
             if ta == T::Bool {
@@ -262,25 +259,6 @@ fn un(op: Op, a: f64, ta: T) -> f64 {
             }
         }
         _ => 0.0,
-    }
-}
-/// En grados; exactos en los múltiplos de 90.
-#[inline]
-fn seno(a: f64) -> f64 {
-    let r = a % 360.0;
-    if r % 90.0 == 0.0 {
-        [0.0, 1.0, 0.0, -1.0][((r / 90.0) as i64).rem_euclid(4) as usize]
-    } else {
-        r.to_radians().sin()
-    }
-}
-#[inline]
-fn coseno(a: f64) -> f64 {
-    let r = a % 360.0;
-    if r % 90.0 == 0.0 {
-        [1.0, 0.0, -1.0, 0.0][((r / 90.0) as i64).rem_euclid(4) as usize]
-    } else {
-        r.to_radians().cos()
     }
 }
 fn t_bin(op: Op, a: T, b: T) -> T {
@@ -444,6 +422,31 @@ impl Grafo {
                 return b;
             }
         }
+        if let (Op::Not, Nodo::Bin(c, x, y)) = (o, self.n[a as usize]) {
+            let c = match c {
+                Op::Ge => Some(Op::Lt),
+                Op::Gt => Some(Op::Le),
+                Op::Le => Some(Op::Gt),
+                Op::Lt => Some(Op::Ge),
+                Op::Eq => Some(Op::Ne),
+                Op::Ne => Some(Op::Eq),
+                _ => None,
+            };
+            if let Some(c) = c {
+                return self.bin(c, x, y);
+            }
+        }
+        if o == Op::Abs {
+            // |-x| y |a - b| se escriben siempre igual
+            match self.n[a as usize] {
+                Nodo::Un(Op::Neg, b) => return self.un(Op::Abs, b),
+                Nodo::Bin(Op::Sub, x, y) if x > y => {
+                    let r = self.bin(Op::Sub, y, x);
+                    return self.pon(Nodo::Un(Op::Abs, r), t);
+                }
+                _ => {}
+            }
+        }
         if matches!(o, Op::Cvi | Op::Trunc | Op::Floor | Op::Ceil | Op::Round) && ta == T::Ent {
             return a;
         }
@@ -462,6 +465,19 @@ impl Grafo {
             }
             if let (Op::Add, Nodo::Un(Op::Neg, c)) = (o, self.n[a as usize]) {
                 return self.bin(Op::Sub, b, c);
+            }
+        }
+        // a > b es b < a
+        match o {
+            Op::Gt => return self.bin(Op::Lt, b, a),
+            Op::Ge => return self.bin(Op::Le, b, a),
+            _ => {}
+        }
+        if o == Op::Sub {
+            // a - 1 y a + (-1)
+            if let Some(y) = self.cte(b) {
+                let y = self.pon(Nodo::Cte(-y), tb);
+                return self.bin(Op::Add, a, y);
             }
         }
         let (a, b) = if matches!(o, Op::Add | Op::Mul | Op::And | Op::Or | Op::Xor | Op::Eq | Op::Ne) && a > b { (b, a) } else { (a, b) };
@@ -486,53 +502,19 @@ impl Grafo {
     }
 }
 
-fn aplana(v: &[Ins], ne: usize, ns: usize) -> Option<Plano> {
+fn aplana(v: &[Ins], dominio: &[(f64, f64)], ns: usize) -> Option<Codigo> {
     let mut g = Grafo { n: vec![], t: vec![], ya: HashMap::new() };
-    let mut s: Vec<u32> = (0..ne).map(|i| g.pon(Nodo::Entrada(i as u32), T::Real)).collect();
-    simbolico(v, &mut s, &mut g)?;
+    let mut s: Vec<u32> = (0..dominio.len()).map(|i| g.pon(Nodo::Entrada(i as u32), T::Real)).collect();
+    let mut marcas = vec![(s.clone(), g.n.len() as u32)];
+    for i in v.split_inclusive(|i| matches!(i, Ins::If(_) | Ins::IfElse(..))) {
+        simbolico(i, &mut s, &mut g)?;
+        marcas.push((s.clone(), g.n.len() as u32));
+    }
     if s.len() < ns {
         return None;
     }
     let sal: Vec<u32> = s[s.len() - ns..].to_vec();
-    // solo lo que sirve para las salidas
-    let mut usa = vec![false; g.n.len()];
-    for &i in &sal {
-        usa[i as usize] = true;
-    }
-    for i in (0..g.n.len()).rev() {
-        if usa[i] {
-            match g.n[i] {
-                Nodo::Un(_, a) => usa[a as usize] = true,
-                Nodo::Bin(_, a, b) => {
-                    usa[a as usize] = true;
-                    usa[b as usize] = true;
-                }
-                Nodo::Sel(c, a, b) => {
-                    usa[c as usize] = true;
-                    usa[a as usize] = true;
-                    usa[b as usize] = true;
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut nuevo = vec![0u32; g.n.len()];
-    let mut nodos = vec![];
-    let mut tipos = vec![];
-    for i in 0..g.n.len() {
-        if usa[i] {
-            nuevo[i] = nodos.len() as u32;
-            let r = |a: u32| nuevo[a as usize];
-            nodos.push(match g.n[i] {
-                Nodo::Un(o, a) => Nodo::Un(o, r(a)),
-                Nodo::Bin(o, a, b) => Nodo::Bin(o, r(a), r(b)),
-                Nodo::Sel(c, a, b) => Nodo::Sel(r(c), r(a), r(b)),
-                n => n,
-            });
-            tipos.push(g.t[i]);
-        }
-    }
-    Some(Plano { nodos, tipos, sal: sal.iter().map(|i| nuevo[*i as usize]).collect() })
+    Some(crate::vm::compila(&g.n, &g.t, &sal, &marcas, dominio))
 }
 
 fn simbolico(v: &[Ins], s: &mut Vec<u32>, g: &mut Grafo) -> Option<()> {
@@ -620,29 +602,4 @@ fn simbolico(v: &[Ins], s: &mut Vec<u32>, g: &mut Grafo) -> Option<()> {
         }
     }
     Some(())
-}
-
-impl Plano {
-    fn uno(&self, x: &[f64], o: &mut [f64]) {
-        let mut v: Vec<f64> = Vec::with_capacity(self.nodos.len());
-        for n in &self.nodos {
-            let r = match *n {
-                Nodo::Entrada(i) => x.get(i as usize).copied().unwrap_or(0.0),
-                Nodo::Cte(c) => c,
-                Nodo::Un(op, a) => un(op, v[a as usize], self.tipos[a as usize]),
-                Nodo::Bin(op, a, b) => bin(op, v[a as usize], v[b as usize], self.tipos[a as usize], self.tipos[b as usize]),
-                Nodo::Sel(c, a, b) => {
-                    if v[c as usize] != 0.0 {
-                        v[a as usize]
-                    } else {
-                        v[b as usize]
-                    }
-                }
-            };
-            v.push(r);
-        }
-        for (a, s) in o.iter_mut().zip(&self.sal) {
-            *a = v[*s as usize];
-        }
-    }
 }
