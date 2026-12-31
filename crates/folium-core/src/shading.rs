@@ -259,10 +259,7 @@ impl Degradado {
         let limite = self.caja.filter(|c| !c.vacio());
         match &self.tipo {
             Tipo::Funcion { f, dom, m: mf } => {
-                let Some(mi) = mf.inv() else { return };
-                let inv = inv.por(&mi);
-                let _ = inv;
-                self.por_funcion(f, dom, &mf.por(m), r, o);
+                self.por_funcion(f, dom, m, mf, r, o);
             }
             Tipo::Axial { p, ext, tabla } => {
                 let (dx, dy) = (p[2] - p[0], p[3] - p[1]);
@@ -443,10 +440,9 @@ impl Degradado {
             }
         }
     }
-    fn por_funcion(&self, f: &Funcion, dom: &[f64; 4], inv: &M, r: IRect, o: &mut [[f32; 4]]) {
-        let total = *inv;
-        let k0 = total.det();
-        let inv = M::new(total.d / k0, -total.b / k0, -total.c / k0, total.a / k0, 0.0, 0.0);
+    fn por_funcion(&self, f: &Funcion, dom: &[f64; 4], m: &M, mf: &M, r: IRect, o: &mut [[f32; 4]]) {
+        let Some(inv_m) = inv_limpia(m) else { return };
+        let Some(inv_mf) = inv_lin_limpia(mf) else { return };
         let n = f.salidas.max(self.cs.n()).clamp(1, MAX_SAL);
         let nc = self.cs.n().max(1);
         // por cuadros de píxeles vecinos, que suelen costar parecido
@@ -460,8 +456,10 @@ impl Degradado {
             for bx in (0..w).step_by(L) {
                 let mut k = 0;
                 for j in by..(by + L).min(h) {
+                    let y = r.y0 as f64 + j as f64 + 0.5;
                     for i in bx..(bx + L).min(w) {
-                        let p = inv.ap(r.x0 as f64 + i as f64 + 0.5 - total.e, r.y0 as f64 + j as f64 + 0.5 - total.f);
+                        let (px, py) = inv_m.ap(r.x0 as f64 + i as f64 + 0.5, y);
+                        let p = inv_mf.vec(px - mf.e, py - mf.f);
                         if p.0 < dom[0] || p.0 > dom[1] || p.1 < dom[2] || p.1 > dom[3] {
                             continue;
                         }
@@ -527,3 +525,73 @@ impl Parche {
         Parche { p, c, caja }
     }
 }
+
+/// Inversa que evita multiplicar por el determinante en matrices derechas (sin redondeo extra en la traslación).
+fn inv_limpia(m: &M) -> Option<M> {
+    let r = if m.b == 0.0 && m.c == 0.0 {
+        if m.a == 0.0 || m.d == 0.0 {
+            return None;
+        }
+        M::new(1.0 / m.a, 0.0, 0.0, 1.0 / m.d, -m.e / m.a, -m.f / m.d)
+    } else if m.a == 0.0 && m.d == 0.0 {
+        if m.b == 0.0 || m.c == 0.0 {
+            return None;
+        }
+        M::new(0.0, 1.0 / m.c, 1.0 / m.b, 0.0, -m.f / m.b, -m.e / m.c)
+    } else {
+        return m.inv();
+    };
+    [r.a, r.b, r.c, r.d, r.e, r.f].iter().all(|x| x.is_finite()).then_some(r)
+}
+
+/// Parte lineal de la inversa de `m`, sin pasar por `det()` cuando es derecha.
+fn inv_lin_limpia(m: &M) -> Option<M> {
+    let r = if m.b == 0.0 && m.c == 0.0 {
+        if m.a == 0.0 || m.d == 0.0 {
+            return None;
+        }
+        M::new(1.0 / m.a, 0.0, 0.0, 1.0 / m.d, 0.0, 0.0)
+    } else if m.a == 0.0 && m.d == 0.0 {
+        if m.b == 0.0 || m.c == 0.0 {
+            return None;
+        }
+        M::new(0.0, 1.0 / m.c, 1.0 / m.b, 0.0, 0.0, 0.0)
+    } else {
+        let k = m.det();
+        if k == 0.0 || !k.is_finite() {
+            return None;
+        }
+        M::new(m.d / k, -m.b / k, -m.c / k, m.a / k, 0.0, 0.0)
+    };
+    [r.a, r.b, r.c, r.d].iter().all(|x| x.is_finite()).then_some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inversa_dos_pasos_sin_deriva() {
+        // 1000 pt -> 1008 px: M::inv() daba f = 999.9999999999999 por dividir por det = -1.008^2
+        let ex = 1008.0 / 1000.0;
+        let m = M::new(ex, 0.0, 0.0, -ex, 0.0, 1000.0 * ex);
+        let im = inv_limpia(&m).unwrap();
+        assert_eq!(im.f, 1000.0);
+        assert_eq!(im.e, 0.0);
+
+        // Rotación 90° (a=0, d=0): x' = c*y + e, y' = b*x + f
+        let rot = M::new(0.0, 2.0, -4.0, 0.0, 100.0, 200.0);
+        let ir = inv_limpia(&rot).unwrap();
+        let (x, y) = rot.ap(7.5, -3.25);
+        let (rx, ry) = ir.ap(x, y);
+        assert!((rx - 7.5).abs() < 1e-12 && (ry + 3.25).abs() < 1e-12);
+        let irl = inv_lin_limpia(&rot).unwrap();
+        let (lx, ly) = irl.vec(x - rot.e, y - rot.f);
+        assert!((lx - 7.5).abs() < 1e-12 && (ly + 3.25).abs() < 1e-12);
+
+        // Singular debe devolver None
+        assert!(inv_limpia(&M::new(0.0, 0.0, 0.0, 1.0, 0.0, 0.0)).is_none());
+        assert!(inv_lin_limpia(&M::new(0.0, 1.0, 0.0, 0.0, 0.0, 0.0)).is_none());
+    }
+}
+
