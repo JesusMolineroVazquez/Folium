@@ -19,6 +19,7 @@
     <string name="compartir">Compartir</string>
     <string name="acerca">Acerca de Folium</string>
     <string name="acerca_texto">Versión %1$s\n\nLector de PDF con motor propio. No usa la red ni recoge datos.</string>
+    <string name="licencias">Licencias</string>
     <string name="clave">Documento protegido</string>
     <string name="clave_pide">Escribe la contraseña para abrirlo.</string>
     <string name="clave_mal">Esa contraseña no es. Prueba otra vez.</string>

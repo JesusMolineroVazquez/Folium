@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -78,7 +79,8 @@ class Lector : Activity() {
 
         val aire = resources.getDimensionPixelSize(R.dimen.aire)
         Barras.alCambiar(findViewById(R.id.raiz)) { q ->
-            vista.margenes(q.left, q.top, q.right, q.bottom)
+            val mandos = resources.getDimensionPixelSize(R.dimen.mandos)
+            vista.margenes(q.left, q.top, q.right, q.bottom, mandos + aire, mandos + 2 * aire)
             margen(arriba, q.left + aire, q.top + aire / 2, q.right + aire, 0)
             margen(abajo, q.left + aire, 0, q.right + aire, q.bottom + aire)
             margen(ficha, 0, 0, 0, q.bottom + aire)
@@ -311,6 +313,15 @@ class Lector : Activity() {
             setImageResource(if (si) R.drawable.sol else R.drawable.luna)
             contentDescription = getString(if (si) R.string.modo_dia else R.string.modo_noche)
         }
+        // de noche los mandos también son oscuros, aunque el teléfono esté en claro
+        val pildora = ColorStateList.valueOf(getColor(if (si) R.color.pildora_noche else R.color.superficie_alta))
+        val sobre = getColor(if (si) R.color.sobre_noche else R.color.sobre)
+        val acento = ColorStateList.valueOf(getColor(if (si) R.color.sobre_noche else R.color.primario))
+        for (v in listOf(arriba, abajo, ficha)) v.backgroundTintList = pildora
+        for (v in listOf(findViewById(R.id.nombre), numero, ficha)) v.setTextColor(sobre)
+        for (v in intArrayOf(R.id.atras, R.id.mas, R.id.noche)) findViewById<ImageButton>(v).imageTintList = ColorStateList.valueOf(sobre)
+        barra.progressTintList = acento
+        barra.thumbTintList = acento
         Barras.claras(window, !si && !resources.getBoolean(R.bool.oscuro))
     }
 
@@ -333,7 +344,12 @@ class Lector : Activity() {
     private fun acerca() {
         val v = packageManager.getPackageInfo(packageName, 0).versionName
         AlertDialog.Builder(this).setTitle(getString(R.string.app)).setMessage(getString(R.string.acerca_texto, v))
-            .setPositiveButton(R.string.cerrar, null).show()
+            .setNeutralButton(R.string.licencias) { _, _ -> licencias() }.setPositiveButton(R.string.cerrar, null).show()
+    }
+
+    private fun licencias() {
+        val t = assets.open("NOTICE").bufferedReader().use { it.readText() }
+        AlertDialog.Builder(this).setTitle(R.string.licencias).setMessage(t).setPositiveButton(R.string.cerrar, null).show()
     }
 
     private fun comparte() {

@@ -40,6 +40,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Lo que tapan las barras del sistema. */
     private val margen = Rect()
 
+    /** Lo que ocupan los mandos por arriba y por abajo: las páginas empiezan donde acaban. */
+    private var cabecera = 0
+    private var pie = 0
+
     /** Se está ampliando: hasta que acabe se estira lo que haya. */
     private var ampliando = false
     private var ajustado = true
@@ -76,7 +80,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         quita()
         doc = d
         plano = Plano.iguales(d.paginas, d.primera)
-        pendiente = marca
+        pendiente = marca ?: Marca(0, 0f)
         ajustado = true
         if (width > 0) coloca()
         requestFocus()
@@ -126,7 +130,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     fun marca(): Marca {
         val p = plano ?: return Marca(0, 0f)
-        val v = (y + margen.top) / ancho
+        val v = (y + margen.top + cabecera) / ancho
         val i = p.en(v)
         return Marca(i, ((v - p.arriba(i)) / p.alto(i)).coerceIn(0.0, 1.0).toFloat())
     }
@@ -134,8 +138,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private fun ve(m: Marca) {
         val p = plano ?: return
         val i = m.pagina.coerceIn(0, p.paginas - 1)
-        val aire = if (m.parte == 0f) hueco.toDouble() else 0.0
-        y = (p.arriba(i) + m.parte * p.alto(i)) * ancho - margen.top - aire
+        y = (p.arriba(i) + m.parte * p.alto(i)) * ancho - margen.top - cabecera
         acota()
     }
 
@@ -151,9 +154,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         x = if (ancho <= libreW) -margen.left - (libreW - ancho) / 2
         else x.coerceIn(-margen.left - hueco.toDouble(), ancho + margen.right + hueco - width)
         val h = p.total * ancho
-        val (y0, y1) = -margen.top - hueco.toDouble() to h + margen.bottom + hueco - height
+        val (y0, y1) = -(margen.top + cabecera).toDouble() to h + margen.bottom + pie - height
         // lo que cabe entero se centra
-        y = if (y1 <= y0) -margen.top - (libreH - h) / 2 else y.coerceIn(y0, y1)
+        y = if (h <= libreH - cabecera - pie) y0 - (libreH - cabecera - pie - h) / 2 else y.coerceIn(y0, maxOf(y0, y1))
     }
 
     private fun coloca() {
@@ -173,9 +176,12 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         cambia(false)
     }
 
-    fun margenes(l: Int, t: Int, r: Int, b: Int) {
-        if (margen.left == l && margen.top == t && margen.right == r && margen.bottom == b) return
+    fun margenes(l: Int, t: Int, r: Int, b: Int, deArriba: Int, deAbajo: Int) {
+        val iguales = margen.left == l && margen.top == t && margen.right == r && margen.bottom == b
+        if (iguales && cabecera == deArriba && pie == deAbajo) return
         val m = pendiente ?: marca()
+        cabecera = deArriba
+        pie = deAbajo
         margen.set(l, t, r, b)
         if (width > 0 && plano != null) {
             pendiente = m
@@ -358,7 +364,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Lo ancho que puede llegar a ser: el más pequeño deja ver la página entera. */
     private fun limites(): Pair<Double, Double> {
         val p = plano ?: return 1.0 to 1.0
-        val cabe = (libreH - 2 * hueco) / p.alto(pagina)
+        val cabe = (libreH - cabecera - pie) / p.alto(pagina)
         return minOf(ajuste, maxOf(cabe, ajuste * 0.2)) to ajuste * 60
     }
 

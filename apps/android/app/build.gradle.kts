@@ -44,6 +44,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("motor"))
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("avisos"))
     dependenciesInfo { includeInApk = false }
 }
 
@@ -83,4 +84,10 @@ for ((abi, r) in arquitecturas) {
     }
     motor.configure { dependsOn(hacer) }
 }
-tasks.named("preBuild") { dependsOn(motor) }
+
+/** Las licencias de lo que Folium lleva dentro, que se leen en «Acerca de». */
+val avisos = tasks.register<Copy>("avisos") {
+    from(rootDir.resolve("../../NOTICE"))
+    into(layout.buildDirectory.dir("avisos"))
+}
+tasks.named("preBuild") { dependsOn(motor, avisos) }

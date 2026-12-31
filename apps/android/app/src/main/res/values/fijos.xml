@@ -3,7 +3,11 @@
     <color name="hoja_fondo">#FF145345</color>
     <color name="hoja">#FFF4FAF0</color>
     <color name="mesa_noche">#FF0A0A0B</color>
+    <color name="pildora_noche">#FF26292B</color>
+    <color name="sobre_noche">#FFE3E5E4</color>
     <bool name="oscuro">false</bool>
     <dimen name="aire">12dp</dimen>
+    <!-- lo que miden las barras de mandos -->
+    <dimen name="mandos">56dp</dimen>
     <dimen name="dialogo">24dp</dimen>
 </resources>

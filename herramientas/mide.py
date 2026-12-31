@@ -197,7 +197,7 @@ def reales(sel, internet=False):
         b = bloques(a)
         hay = {j: dibujo(j, n) for j in pags[n]["jueces"] if j != "pdfkit"}
         hay = {j: x for j, x in hay.items() if min(x.shape[:2]) >= rl.BLOQUE}
-        como = {j: (rl.distintos(b, bloques(x)), rl.tinta(b, bloques(x)) if b.shape == bloques(x).shape else 1) for j, x in hay.items()}
+        como = {j: (rl.distintos(b, bloques(x)), rl.tinta(b, bloques(x))) for j, x in hay.items()}
         txt = " ".join("%s:%.3f/%.2f" % (j[:3], *v) for j, v in como.items())
         ok = [j for j, v in como.items() if v[0] <= rl.UMBRAL and v[1] <= rl.TINTA]
         if not ok:
