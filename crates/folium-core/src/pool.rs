@@ -32,7 +32,8 @@ struct Hilo {
 }
 
 impl Hilo {
-    fn nuevo() -> Arc<Hilo> {
+    /// Nada si el sistema no da para otro hilo.
+    fn nuevo() -> Option<Arc<Hilo>> {
         let h = Arc::new(Hilo {
             m: Mutex::new(Canal { trabajo: None, hecho: false, panico: None, cerrar: false }),
             cv: Condvar::new(),
@@ -60,8 +61,8 @@ impl Hilo {
                     h2.cv.notify_one();
                 }
             })
-            .expect("no hay memoria para otro hilo");
-        h
+            .ok()?;
+        Some(h)
     }
     fn lanza(&self, f: FnCruda, datos: *const ()) {
         let mut c = self.m.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,7 +89,7 @@ fn toma() -> Arc<Hilo> {
     if let Some(h) = libres().lock().unwrap_or_else(|e| e.into_inner()).pop() {
         return h;
     }
-    Hilo::nuevo()
+    Hilo::nuevo().expect("no hay memoria para otro hilo")
 }
 
 fn devuelve(h: Arc<Hilo>) {
@@ -153,8 +154,13 @@ pub fn en_paralelo<F: Fn() + Sync>(n: usize, f: &F) {
         let de = l.len() - hay;
         l.drain(de..).collect()
     };
+    // si no se puede crear alguno, el trabajo se reparte entre los que haya
     while hs.len() < otros {
-        hs.push(Hilo::nuevo());
+        let Some(h) = Hilo::nuevo() else { break };
+        hs.push(h);
+    }
+    if hs.is_empty() && !aqui {
+        panic!("no hay memoria para otro hilo");
     }
     let ptr = (f as *const F).cast();
     for h in &hs {
