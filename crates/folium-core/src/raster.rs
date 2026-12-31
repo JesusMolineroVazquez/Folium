@@ -140,6 +140,7 @@ impl Raster {
                     o[i] = if s > 0.9995 { 1.0 } else { s.max(0.0) };
                 }
                 let mut fin = b;
+                s += self.dif[b];
                 for x in &mut self.dif[b..(lim.1 + 2).min(w + 2)] {
                     *x = 0.0;
                 }

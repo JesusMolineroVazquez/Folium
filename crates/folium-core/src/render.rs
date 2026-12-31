@@ -954,16 +954,22 @@ impl<'a> Pintor<'a> {
             q = q.crece(0.5);
         }
         let r = q.enteros().corta(&c.r);
-        let paso = (inv.a.hypot(inv.b) * im.w as f64).max(inv.c.hypot(inv.d) * im.h as f64).max((inv.a.hypot(inv.c) * im.w as f64).max(inv.b.hypot(inv.d) * im.h as f64));
-        let nivel = if paso > 3.0 { (paso / 1.5).log2().floor() as usize } else { 0 };
-        let g = im.nivel(nivel);
-        let al = im.alfa.as_ref().map(|a| {
-            // la opacidad puede tener otro tamaño: se busca su propio nivel
-            match &g.alfa {
-                Some(p) if nivel > 0 => p,
-                _ => a,
-            }
+        // cuántos píxeles de la imagen hay en cada uno de la página, a lo ancho y a lo alto
+        let (px, py) = (inv.a.hypot(inv.c), inv.b.hypot(inv.d));
+        let k = |paso: f64, n: usize| ((paso * n as f64 / 2.0) as usize).clamp(1, n);
+        let red = (k(px, im.w), k(py, im.h));
+        let menor;
+        let g = if red == (1, 1) {
+            im
+        } else {
+            menor = im.a_menos(red.0, red.1);
+            &menor
+        };
+        let al = im.alfa.as_ref().map(|a| match (k(px, a.w), k(py, a.h)) {
+            (1, 1) => a.clone(),
+            (x, y) => a.a_menos(x, y),
         });
+        let al = al.as_deref();
         let muestra = |p: &Plano, u: f64, v: f64| p.px[((v * p.h as f64) as usize).min(p.h - 1) * p.w + ((u * p.w as f64) as usize).min(p.w - 1)] as f32;
         for y in r.y0..r.y1 {
             for x in r.x0..r.x1 {

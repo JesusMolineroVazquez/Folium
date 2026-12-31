@@ -305,7 +305,7 @@ impl<'a> Inflater<'a> {
                 break Estado::Sigue;
             }
             if n + MARGEN > tope {
-                tope = (n * 2).clamp(n + 65536, (limite + 2 * MARGEN).max(n + MARGEN));
+                tope = (n * 2).max(n + 65536).min(limite.saturating_add(2 * MARGEN)).max(n + MARGEN);
                 o.resize(tope, 0);
             }
             self.llena();

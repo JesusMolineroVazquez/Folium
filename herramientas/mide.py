@@ -8,11 +8,11 @@ son MuPDF y PDFium (pymupdf y pypdfium2) y Poppler (pdftoppm); sus dibujos se gu
 """
 import collections
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -45,9 +45,15 @@ def corre(pdf, lado, nombre, paginas=(1,), limite=30, memoria=6):
     return ("" if os.path.exists(ppm) else "error"), time.time() - t, ppm, sal
 
 
-def en_paralelo(f, xs, n=3):
-    with ThreadPoolExecutor(n) as ex:
-        return list(ex.map(f, xs))
+def _una(x):
+    return F(x)
+
+
+def en_paralelo(f, xs, n=4):
+    global F
+    F = f
+    with multiprocessing.get_context("fork").Pool(n) as p:
+        return p.map(_una, list(xs), 1)
 
 
 def resumen(res):

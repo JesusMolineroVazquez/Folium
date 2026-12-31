@@ -12,6 +12,24 @@ pub struct Plano {
     pub w: usize,
     pub h: usize,
     pub px: Vec<u8>,
+    reducido: Mutex<Option<(usize, usize, Arc<Plano>)>>,
+}
+impl Plano {
+    pub fn new(w: usize, h: usize, px: Vec<u8>) -> Plano {
+        Plano { w, h, px, reducido: Default::default() }
+    }
+    pub fn a_menos(&self, kx: usize, ky: usize) -> Arc<Plano> {
+        let mut c = self.reducido.lock().unwrap();
+        if let Some((x, y, i)) = c.as_ref() {
+            if (*x, *y) == (kx, ky) {
+                return i.clone();
+            }
+        }
+        let (w, h, px) = promedia(self.w, self.h, 1, &self.px, kx, ky);
+        let i = Arc::new(Plano::new(w, h, px));
+        *c = Some((kx, ky, i.clone()));
+        i
+    }
 }
 #[derive(Debug, Default)]
 pub struct Imagen {
@@ -23,51 +41,65 @@ pub struct Imagen {
     pub alfa: Option<Arc<Plano>>,
     /// Cuántos píxeles de la original hay en cada uno de estos.
     pub red: (usize, usize),
-    /// Versiones a la mitad, a la cuarta parte…, para dibujarla girada y pequeña.
-    pub mitades: std::sync::OnceLock<Vec<Imagen>>,
+    /// La última versión reducida, para dibujarla girada y pequeña.
+    reducida: Mutex<Option<(usize, usize, Arc<Imagen>)>>,
 }
 impl Imagen {
-    /// La reducida `k` veces a la mitad.
-    pub fn nivel(&self, k: usize) -> &Imagen {
-        if k == 0 {
-            return self;
-        }
-        let v = self.mitades.get_or_init(|| {
-            let mut v: Vec<Imagen> = vec![];
-            loop {
-                let a = v.last().unwrap_or(self);
-                if a.w <= 1 && a.h <= 1 || v.len() > 14 {
-                    break;
-                }
-                let (w, h, px) = mitad(a.w, a.h, a.n, &a.px);
-                let alfa = a.alfa.as_ref().map(|p| {
-                    let (w, h, px) = mitad(p.w, p.h, 1, &p.px);
-                    Arc::new(Plano { w, h, px })
-                });
-                v.push(Imagen { w, h, n: a.n, px, alfa, ..Default::default() });
+    /// Promediando de `kx` en `kx` y de `ky` en `ky`.
+    pub fn a_menos(&self, kx: usize, ky: usize) -> Arc<Imagen> {
+        let mut c = self.reducida.lock().unwrap();
+        if let Some((x, y, i)) = c.as_ref() {
+            if (*x, *y) == (kx, ky) {
+                return i.clone();
             }
-            v
-        });
-        v.get((k - 1).min(v.len().max(1) - 1)).unwrap_or(self)
+        }
+        let (w, h, px) = promedia(self.w, self.h, self.n, &self.px, kx, ky);
+        let i = Arc::new(Imagen { w, h, n: self.n, px, ..Default::default() });
+        *c = Some((kx, ky, i.clone()));
+        i
     }
     fn bytes(&self) -> usize {
         self.px.len() + self.alfa.as_ref().map_or(0, |a| a.px.len())
     }
 }
 
-fn mitad(w: usize, h: usize, n: usize, px: &[u8]) -> (usize, usize, Vec<u8>) {
-    let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
-    let mut o = Vec::with_capacity(w2 * h2 * n);
-    for y in 0..h2 {
-        let (a, b) = (2 * y * w * n, (2 * y + 1).min(h - 1) * w * n);
-        for x in 0..w2 {
-            let (c, d) = (2 * x * n, (2 * x + 1).min(w - 1) * n);
-            for i in 0..n {
-                let s = px[a + c + i] as u32 + px[a + d + i] as u32 + px[b + c + i] as u32 + px[b + d + i] as u32;
-                o.push(((s + 2) / 4) as u8);
+fn promedia(w: usize, h: usize, n: usize, px: &[u8], kx: usize, ky: usize) -> (usize, usize, Vec<u8>) {
+    let (w2, h2) = (w.div_ceil(kx), h.div_ceil(ky));
+    let mut o = vec![0u8; w2 * h2 * n];
+    if w * h == 0 {
+        return (w2, h2, o);
+    }
+    let bloque = h2.div_ceil(if w * h > 1 << 20 { crate::hilos() } else { 1 });
+    std::thread::scope(|s| {
+        for (b, o) in o.chunks_mut(bloque * w2 * n).enumerate() {
+            let mut corre = move || {
+                let mut suma = vec![0u32; w2 * n];
+                for (j, o) in o.chunks_exact_mut(w2 * n).enumerate() {
+                    let y = (b * bloque + j) * ky;
+                    let filas = ky.min(h - y);
+                    suma.fill(0);
+                    for f in px[y * w * n..(y + filas) * w * n].chunks_exact(w * n) {
+                        for (s, p) in suma.chunks_exact_mut(n).zip(f.chunks(kx * n)) {
+                            for q in p.chunks_exact(n) {
+                                for i in 0..n {
+                                    s[i] += q[i] as u32;
+                                }
+                            }
+                        }
+                    }
+                    for (x, (o, s)) in o.iter_mut().zip(&suma).enumerate() {
+                        let k = (kx.min(w - x / n * kx) * filas) as u32;
+                        *o = ((s + k / 2) / k) as u8;
+                    }
+                }
+            };
+            if bloque >= h2 {
+                corre();
+            } else {
+                s.spawn(corre);
             }
         }
-    }
+    });
     (w2, h2, o)
 }
 
@@ -207,7 +239,7 @@ impl Ref {
             let a = m.carga(doc, tw, th);
             if a.w > 0 && a.h > 0 {
                 let px = if a.n == 1 { a.px.clone() } else { a.px.chunks_exact(3).map(|p| ((p[0] as u32 * 77 + p[1] as u32 * 151 + p[2] as u32 * 28) >> 8) as u8).collect() };
-                let a = Plano { w: a.w, h: a.h, px };
+                let a = Plano::new(a.w, a.h, px);
                 if let (Some(m), Some(cs)) = (&self.matte, &self.cs) {
                     quita_matte(&mut im, &a, cs.rgb(m));
                 }
@@ -263,7 +295,7 @@ impl Ref {
                         let quiere = cs.as_ref().map(|c| c.n());
                         if let Some(ia) = ia.filter(|_| quiere != Some(nt)) {
                             if self.smask_dentro {
-                                alfa_dentro = Some(Plano { w, h, px: b.chunks_exact(nt).map(|p| p[ia]).collect() });
+                                alfa_dentro = Some(Plano::new(w, h, b.chunks_exact(nt).map(|p| p[ia]).collect()));
                             }
                             b = b.chunks_exact(nt).flat_map(|p| p.iter().enumerate().filter(|(i, _)| *i != ia).map(|(_, v)| *v)).collect();
                             n -= 1;
@@ -628,7 +660,7 @@ impl<'a> Salida<'a> {
                 }
             });
         }
-        (Imagen { w, h, n, px, alfa: None, red: (1, 1), ..Default::default() }, con_a.then_some(Plano { w, h, px: al }))
+        (Imagen { w, h, n, px, alfa: None, red: (1, 1), ..Default::default() }, con_a.then_some(Plano::new(w, h, al)))
     }
     /// Añade una fila, promediando con sus vecinas.
     fn fila(&mut self, f: &[u8]) {
@@ -685,7 +717,7 @@ impl<'a> Salida<'a> {
         }
     }
     fn fin(self) -> (Imagen, Option<Plano>) {
-        let a = self.r.clave.is_some().then(|| Plano { w: self.sw, h: self.sh, px: self.alfa });
+        let a = self.r.clave.is_some().then(|| Plano::new(self.sw, self.sh, self.alfa));
         (Imagen { w: self.sw, h: self.sh, n: self.n, px: self.px, alfa: None, red: self.red, ..Default::default() }, a)
     }
 }

@@ -419,7 +419,8 @@ fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64,
     let busca = |x: f64| -> (usize, f64) {
         let mut q = x.rem_euclid(total);
         let mut i = 0;
-        while q >= g[i] {
+        // un guion de largo cero en el que se cae justo es un punto
+        while q > g[i] || q == g[i] && (q > 0.0 || i % 2 == 1) {
             q -= g[i];
             i += 1;
             if i == g.len() {
