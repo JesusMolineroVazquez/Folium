@@ -8,7 +8,9 @@ import java.io.File
 
 /** Los documentos abiertos hace poco y por dónde iba la lectura de cada uno. */
 class Recientes(private val c: Context) {
-    data class Uno(val uri: Uri, val nombre: String, val pagina: Int, val parte: Float, val paginas: Int, val volver: Boolean)
+    data class Uno(
+        val uri: Uri, val nombre: String, val pagina: Int, val parte: Float, val leyendo: Int, val paginas: Int, val volver: Boolean,
+    )
 
     private val ajustes = c.getSharedPreferences("folium", Context.MODE_PRIVATE)
 
@@ -22,7 +24,7 @@ class Recientes(private val c: Context) {
             val o = a.getJSONObject(i)
             Uno(
                 Uri.parse(o.getString("uri")), o.getString("nombre"), o.getInt("pagina"), o.getDouble("parte").toFloat(),
-                o.getInt("paginas"), o.getBoolean("volver"),
+                o.getInt("leyendo"), o.getInt("paginas"), o.getBoolean("volver"),
             )
         }
     } catch (e: org.json.JSONException) {
@@ -34,7 +36,7 @@ class Recientes(private val c: Context) {
         for (u in v) {
             a.put(
                 JSONObject().put("uri", u.uri.toString()).put("nombre", u.nombre).put("pagina", u.pagina)
-                    .put("parte", u.parte.toDouble()).put("paginas", u.paginas).put("volver", u.volver),
+                    .put("parte", u.parte.toDouble()).put("leyendo", u.leyendo).put("paginas", u.paginas).put("volver", u.volver),
             )
         }
         ajustes.edit().putString("recientes", a.toString()).apply()

@@ -5,7 +5,7 @@
     <string name="seguir">Seguir leyendo</string>
     <string name="recientes">Antes de ese</string>
     <string name="vacio_titulo">Abre tu primer PDF</string>
-    <string name="vacio_texto">Folium recordará por qué página ibas en cada uno.</string>
+    <string name="vacio_texto">Folium recordará por dónde ibas.</string>
     <string name="pagina_de">Página %1$d de %2$d</string>
     <string name="quitado">Quitado de la lista. El documento sigue donde estaba.</string>
     <string name="sin_archivos">Este dispositivo no tiene ninguna aplicación de archivos.</string>

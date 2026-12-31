@@ -695,6 +695,13 @@ impl Trazador<'_, '_> {
         let lado = if cruz > 0.0 { -1.0 } else { 1.0 };
         let tipo = if esquina { self.t.union } else { 1 };
         if tipo == 1 {
+            // si el arco no se separa de su cuerda más de la tolerancia, la cuerda vale
+            if cos > -0.99 && r * (1.0 - ((1.0 + cos) / 2.0).sqrt()) <= self.tol {
+                let n1 = (-d1.1 * r * lado, d1.0 * r * lado);
+                let n2 = (-d2.1 * r * lado, d2.0 * r * lado);
+                self.pon(&mut [p, (p.0 + n1.0, p.1 + n1.1), (p.0 + n2.0, p.1 + n2.1)]);
+                return;
+            }
             let a = (d1.0 * lado).atan2(-d1.1 * lado);
             let giro = -lado * cruz.abs().atan2(cos);
             // dentro de una curva suave basta con un triángulo

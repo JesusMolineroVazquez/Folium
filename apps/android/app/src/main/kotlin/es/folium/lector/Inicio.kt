@@ -28,6 +28,7 @@ class Inicio : Activity() {
         recientes = Recientes(this)
         Barras.deBordeABorde(window)
         setContentView(R.layout.inicio)
+        Barras.claras(window, !resources.getBoolean(R.bool.oscuro))
         val lista = findViewById<View>(R.id.lista)
         val abrir = findViewById<View>(R.id.abrir)
         val (l, r, t, b) = intArrayOf(lista.paddingLeft, lista.paddingRight, lista.paddingTop, lista.paddingBottom)
@@ -63,8 +64,8 @@ class Inicio : Activity() {
         v.forEachIndexed { i, u ->
             val q = if (i == 0) seguir else LayoutInflater.from(this).inflate(R.layout.reciente, hueco, false).also(hueco::addView)
             q.findViewById<TextView>(R.id.nombre).text = u.nombre.removeSuffix(".pdf")
-            q.findViewById<TextView>(R.id.pagina).text = getString(R.string.pagina_de, u.pagina + 1, u.paginas)
-            q.findViewById<ProgressBar?>(R.id.avance)?.progress = if (u.paginas > 1) 1000 * u.pagina / (u.paginas - 1) else 1000
+            q.findViewById<TextView>(R.id.pagina).text = getString(R.string.pagina_de, u.leyendo + 1, u.paginas)
+            q.findViewById<ProgressBar?>(R.id.avance)?.progress = if (u.paginas > 1) 1000 * u.leyendo / (u.paginas - 1) else 1000
             val portada = q.findViewById<ImageView>(R.id.portada)
             portada.clipToOutline = true
             portada.setImageDrawable(null)

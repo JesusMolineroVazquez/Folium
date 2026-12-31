@@ -55,10 +55,10 @@ object Barras {
         if (Build.VERSION.SDK_INT >= 30) {
             val c = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             v.insetsController?.setSystemBarsAppearance(if (si) c else 0, c)
-        } else {
-            val c = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-            val ahora = v.decorView.systemUiVisibility
-            v.decorView.systemUiVisibility = if (si) ahora or c else ahora and c.inv()
         }
+        // también de la forma antigua: en Android 11 el velo de los botones se guía por ella
+        val c = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val ahora = v.decorView.systemUiVisibility
+        v.decorView.systemUiVisibility = if (si) ahora or c else ahora and c.inv()
     }
 }

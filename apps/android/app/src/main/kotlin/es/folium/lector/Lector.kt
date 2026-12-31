@@ -151,7 +151,7 @@ class Lector : Activity() {
         doc?.cierra()
         doc = null
         uri = u
-        nombre = u.lastPathSegment?.substringAfterLast('/') ?: ""
+        nombre = u.lastPathSegment?.substringAfterLast('/')?.takeIf { it.endsWith(".pdf", true) } ?: "PDF"
         titulo()
         abre(u, null)
     }
@@ -271,8 +271,8 @@ class Lector : Activity() {
         val d = doc ?: return
         val m = vista.marca()
         val nuestro = u.scheme == "file" || contentResolver.persistedUriPermissions.any { it.uri == u && it.isReadPermission }
-        // con la página que se está viendo es como se cuenta por dónde se va, y la de arriba es a la que se vuelve
-        recientes.apunta(Recientes.Uno(u, nombre, m.pagina, m.parte, d.paginas, nuestro))
+        // se vuelve a lo que hay arriba de la pantalla, pero se enseña la página que se está leyendo
+        recientes.apunta(Recientes.Uno(u, nombre, m.pagina, m.parte, vista.pagina, d.paginas, nuestro))
     }
 
     // ---- mandos ----
