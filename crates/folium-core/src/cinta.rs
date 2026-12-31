@@ -238,45 +238,38 @@ fn corta(doc: &Doc, v: &[Arc<Stream>], mut f: impl FnMut(Bloque) -> bool) {
         }
         let mut inf = flate::Inflater::new(&raw);
         let mut o: Vec<u8> = Vec::with_capacity(BLOQUE + 2048);
-        // desde dónde está sin entregar, y cuánto ha salido de este contenido
-        let (mut de, mut sale) = (0, 0);
+        // desde dónde está sin entregar, hasta dónde se ha buscado por dónde cortar, y cuánto ha salido de este contenido
+        let (mut de, mut visto, mut sale) = (0, 0, 0);
         loop {
             let antes = o.len();
-            let e = inf.sigue(&mut o, (antes.max(de + BLOQUE)).min(antes + filters::TOPE - sale));
+            let e = inf.sigue(&mut o, antes + (de + BLOQUE).saturating_sub(antes).max(BLOQUE / 4).min(filters::TOPE - sale));
             sale += o.len() - antes;
             if sale == 0 {
                 // no se entiende: quizá sin cabecera
                 o = doc.stream(s);
-                de = 0;
                 break;
             }
             if e != flate::Estado::Sigue || sale >= filters::TOPE {
                 break;
             }
-            let Some(a) = o[de..].iter().rposition(|c| *c == b'\n').map(|i| de + i + 1) else {
-                // ni un salto de línea: se sigue juntando
-                if o.len() - de >= BLOQUE {
-                    let falta = BLOQUE;
-                    let antes = o.len();
-                    let e = inf.sigue(&mut o, antes + falta);
-                    sale += o.len() - antes;
-                    if e != flate::Estado::Sigue {
-                        break;
-                    }
-                }
+            // también un comentario se acaba en el salto de línea
+            let Some(i) = o[visto..].iter().rposition(|c| matches!(c, b'\n' | b'\r')) else {
+                visto = o.len();
                 continue;
             };
-            let guarda = (o.len() - a).max(VENTANA).min(o.len());
+            let a = visto + i + 1;
+            let resto = o.len() - a;
+            let guarda = resto.max(VENTANA).min(o.len());
             let mut n = Vec::with_capacity(guarda + BLOQUE + 2048);
             n.extend_from_slice(&o[o.len() - guarda..]);
-            let resto = o.len() - a;
             total += a - de;
             if !f(Bloque { d: std::mem::replace(&mut o, n), de, a }) {
                 return;
             }
             de = o.len() - resto;
+            visto = o.len();
         }
-        cola = o.split_off(de);
+        cola = if de == 0 { o } else { o.split_off(de) };
         cola.push(b'\n');
     }
     if !cola.is_empty() {

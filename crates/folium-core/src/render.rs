@@ -1301,39 +1301,39 @@ impl<'a> Pintor<'a> {
             let mio = &mut mios[(p.gid as usize ^ f.id.wrapping_mul(37) ^ (clave.4 as usize) << 6) % MIOS];
             let vale = mio.as_ref().is_some_and(|m| m.0 == clave);
             if !vale {
-            let parte = &glifos().m[(p.gid as usize ^ f.id ^ clave.4 as usize) & 15];
-            let hecho = parte.lock().unwrap().0.get(&clave).cloned();
-            let g = match hecho {
-                Some(g) => g,
-                None => {
-                    let gl = f.glifo(p.gid);
-                    let k = p.ex as f64;
-                    let mt = M::new(l.a * k, l.b * k, l.c, l.d, fx / Q, fy / Q);
-                    let c = gl.caja.con(&mt).enteros();
-                    let mut d = vec![0u8; c.area()];
-                    if c.area() > 0 {
-                        self.cubre(gl.path.t(), &mt, false, false, c);
-                        for y in 0..c.h() {
-                            let (a, b, k) = self.cob.fila(y);
-                            for (o, k) in d[y * c.w() + a..y * c.w() + b.max(a)].iter_mut().zip(k) {
-                                *o = (k * 255.0 + 0.5) as u8;
+                let parte = &glifos().m[(p.gid as usize ^ f.id ^ clave.4 as usize) & 15];
+                let hecho = parte.lock().unwrap().0.get(&clave).cloned();
+                let g = match hecho {
+                    Some(g) => g,
+                    None => {
+                        let gl = f.glifo(p.gid);
+                        let k = p.ex as f64;
+                        let mt = M::new(l.a * k, l.b * k, l.c, l.d, fx / Q, fy / Q);
+                        let c = gl.caja.con(&mt).enteros();
+                        let mut d = vec![0u8; c.area()];
+                        if c.area() > 0 {
+                            self.cubre(gl.path.t(), &mt, false, false, c);
+                            for y in 0..c.h() {
+                                let (a, b, k) = self.cob.fila(y);
+                                for (o, k) in d[y * c.w() + a..y * c.w() + b.max(a)].iter_mut().zip(k) {
+                                    *o = (k * 255.0 + 0.5) as u8;
+                                }
                             }
                         }
+                        // si no llega a verse nada, no hay nada que poner
+                        let w = if d.iter().all(|x| *x == 0) { 0 } else { c.w() };
+                        let g = Arc::new(CobGlifo { x: c.x0, y: c.y0, w, d });
+                        let mut h = parte.lock().unwrap();
+                        h.1 += g.d.len() + 128;
+                        if h.1 > TOPE_GLIFOS {
+                            h.0.clear();
+                            h.1 = g.d.len() + 128;
+                        }
+                        h.0.insert(clave, g.clone());
+                        g
                     }
-                    // si no llega a verse nada, no hay nada que poner
-                    let w = if d.iter().all(|x| *x == 0) { 0 } else { c.w() };
-                    let g = Arc::new(CobGlifo { x: c.x0, y: c.y0, w, d });
-                    let mut h = parte.lock().unwrap();
-                    h.1 += g.d.len() + 128;
-                    if h.1 > TOPE_GLIFOS {
-                        h.0.clear();
-                        h.1 = g.d.len() + 128;
-                    }
-                    h.0.insert(clave, g.clone());
-                    g
-                }
-            };
-            *mio = Some((clave, g));
+                };
+                *mio = Some((clave, g));
             }
             let g = &mio.as_ref().unwrap().1;
             if g.w == 0 {

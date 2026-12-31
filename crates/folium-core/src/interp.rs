@@ -1514,15 +1514,16 @@ impl<'a, 'b> Interp<'a, 'b> {
         let lin = base.por(&self.tm).por(&self.gs.ctm);
         let mut letras = std::mem::take(&mut self.vistos.letras);
         letras.clear();
-        letras.reserve(s.len());
-        f.letras(s, |l| letras.push(l));
         if f.t3.is_some() {
-            for l in letras.drain(..) {
-                // la norma dice que el modo no cuenta aquí (9.3.6), pero todos los lectores esconden el texto invisible
-                if modo != 3 {
-                    self.glifo_t3(f, l);
+            for s in f.trozos(s) {
+                f.letras(s, |l| letras.push(l));
+                for l in letras.drain(..) {
+                    // la norma dice que el modo no cuenta aquí (9.3.6), pero todos los lectores esconden el texto invisible
+                    if modo != 3 {
+                        self.glifo_t3(f, l);
+                    }
+                    self.avanza((l.ancho * cuerpo + tc + if l.cod == 32 { tw } else { 0.0 }) * th, 0.0);
                 }
-                self.avanza((l.ancho * cuerpo + tc + if l.cod == 32 { tw } else { 0.0 }) * th, 0.0);
             }
             self.vistos.letras = letras;
             return;
@@ -1534,59 +1535,62 @@ impl<'a, 'b> Interp<'a, 'b> {
         let mut caja = Rect::NADA;
         let m32 = [lin.a as f32, lin.b as f32, lin.c as f32, lin.d as f32];
         let llano = rellena && !traza && !recorta && !f.vertical;
-        for l in &letras {
-            if llano && l.vert == (0.0, 0.0) {
-                // casi siempre es así, y es lo mismo que abajo
-                if l.gid != NADA {
-                    if let Some(g) = self.vistos.caja(f, l.gid) {
-                        let (x, y) = self.gs.ctm.ap(self.gs.alza * self.tm.c + self.tm.e, self.gs.alza * self.tm.d + self.tm.f);
-                        let ex = l.ex as f64;
-                        let (x0, x1) = (g.x0 * ex, g.x1 * ex);
-                        let (ax, bx, ay, by) = (lin.a * x0, lin.a * x1, lin.b * x0, lin.b * x1);
-                        let (cx, dx, cy, dy) = (lin.c * g.y0, lin.c * g.y1, lin.d * g.y0, lin.d * g.y1);
-                        if g.x0 <= g.x1 && g.y0 <= g.y1 {
-                            caja.mas(x + ax.min(bx) + cx.min(dx), y + ay.min(by) + cy.min(dy));
-                            caja.mas(x + ax.max(bx) + cx.max(dx), y + ay.max(by) + cy.max(dy));
+        for s in f.trozos(s) {
+            f.letras(s, |l| letras.push(l));
+            for l in letras.drain(..) {
+                if llano && l.vert == (0.0, 0.0) {
+                    // casi siempre es así, y es lo mismo que abajo
+                    if l.gid != NADA {
+                        if let Some(g) = self.vistos.caja(f, l.gid) {
+                            let (x, y) = self.gs.ctm.ap(self.gs.alza * self.tm.c + self.tm.e, self.gs.alza * self.tm.d + self.tm.f);
+                            let ex = l.ex as f64;
+                            let (x0, x1) = (g.x0 * ex, g.x1 * ex);
+                            let (ax, bx, ay, by) = (lin.a * x0, lin.a * x1, lin.b * x0, lin.b * x1);
+                            let (cx, dx, cy, dy) = (lin.c * g.y0, lin.c * g.y1, lin.d * g.y0, lin.d * g.y1);
+                            if g.x0 <= g.x1 && g.y0 <= g.y1 {
+                                caja.mas(x + ax.min(bx) + cx.min(dx), y + ay.min(by) + cy.min(dy));
+                                caja.mas(x + ax.max(bx) + cx.max(dx), y + ay.max(by) + cy.max(dy));
+                            }
+                            self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
                         }
-                        self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
+                    }
+                    let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };
+                    self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
+                    continue;
+                }
+                // origen del glifo, en la lista
+                let (vx, vy) = (l.vert.0 as f64, l.vert.1 as f64);
+                let p = M::new(1.0, 0.0, 0.0, 1.0, -vx * cuerpo * th, self.gs.alza - vy * cuerpo).por(&self.tm);
+                let (x, y) = self.gs.ctm.ap(p.e, p.f);
+                if l.gid != NADA && modo != 3 {
+                    let g = f.glifo(l.gid);
+                    if !g.path.vacio() {
+                        let ex = l.ex as f64;
+                        if traza || recorta {
+                            let mg = M::new(lin.a * ex, lin.b * ex, lin.c, lin.d, x, y);
+                            let q = g.path.con(&mg);
+                            if traza {
+                                Arc::make_mut(&mut self.gs.trazo).letra = true;
+                                self.pinta(&q, if rellena { Some(false) } else { None }, true);
+                                Arc::make_mut(&mut self.gs.trazo).letra = false;
+                            }
+                            if recorta {
+                                self.clip_texto.get_or_insert_with(Path::default).junta(&q, &M::ID);
+                            }
+                        }
+                        if rellena && !traza {
+                            let b = Rect::new(g.caja.x0 * ex, g.caja.y0, g.caja.x1 * ex, g.caja.y1).con(&M { e: x, f: y, ..lin });
+                            caja = caja.une(&b);
+                            self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
+                        }
                     }
                 }
                 let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };
-                self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
-                continue;
-            }
-            // origen del glifo, en la lista
-            let (vx, vy) = (l.vert.0 as f64, l.vert.1 as f64);
-            let p = M::new(1.0, 0.0, 0.0, 1.0, -vx * cuerpo * th, self.gs.alza - vy * cuerpo).por(&self.tm);
-            let (x, y) = self.gs.ctm.ap(p.e, p.f);
-            if l.gid != NADA && modo != 3 {
-                let g = f.glifo(l.gid);
-                if !g.path.vacio() {
-                    let ex = l.ex as f64;
-                    if traza || recorta {
-                        let mg = M::new(lin.a * ex, lin.b * ex, lin.c, lin.d, x, y);
-                        let q = g.path.con(&mg);
-                        if traza {
-                            Arc::make_mut(&mut self.gs.trazo).letra = true;
-                            self.pinta(&q, if rellena { Some(false) } else { None }, true);
-                            Arc::make_mut(&mut self.gs.trazo).letra = false;
-                        }
-                        if recorta {
-                            self.clip_texto.get_or_insert_with(Path::default).junta(&q, &M::ID);
-                        }
-                    }
-                    if rellena && !traza {
-                        let b = Rect::new(g.caja.x0 * ex, g.caja.y0, g.caja.x1 * ex, g.caja.y1).con(&M { e: x, f: y, ..lin });
-                        caja = caja.une(&b);
-                        self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
-                    }
+                if f.vertical {
+                    self.avanza(0.0, l.ancho * cuerpo + esp);
+                } else {
+                    self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
                 }
-            }
-            let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };
-            if f.vertical {
-                self.avanza(0.0, l.ancho * cuerpo + esp);
-            } else {
-                self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
             }
         }
         self.vistos.letras = letras;
