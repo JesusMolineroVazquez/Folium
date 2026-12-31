@@ -2,6 +2,7 @@
 use folium_core::doc::Doc;
 use folium_core::hoja::{con_pila, medidas, medidas_todas, Hoja};
 use folium_core::render::Formato;
+use folium_core::texto::Texto;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -13,10 +14,17 @@ pub struct Libro {
     paginas: usize,
     /// Las últimas páginas leídas, la más reciente al final.
     hojas: Mutex<VecDeque<(usize, Option<Arc<Hoja>>)>>,
+    /// Y los últimos textos.
+    textos: Mutex<VecDeque<(usize, Arc<Texto>)>>,
 }
+
+/// Un sitio entre dos letras del documento: la página y cuántas letras quedan antes.
+pub type Sitio = (usize, usize);
 
 /// Cuántas páginas leídas se recuerdan.
 const HOJAS: usize = 12;
+/// Lo que pueden ocupar los textos que se recuerdan.
+const TEXTOS: usize = 32 << 20;
 
 #[derive(Debug)]
 pub enum Fallo {
@@ -42,7 +50,7 @@ impl Libro {
         if paginas == 0 {
             return Err(Fallo::Otro("el documento no tiene páginas".into()));
         }
-        Ok(Libro { doc, paginas, hojas: Default::default() })
+        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default() })
     }
     pub fn paginas(&self) -> usize {
         self.paginas
@@ -75,6 +83,50 @@ impl Libro {
             v.pop_front();
         }
         h
+    }
+    /// Las letras de una página, si ya se han leído.
+    pub fn texto_hecho(&self, i: usize) -> Option<Arc<Texto>> {
+        let mut v = self.textos.lock().unwrap();
+        let k = v.iter().position(|t| t.0 == i)?;
+        let t = v.remove(k).unwrap();
+        v.push_back(t.clone());
+        Some(t.1)
+    }
+    /// Las letras de una página y dónde están.
+    pub fn texto(&self, i: usize) -> Arc<Texto> {
+        if let Some(t) = self.texto_hecho(i) {
+            return t;
+        }
+        let t = self.texto_de_paso(i);
+        let mut v = self.textos.lock().unwrap();
+        if v.iter().all(|t| t.0 != i) {
+            v.push_back((i, t.clone()));
+        }
+        while v.len() > 1 && v.iter().map(|t| t.1.bytes()).sum::<usize>() > TEXTOS {
+            v.pop_front();
+        }
+        t
+    }
+    /// Lo mismo, sin guardarlo para luego.
+    pub fn texto_de_paso(&self, i: usize) -> Arc<Texto> {
+        let ya = self.textos.lock().unwrap().iter().find(|t| t.0 == i).map(|t| t.1.clone());
+        ya.unwrap_or_else(|| Arc::new(a_salvo(|| folium_core::hoja::texto(&self.doc, i)).flatten().unwrap_or_default()))
+    }
+    /// Lo que hay escrito entre dos sitios, mientras `sigue` diga que sí.
+    pub fn escrito(&self, a: Sitio, b: Sitio, sigue: impl Fn() -> bool) -> String {
+        let (a, b) = (a.min(b), a.max(b));
+        let mut r = String::new();
+        for i in a.0..=b.0.min(self.paginas - 1) {
+            if !sigue() || r.len() > 256 << 20 {
+                break;
+            }
+            let t = self.texto_de_paso(i);
+            if i > a.0 {
+                r.push('\n');
+            }
+            r.push_str(&t.cadena(if i == a.0 { a.1 } else { 0 }, if i == b.0 { b.1 } else { usize::MAX }));
+        }
+        r
     }
     /// Dibuja en `sal` la ventana de `w`×`h` píxeles que empieza en (x, y) de la página, a `ex` por `ey` píxeles por punto.
     /// Falso si la página no se puede leer.

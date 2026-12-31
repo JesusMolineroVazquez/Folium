@@ -124,6 +124,14 @@ pub struct MONITORINFO {
     pub op: u32,
 }
 
+#[repr(C)]
+pub struct TRACKMOUSEEVENT {
+    pub tam: u32,
+    pub que: u32,
+    pub v: H,
+    pub ms: u32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     pub fn RegisterClassExW(c: *const WNDCLASSEXW) -> u16;
@@ -176,6 +184,22 @@ extern "system" {
     pub fn SetFocus(v: H) -> H;
     pub fn EnableWindow(v: H, s: i32) -> i32;
     pub fn SetForegroundWindow(v: H) -> i32;
+    pub fn GetParent(v: H) -> H;
+    pub fn GetFocus() -> H;
+    pub fn IsWindowVisible(v: H) -> i32;
+    pub fn CallWindowProcW(p: isize, v: H, m: u32, w: usize, l: isize) -> isize;
+    pub fn TrackMouseEvent(t: *mut TRACKMOUSEEVENT) -> i32;
+    pub fn TrackPopupMenu(m: H, f: u32, x: i32, y: i32, r: i32, v: H, q: *const RECT) -> i32;
+    pub fn DestroyMenu(m: H) -> i32;
+    pub fn EnableMenuItem(m: H, id: u32, f: u32) -> i32;
+    pub fn ClientToScreen(v: H, p: *mut POINT) -> i32;
+    pub fn GetCursorPos(p: *mut POINT) -> i32;
+    pub fn GetDoubleClickTime() -> u32;
+    pub fn FillRect(d: H, r: *const RECT, p: H) -> i32;
+    pub fn OpenClipboard(v: H) -> i32;
+    pub fn EmptyClipboard() -> i32;
+    pub fn SetClipboardData(f: u32, h: H) -> H;
+    pub fn CloseClipboard() -> i32;
     pub fn GetDC(v: H) -> H;
     pub fn ReleaseDC(v: H, d: H) -> i32;
     pub fn DrawTextW(d: H, t: *const u16, n: i32, r: *mut RECT, f: u32) -> i32;
@@ -192,6 +216,10 @@ extern "system" {
     pub fn SetTextColor(d: H, c: u32) -> u32;
     pub fn CreateFontW(h: i32, w: i32, a: i32, b: i32, peso: i32, i: u32, u: u32, s: u32, j: u32, o: u32, c: u32, q: u32, p: u32, n: *const u16) -> H;
     pub fn GdiFlush() -> i32;
+    pub fn SetBkColor(d: H, c: u32) -> u32;
+    pub fn CreateSolidBrush(c: u32) -> H;
+    pub fn CreatePen(e: i32, w: i32, c: u32) -> H;
+    pub fn Polyline(d: H, p: *const POINT, n: i32) -> i32;
 }
 #[link(name = "comdlg32")]
 extern "system" {
@@ -206,6 +234,10 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetModuleHandleW(n: *const u16) -> H;
+    pub fn GlobalAlloc(f: u32, n: usize) -> H;
+    pub fn GlobalLock(h: H) -> *mut c_void;
+    pub fn GlobalUnlock(h: H) -> i32;
+    pub fn GlobalFree(h: H) -> H;
     pub fn GetProcAddress(m: H, n: *const u8) -> *const c_void;
 }
 

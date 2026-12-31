@@ -393,6 +393,10 @@ fn de_palabra(c: char) -> bool {
 }
 
 impl Texto {
+    /// Lo que ocupa.
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(&self.letras[..]) + std::mem::size_of_val(&self.tramos[..]) + 256
+    }
     pub fn largo(&self) -> usize {
         self.letras.len()
     }

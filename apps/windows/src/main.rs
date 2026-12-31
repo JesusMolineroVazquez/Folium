@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 mod api;
+mod barra;
 #[cfg(windows)]
 mod pregunta;
 #[cfg(windows)]

@@ -1,5 +1,6 @@
 //! La ventana principal: menús, teclado, ratón y pintar.
 use crate::api::*;
+use crate::barra;
 use crate::pregunta::pregunta;
 use crate::recientes::Recientes;
 use folium_visor::libro::{Fallo, Libro};
@@ -8,12 +9,15 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Lo que pueden ocupar las teselas dibujadas.
 const TOPE: usize = 384 << 20;
 const HAY_TESELA: u32 = 0x8001;
 const HAY_LIBRO: u32 = 0x8002;
+const HAY_COPIA: u32 = 0x8003;
 const RELOJ_RUEDA: usize = 1;
+const RELOJ_ORILLA: usize = 2;
 
 const ABRIR: usize = 100;
 const CERRAR: usize = 101;
@@ -32,6 +36,11 @@ const ANTERIOR: usize = 302;
 const PRIMERA: usize = 303;
 const ULTIMA: usize = 304;
 const ACERCA: usize = 400;
+const COPIAR: usize = 500;
+const TODO: usize = 501;
+const BUSCAR: usize = 502;
+const OTRA: usize = 503;
+const LA_DE_ANTES: usize = 504;
 
 /// La imagen que se copia a la pantalla.
 struct Lienzo {
@@ -88,6 +97,10 @@ struct App {
     falta: f64,
     /// Por dónde va el ratón al arrastrar la página.
     arrastra: Option<POINT>,
+    /// Se está seleccionando con el ratón.
+    coge: bool,
+    /// Cuándo y dónde fue el último doble clic: otro más coge la línea.
+    doble: Option<(Instant, i32, i32)>,
     recientes: Recientes,
     noche: bool,
     antes: Option<(isize, WINDOWPLACEMENT)>,
@@ -99,6 +112,8 @@ struct App {
 /// Lo que deja el hilo que abre documentos.
 type Abierto = (PathBuf, String, Result<Libro, Fallo>);
 static ABIERTO: Mutex<Option<Abierto>> = Mutex::new(None);
+/// Y el que junta mucho texto para copiarlo.
+static COPIADO: Mutex<Option<String>> = Mutex::new(None);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -137,7 +152,7 @@ pub fn arranca() {
         };
         RegisterClassExW(&c);
         let (menu, menu_rec) = menus();
-        let v = CreateWindowExW(0x10, clase.as_ptr(), ancho("Folium").as_ptr(), 0x00CF0000 | 0x00200000, i32::MIN, i32::MIN, i32::MIN, i32::MIN, null_mut(), menu, inst, null_mut());
+        let v = CreateWindowExW(0x10, clase.as_ptr(), ancho("Folium").as_ptr(), 0x00CF0000 | 0x00200000 | 0x02000000, i32::MIN, i32::MIN, i32::MIN, i32::MIN, null_mut(), menu, inst, null_mut());
         let dc = GetDC(v);
         let ppp = GetDeviceCaps(dc, 88).max(72);
         ReleaseDC(v, dc);
@@ -151,6 +166,8 @@ pub fn arranca() {
             normal: ppp as f64 / 72.0,
             falta: 0.0,
             arrastra: None,
+            coge: false,
+            doble: None,
             recientes: Recientes::lee(),
             noche: false,
             antes: None,
@@ -196,6 +213,13 @@ unsafe fn menus() -> (H, H) {
     pon(a, CERRAR, "&Cerrar documento\tCtrl+W");
     pon(a, 0, "");
     pon(a, SALIR, "&Salir\tAlt+F4");
+    let m = sub("&Edición");
+    pon(m, COPIAR, "&Copiar\tCtrl+C");
+    pon(m, TODO, "Seleccionar &todo\tCtrl+A");
+    pon(m, 0, "");
+    pon(m, BUSCAR, "&Buscar…\tCtrl+F");
+    pon(m, OTRA, "Buscar &siguiente\tF3");
+    pon(m, LA_DE_ANTES, "Buscar &anterior\tMayús+F3");
     let m = sub("&Ver");
     pon(m, ACERCAR, "&Acercar\tCtrl++");
     pon(m, ALEJAR, "A&lejar\tCtrl+-");
@@ -237,6 +261,7 @@ fn llega(v: H) {
     con(|a| a.abriendo = false);
     match l {
         Ok(l) => {
+            cierra_barra();
             con(|a| a.pon(ruta, l));
         }
         Err(Fallo::Clave) => {
@@ -257,7 +282,129 @@ fn nombre(r: &Path) -> String {
     r.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
 }
 
+// ---- copiar y buscar ----
+
+fn al_portapapeles(v: H, t: &str) {
+    let t: Vec<u16> = t.replace('\n', "\r\n").encode_utf16().filter(|c| *c != 0).chain([0]).collect();
+    unsafe {
+        // otro programa lo puede tener cogido un momento
+        if !(0..10).any(|_| {
+            let r = OpenClipboard(v) != 0;
+            if !r {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r
+        }) {
+            return;
+        }
+        EmptyClipboard();
+        let h = GlobalAlloc(2, t.len() * 2);
+        if !h.is_null() {
+            let p = GlobalLock(h) as *mut u16;
+            // SAFETY: se han pedido justo esos bytes
+            std::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
+            GlobalUnlock(h);
+            if SetClipboardData(13, h).is_null() {
+                GlobalFree(h);
+            }
+        }
+        CloseClipboard();
+    }
+}
+fn copia(v: H) {
+    let Some(Some((l, (a, b)))) = con(|a| a.vista.as_ref().and_then(|v| Some((v.libro.clone(), v.seleccion()?)))) else { return };
+    if b.0 - a.0 < 8 {
+        al_portapapeles(v, &l.escrito(a, b, || true));
+        return;
+    }
+    // si son muchas páginas, sin parar la ventana
+    let v = v as usize;
+    std::thread::spawn(move || {
+        let t = l.escrito(a, b, || Arc::strong_count(&l) > 1);
+        *COPIADO.lock().unwrap() = Some(t);
+        unsafe { PostMessageW(v as H, HAY_COPIA, 0, 0) };
+    });
+}
+fn abre_barra(v: H) {
+    let Some(Some((k, noche, ini))) = con(|a| {
+        let w = a.vista.as_ref()?;
+        // lo seleccionado, si es poca cosa, es lo que se busca
+        let s = w.seleccion().filter(|(a, b)| a.0 == b.0 && b.1.saturating_sub(a.1) < 80).map(|(a, b)| w.libro.escrito(a, b, || true));
+        Some((a.normal * 0.75, a.noche, s.unwrap_or_default().replace('\n', " ")))
+    }) else {
+        return;
+    };
+    barra::abre(v, k, noche, ini.trim());
+}
+pub fn cierra_barra() {
+    if barra::abierta() {
+        barra::esconde();
+    }
+    con(|a| {
+        if let Some(v) = &mut a.vista {
+            v.busca("");
+        }
+        a.al_dia();
+    });
+}
+pub fn buscar(que: &str) {
+    con(|a| {
+        if let Some(v) = &mut a.vista {
+            v.busca(que);
+        }
+        a.al_dia();
+    });
+}
+pub fn salta(adelante: bool) {
+    con(|a| a.mueve(|v| v.salta(adelante)));
+}
+fn menu_de_boton(v: H, x: i32, y: i32) {
+    let Some(Some(hay)) = con(|a| a.vista.as_ref().map(|v| v.seleccion().is_some())) else { return };
+    unsafe {
+        let m = CreatePopupMenu();
+        AppendMenuW(m, if hay { 0 } else { 1 }, COPIAR, ancho("&Copiar\tCtrl+C").as_ptr());
+        AppendMenuW(m, 0, TODO, ancho("Seleccionar &todo\tCtrl+A").as_ptr());
+        AppendMenuW(m, 0, BUSCAR, ancho("&Buscar…\tCtrl+F").as_ptr());
+        let mut p = POINT { x, y };
+        ClientToScreen(v, &mut p);
+        TrackPopupMenu(m, 0, p.x, p.y, 0, v, null());
+        DestroyMenu(m);
+    }
+}
+
 impl App {
+    /// Lo que se lleva encontrado, para la barra.
+    fn cuenta(&self) {
+        let t = match self.vista.as_ref().and_then(|v| v.cuenta()) {
+            None => String::new(),
+            Some((_, m)) if m.total == 0 && m.fin => "No está".into(),
+            Some((_, m)) if m.total == 0 => "Buscando…".into(),
+            Some((n, m)) => format!("{n} de {}{}", m.total, if m.fin { "" } else { "…" }),
+        };
+        barra::cuenta(t);
+    }
+    fn suelta_raton(&mut self) {
+        self.arrastra = None;
+        self.coge = false;
+        unsafe { KillTimer(self.v, RELOJ_ORILLA) };
+    }
+    /// Si al seleccionar se sale el ratón de la ventana, la página se va moviendo.
+    fn orilla(&mut self) {
+        let mut p = POINT::default();
+        let mut r = RECT::default();
+        unsafe {
+            GetCursorPos(&mut p);
+            ScreenToClient(self.v, &mut p);
+            GetClientRect(self.v, &mut r);
+        }
+        let d = if p.y < 0 { p.y } else { (p.y - r.y1).max(0) };
+        if d != 0 && self.coge {
+            self.mueve(|v| {
+                v.desplaza(0.0, d as f64 * 0.5);
+                v.estira_hasta(p.x as f64, p.y as f64);
+            });
+        }
+    }
     fn repinta(&self) {
         unsafe { InvalidateRect(self.v, null(), 0) };
     }
@@ -332,6 +479,7 @@ impl App {
                 CheckMenuItem(self.menu, id as u32, if id == marca || id == NOCHE && self.noche { 8 } else { 0 });
             }
         }
+        self.cuenta();
         self.repinta();
     }
     fn mueve(&mut self, f: impl FnOnce(&mut Vista)) {
@@ -445,6 +593,7 @@ fn orden(v: H, id: usize) {
             }
         }
         CERRAR => {
+            cierra_barra();
             con(|a| a.cierra());
         }
         SALIR => unsafe {
@@ -481,6 +630,21 @@ fn orden(v: H, id: usize) {
                 }
                 a.al_dia();
             });
+            if let Some((k, n)) = con(|a| (a.normal * 0.75, a.noche)) {
+                barra::pon(k, n);
+            }
+        }
+        COPIAR => copia(v),
+        TODO => {
+            con(|a| a.mueve(|v| v.coge_todo()));
+        }
+        BUSCAR => abre_barra(v),
+        OTRA | LA_DE_ANTES => {
+            if barra::abierta() {
+                salta(id == OTRA);
+            } else {
+                abre_barra(v);
+            }
         }
         COMPLETA => completa(v),
         IR => {
@@ -533,7 +697,7 @@ fn completa(v: H) {
     con(|a| a.al_dia());
 }
 
-fn tecla(v: H, k: usize) -> bool {
+pub fn tecla(v: H, k: usize) -> bool {
     let ctrl = unsafe { GetKeyState(0x11) } < 0;
     let mayus = unsafe { GetKeyState(0x10) } < 0;
     let alto = con(|a| a.alto()).unwrap_or(0.0);
@@ -542,6 +706,16 @@ fn tecla(v: H, k: usize) -> bool {
         (true, 0x57) => CERRAR,
         (true, 0x47) => IR,
         (true, 0x4E) => NOCHE,
+        (true, 0x43 | 0x2D) => COPIAR,
+        (true, 0x41) => TODO,
+        (true, 0x46) => BUSCAR,
+        (false, 0x72) => {
+            if mayus {
+                LA_DE_ANTES
+            } else {
+                OTRA
+            }
+        }
         (true, 0xBB | 0x6B) => ACERCAR,
         (true, 0xBD | 0x6D) => ALEJAR,
         (true, 0x30 | 0x60) => ANCHO,
@@ -551,7 +725,11 @@ fn tecla(v: H, k: usize) -> bool {
         (_, 0x23) => ULTIMA,
         (false, 0x7A) => COMPLETA,
         (false, 0x1B) => {
-            if con(|a| a.antes.is_some()) == Some(true) {
+            if barra::abierta() {
+                cierra_barra();
+            } else if con(|a| a.vista.as_ref().is_some_and(|v| v.seleccion().is_some())) == Some(true) {
+                con(|a| a.mueve(|v| v.suelta()));
+            } else if con(|a| a.antes.is_some()) == Some(true) {
                 completa(v);
             }
             return true;
@@ -609,6 +787,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                 }
                 a.repinta();
             });
+            barra::coloca();
             return 0;
         }
         HAY_TESELA => {
@@ -620,6 +799,12 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         HAY_LIBRO => {
             llega(v);
+            return 0;
+        }
+        HAY_COPIA => {
+            if let Some(t) = COPIADO.lock().unwrap().take() {
+                al_portapapeles(v, &t);
+            }
             return 0;
         }
         0x0111 => {
@@ -675,17 +860,48 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             con(|a| a.paso_rueda());
             return 0;
         }
+        0x0113 if w == RELOJ_ORILLA => {
+            con(|a| a.orilla());
+            return 0;
+        }
+        0x0205 => {
+            menu_de_boton(v, lx, ly);
+            return 0;
+        }
         0x0201 | 0x0207 => {
+            SetFocus(v);
             SetCapture(v);
             con(|a| {
                 a.falta = 0.0;
+                let (x, y) = (lx as f64, ly as f64);
+                if m == 0x0201 && a.vista.as_ref().is_some_and(|v| v.hay_letra(x, y)) {
+                    let mayus = GetKeyState(0x10) < 0;
+                    let triple = a.doble.take().is_some_and(|d| d.0.elapsed() < Duration::from_millis(GetDoubleClickTime() as u64) && (d.1 - lx).abs() + (d.2 - ly).abs() < 8);
+                    a.coge = true;
+                    SetTimer(a.v, RELOJ_ORILLA, 30, null());
+                    a.mueve(|v| {
+                        if triple {
+                            v.coge_mas(x, y, true);
+                        } else if mayus && v.seleccion().is_some() {
+                            v.estira_hasta(x, y);
+                        } else {
+                            v.coge(x, y);
+                        }
+                    });
+                    return;
+                }
+                if m == 0x0201 {
+                    a.mueve(|v| v.suelta());
+                }
                 a.arrastra = Some(POINT { x: lx, y: ly });
             });
             return 0;
         }
         0x0200 => {
             con(|a| {
-                if let Some(p) = a.arrastra {
+                if a.coge {
+                    a.mueve(|v| v.estira_hasta(lx as f64, ly as f64));
+                } else if let Some(p) = a.arrastra {
                     a.arrastra = Some(POINT { x: lx, y: ly });
                     a.mueve(|v| v.desplaza((p.x - lx) as f64, (p.y - ly) as f64));
                 }
@@ -697,12 +913,20 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         0x0215 => {
-            con(|a| a.arrastra = None);
+            con(|a| a.suelta_raton());
             return 0;
         }
         0x0203 => {
-            // doble clic: de ajustado al ancho a el doble, y vuelta
+            // doble clic: coge la palabra; fuera de las letras, de ajustado al ancho a el doble, y vuelta
+            SetCapture(v);
             con(|a| {
+                let mut cogida = false;
+                a.mueve(|v| cogida = v.coge_mas(lx as f64, ly as f64, false));
+                if cogida {
+                    a.coge = true;
+                    a.doble = Some((Instant::now(), lx, ly));
+                    return;
+                }
                 a.mueve(|v| {
                     if v.ajuste() == Ajuste::Ancho {
                         v.amplia(2.0, lx as f64, ly as f64);
@@ -714,9 +938,15 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         0x0020 if l & 0xffff == 1 => {
-            // la mano, si hay documento
-            if con(|a| a.vista.is_some()) == Some(true) {
-                SetCursor(LoadCursorW(null_mut(), if con(|a| a.arrastra.is_some()) == Some(true) { 32646 } else { 32512 }));
+            // sobre las letras, la raya de escribir
+            let mut p = POINT::default();
+            GetCursorPos(&mut p);
+            ScreenToClient(v, &mut p);
+            let c = con(|a| {
+                a.vista.as_ref().map(|v| if a.arrastra.is_some() { 32646 } else if a.coge || v.hay_letra(p.x as f64, p.y as f64) { 32513 } else { 32512 })
+            });
+            if let Some(Some(c)) = c {
+                SetCursor(LoadCursorW(null_mut(), c));
                 return 1;
             }
         }
@@ -771,6 +1001,9 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     v.normal = a.normal;
                 }
             });
+            if let Some((k, n)) = con(|a| (a.normal * 0.75, a.noche)) {
+                barra::pon(k, n);
+            }
             SetWindowPos(v, null_mut(), r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 0x14);
             return 0;
         }
