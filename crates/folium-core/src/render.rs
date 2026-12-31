@@ -40,8 +40,23 @@ struct Capa {
     ko: bool,
     /// Cuánto se ha tocado cada píxel, si lo necesita el grupo de fuera.
     forma: Option<Vec<f32>>,
+    /// Rellenos lisos y opacos que aún no se han escrito, uno por fila: de qué columna a cuál y de qué color. Muchas veces otro los
+    /// tapa enseguida, y así no se escriben para nada.
+    pend: Vec<(i32, i32, Rgb)>,
 }
 impl Capa {
+    /// Escribe lo pendiente.
+    fn vuelca(&mut self) {
+        if self.pend.is_empty() {
+            return;
+        }
+        let w = self.r.w();
+        for (y, (a, b, c)) in std::mem::take(&mut self.pend).into_iter().enumerate() {
+            if a < b {
+                self.px[y * w + a as usize..y * w + b as usize].fill([c[0], c[1], c[2], 1.0]);
+            }
+        }
+    }
     #[inline]
     fn fila(&self, y: i32) -> &[Px] {
         let w = self.r.w();
@@ -58,9 +73,12 @@ struct Recorte {
     ir: IRect,
     m: Option<Rc<Masc>>,
 }
+#[derive(Clone)]
 struct Masc {
     r: IRect,
     d: Vec<f32>,
+    /// De cada fila: desde dónde y hasta dónde deja pasar algo, y desde dónde y hasta dónde lo deja pasar todo. Vacío si no se sabe.
+    f: Vec<[i32; 4]>,
 }
 impl Recorte {
     fn de(r: IRect) -> Recorte {
@@ -289,6 +307,16 @@ fn holgura(q: &Que, r: &Rect) -> Rect {
     }
 }
 
+/// El primer tramo del todo cubierto: desde qué posición y hasta cuál.
+#[inline]
+fn llena(c: &[f32]) -> (usize, usize) {
+    let Some(a) = c.iter().position(|v| *v == 1.0) else { return (0, 0) };
+    if c[c.len() - 1] == 1.0 && c[a..].iter().all(|v| *v == 1.0) {
+        return (a, c.len());
+    }
+    (a, a + c[a..].iter().position(|v| *v != 1.0).unwrap())
+}
+
 struct Pintor<'a> {
     cx: &'a Ctx<'a>,
     ras: Raster,
@@ -354,7 +382,7 @@ impl<'a> Pintor<'a> {
         let mut px = self.libres.pop().unwrap_or_default();
         px.clear();
         px.resize(r.area(), [0.0; 4]);
-        Capa { r, px, fondo: None, ko: false, forma: None }
+        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![] }
     }
     fn suelta(&mut self, c: Capa) {
         if self.libres.len() < 32 {
@@ -376,21 +404,23 @@ impl<'a> Pintor<'a> {
                     if n % 4096 == 4095 && cx.cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
                         return;
                     }
-                    self.item(l, &l.items[*i as usize], m, base, capa, &mut clips);
+                    self.item(l, *i, m, base, capa, &mut clips);
                 }
+                capa.vuelca();
                 return;
             }
         }
         let de = l.items.iter().rposition(|i| tapa(l, i, m, base)).unwrap_or(0);
-        for (n, i) in l.items[de..].iter().enumerate() {
+        for n in 0..l.items.len() - de {
             if n % 4096 == 4095 && cx.cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return;
             }
-            self.item(l, i, m, base, capa, &mut clips);
+            self.item(l, (de + n) as u32, m, base, capa, &mut clips);
         }
+        capa.vuelca();
     }
 
-    fn recorte(&mut self, l: &Lista, k: u32, m: &M, base: &Recorte, clips: &mut Vec<(u32, Recorte)>) -> Recorte {
+    fn recorte(&mut self, l: &Lista, k: u32, i: u32, m: &M, base: &Recorte, clips: &mut Vec<(u32, Recorte)>) -> Recorte {
         if k == 0 {
             return base.clone();
         }
@@ -401,24 +431,31 @@ impl<'a> Pintor<'a> {
             if n == 0 {
                 break base.clone();
             }
-            if let Some(c) = clips.iter().rev().find(|c| c.0 == n) {
-                break c.1.clone();
+            if let Some(p) = clips.iter().rposition(|c| c.0 == n) {
+                // si nadie más lo va a usar, se cambia sobre él mismo
+                if n != k && l.clips[n as usize - 1].hasta <= i {
+                    break clips.remove(p).1;
+                }
+                break clips[p].1.clone();
             }
             cadena.push(n);
             n = l.clips[n as usize - 1].padre;
         };
         for n in cadena.into_iter().rev() {
             if !r.ir.vacio() {
-                r = self.recorta(&r, &l.clips[n as usize - 1], m);
+                r = self.recorta(r, &l.clips[n as usize - 1], m);
             }
-            if clips.len() >= 8 {
-                clips.remove(0);
+            // los de en medio de la cadena, solo si harán falta
+            if n == k || l.clips[n as usize - 1].hasta > i {
+                if clips.len() >= 8 {
+                    clips.remove(0);
+                }
+                clips.push((n, r.clone()));
             }
-            clips.push((n, r.clone()));
         }
         r
     }
-    fn recorta(&mut self, a: &Recorte, n: &Nodo, m: &M) -> Recorte {
+    fn recorta(&mut self, a: Recorte, n: &Nodo, m: &M) -> Recorte {
         let vacio = Recorte { r: Rect::NADA, ir: IRect::NADA, m: None };
         let c = n.caja.con(m);
         if c.vacio() {
@@ -432,7 +469,7 @@ impl<'a> Pintor<'a> {
                 if q.vacio() || q.w() <= 0.0 || q.h() <= 0.0 {
                     return vacio;
                 }
-                return Recorte { ir: a.ir.corta(&q.enteros()), r: q, m: a.m.clone() };
+                return Recorte { ir: a.ir.corta(&q.enteros()), r: q, m: a.m };
             }
             Clip::Rect(r) => {
                 tmp = Path::rect(r);
@@ -445,22 +482,56 @@ impl<'a> Pintor<'a> {
             return vacio;
         }
         self.cubre(p.t(), m, par, ir);
-        let w = ir.w();
-        let mut d = vec![0.0; ir.area()];
+        let Some(rc) = a.m else {
+            let w = ir.w();
+            let mut d = vec![0.0; ir.area()];
+            let mut f = Vec::with_capacity(ir.h());
+            for y in 0..ir.h() {
+                let (x0, x1, c) = self.cob.fila(y);
+                if x0 < x1 {
+                    d[y * w + x0..y * w + x1].copy_from_slice(c);
+                    let (p, q) = llena(c);
+                    f.push([x0 as i32, x1 as i32, (x0 + p) as i32, (x0 + q) as i32]);
+                } else {
+                    f.push([0; 4]);
+                }
+            }
+            return Recorte { r: a.r, ir, m: Some(Rc::new(Masc { r: ir, d, f })) };
+        };
+        // sobre la que había: solo cambia lo que el trazado nuevo no cubre entero
+        let mut k = Rc::try_unwrap(rc).unwrap_or_else(|rc| (*rc).clone());
+        let w = k.r.w();
+        if k.f.is_empty() {
+            k.f = k.d.chunks_exact(w).map(|_| [0, w as i32, 0, 0]).collect();
+        }
+        let dx = ir.x0 - k.r.x0;
         for y in 0..ir.h() {
+            let j = y + (ir.y0 - k.r.y0) as usize;
             let (x0, x1, c) = self.cob.fila(y);
-            if x0 < x1 {
-                let f = &mut d[y * w + x0..y * w + x1];
-                f.copy_from_slice(c);
-                if let Some(m) = &a.m {
-                    let i = (ir.y0 + y as i32 - m.r.y0) as usize * m.r.w() + (ir.x0 - m.r.x0) as usize + x0;
-                    for (v, k) in f.iter_mut().zip(&m.d[i..]) {
-                        *v *= k;
+            let fila = &mut k.d[j * w..(j + 1) * w];
+            let [oa, ob, ola, olb] = k.f[j];
+            let (na, nb) = (x0 as i32 + dx, x1 as i32 + dx);
+            let (a, b) = (oa.max(na), ob.min(nb));
+            if x0 >= x1 || a >= b {
+                fila[oa as usize..ob as usize].fill(0.0);
+                k.f[j] = [0; 4];
+                continue;
+            }
+            fila[oa as usize..a as usize].fill(0.0);
+            fila[b as usize..ob as usize].fill(0.0);
+            let (p, q) = llena(c);
+            let (la, lb) = (na + p as i32, na + q as i32);
+            for (p, q) in [(a, la.min(b)), (lb.max(a), b)] {
+                if p < q {
+                    for (v, c) in fila[p as usize..q as usize].iter_mut().zip(&c[(p - na) as usize..]) {
+                        *v *= c;
                     }
                 }
             }
+            let (la, lb) = (la.max(ola), lb.min(olb));
+            k.f[j] = [a, b, la.min(lb.max(la)), lb.max(la)];
         }
-        Recorte { r: a.r, ir, m: Some(Rc::new(Masc { r: ir, d })) }
+        Recorte { r: a.r, ir, m: Some(Rc::new(k)) }
     }
     /// Cobertura de un trazado relleno, en `self.cob`.
     fn cubre(&mut self, p: crate::path::Tz, m: &M, par: bool, r: IRect) {
@@ -482,19 +553,25 @@ impl<'a> Pintor<'a> {
         o as f32
     }
 
-    fn item(&mut self, l: &Lista, it: &Item, m: &M, base: &Recorte, capa: &mut Capa, clips: &mut Vec<(u32, Recorte)>) {
+    fn item(&mut self, l: &Lista, ind: u32, m: &M, base: &Recorte, capa: &mut Capa, clips: &mut Vec<(u32, Recorte)>) {
+        let it = &l.items[ind as usize];
         let caja = holgura(&it.que, &de32(&it.caja).con(m));
         let b = &base.ir;
         if !(caja.x1 >= b.x0 as f64 && caja.x0 <= b.x1 as f64 && caja.y1 >= b.y0 as f64 && caja.y0 <= b.y1 as f64) {
             return;
         }
-        let mut rec = self.recorte(l, it.clip, m, base, clips);
+        let mut rec = self.recorte(l, it.clip, ind, m, base, clips);
         let r = rec.ir.corta(&caja.enteros());
         if r.vacio() {
             return;
         }
         let est = &l.estados[it.est as usize];
         if est.alfa <= 0.0 && !capa.ko {
+            return;
+        }
+        if !self.perezoso(l, it, m, &rec, r, est, capa) {
+            capa.vuelca();
+        } else {
             return;
         }
         if let Some(ms) = &est.masc {
@@ -598,6 +675,60 @@ impl<'a> Pintor<'a> {
             }
         }
     }
+    /// Un relleno liso y opaco de todo lo que deja el recorte: se pinta el borde, y lo de dentro queda pendiente.
+    #[allow(clippy::too_many_arguments)]
+    fn perezoso(&mut self, l: &Lista, it: &Item, m: &M, rec: &Recorte, r: IRect, est: &Estado, capa: &mut Capa) -> bool {
+        let (Que::Relleno { t, tinta, .. }, Some(k)) = (&it.que, &rec.m) else { return false };
+        let Tinta::Color(c) = &l.tintas[*tinta as usize] else { return false };
+        if k.f.is_empty() || !est.llano() || capa.ko || capa.forma.is_some() || !m.recta() {
+            return false;
+        }
+        let Some(q) = l.tz(t).como_rect() else { return false };
+        let (q, f) = (q.con(m).corta(&rec.r), r.f());
+        if q.x0 > f.x0 || q.y0 > f.y0 || q.x1 < f.x1 || q.y1 < f.y1 {
+            return false;
+        }
+        let w = capa.r.w();
+        if capa.pend.is_empty() {
+            capa.pend.resize(capa.r.h(), (0, 0, [0.0; 3]));
+        }
+        let s = [c[0], c[1], c[2], 1.0];
+        for y in r.y0..r.y1 {
+            // de la máscara a la capa
+            let dx = k.r.x0 - capa.r.x0;
+            let mf = &k.d[(y - k.r.y0) as usize * k.r.w()..];
+            let [a, b, la, lb] = k.f[(y - k.r.y0) as usize].map(|x| x + dx);
+            let (ra, rb) = (r.x0 - capa.r.x0, r.x1 - capa.r.x0);
+            let (a, b) = (a.max(ra), b.min(rb));
+            if a >= b {
+                continue;
+            }
+            let (la, lb) = (la.clamp(a, b), lb.clamp(a, b));
+            let j = (y - capa.r.y0) as usize;
+            let fila = &mut capa.px[j * w..(j + 1) * w];
+            let p = &mut capa.pend[j];
+            // lo que estaba pendiente y no se tapa del todo
+            let v = [p.2[0], p.2[1], p.2[2], 1.0];
+            let (x, y) = if la < lb { (la, lb) } else { (p.1, p.1) };
+            for (i, f) in [(p.0, p.1.min(x)), (p.0.max(y), p.1)] {
+                if i < f {
+                    fila[i as usize..f as usize].fill(v);
+                }
+            }
+            *p = if la < lb { (la, lb, *c) } else { (0, 0, *c) };
+            let (x, y) = if la < lb { (la, lb) } else { (b, b) };
+            for (i, f) in [(a, x), (y, b)] {
+                if i < f {
+                    for (p, k) in fila[i as usize..f as usize].iter_mut().zip(&mf[(i - dx) as usize..]) {
+                        for t in 0..4 {
+                            p[t] += (s[t] - p[t]) * k;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
     /// Todo lo que se ve ahora mismo en `r`, contando lo de debajo de los grupos.
     fn fondo(&mut self, c: &Capa, r: IRect) -> Vec<Px> {
         let mut o = self.libres.pop().unwrap_or_default();
@@ -622,7 +753,7 @@ impl<'a> Pintor<'a> {
         if l.peso < 24.0 || c.w() > 1.0 || c.h() > 1.0 {
             return false;
         }
-        let (k, _) = self.media(l);
+        let (k, _) = self.media(l, &l.caja);
         if k[3] > 0.0 {
             let q = c.corta(&rec.r);
             if !q.vacio() {
@@ -634,12 +765,11 @@ impl<'a> Pintor<'a> {
         true
     }
     /// Color medio (premultiplicado) de lo que ocupa una lista, y cuánto de ese sitio toca.
-    fn media(&mut self, l: &Lista) -> (Px, f32) {
+    fn media(&mut self, l: &Lista, c: &Rect) -> (Px, f32) {
         if let Some(c) = self.cx.medias.lock().unwrap().get(&l.id) {
             return *c;
         }
         const N: i32 = 16;
-        let c = l.caja;
         let mut s = [0.0f32; 4];
         let mut forma = 0.0f32;
         if c.w() > 0.0 && c.h() > 0.0 {
@@ -696,7 +826,7 @@ impl<'a> Pintor<'a> {
                     })
                     .collect();
                 self.suelta(c);
-                let k = Rc::new(Masc { r: rec.ir, d });
+                let k = Rc::new(Masc { r: rec.ir, d, f: vec![] });
                 if self.masc.len() >= 4 {
                     self.masc.remove(0);
                 }
@@ -717,7 +847,7 @@ impl<'a> Pintor<'a> {
                 None => d.extend_from_slice(f),
             }
         }
-        Recorte { r: rec.r, ir: r, m: Some(Rc::new(Masc { r, d })) }
+        Recorte { r: rec.r, ir: r, m: Some(Rc::new(Masc { r, d, f: vec![] })) }
     }
 
     // ---- pintar ----
@@ -863,8 +993,8 @@ impl<'a> Pintor<'a> {
         // tan pequeñas (o tan lejos) que no hay números para contarlas: vale la media
         let sin_cuenta = [i0, i1, j0, j1].iter().any(|x| !(x.abs() < 1e12)) || n > 1e8 && (tx < 1e-3 || ty < 1e-3);
         if sin_cuenta || area < 3.0 && n > 16.0 && tx < 2.5 && ty < 2.5 {
-            let (k, s) = self.media(&p.l);
-            let f = (p.l.caja.w() * p.l.caja.h() / (p.px * p.py)) as f32;
+            let (k, s) = self.media(&p.l, &cj);
+            let f = (cj.w() * cj.h() / (p.px * p.py)) as f32;
             let a = (k[3] * f).min(1.0);
             if let Some(o) = &mut c.forma {
                 o.fill((s * f).min(1.0));
@@ -876,11 +1006,13 @@ impl<'a> Pintor<'a> {
         if n > 64.0 && mt.recta() && (tx < 1.0 || ty < 1.0) && p.l.llana {
             return self.franjas(p, &mt, c, tx < 1.0);
         }
-        let base = Recorte::de(r);
         let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
         let d = cj.con(&mt);
         let cabe = d.w() * d.h() < 128.0 * 128.0 && p.l.llana;
-        if n > 6.0 && cabe {
+        // celdas que se tocan justo por el borde: el píxel que comparten es de las dos a partes, y no una encima de otra
+        let junto = |a: f64, b: f64| (a / b.abs() - 1.0).abs() < 2e-3;
+        let suma = p.l.llana && n > 1.0 && (junto(p.caja.w(), p.px) || junto(p.caja.h(), p.py)) && p.caja.w() <= p.px.abs() * 1.002 && p.caja.h() <= p.py.abs() * 1.002;
+        if n > if suma { 1500.0 } else { 6.0 } && cabe {
             // la celda se dibuja una vez por cada fracción de píxel en la que cae, y se repite
             let mut hechas: HashMap<(u8, u8), (Capa, i32, i32)> = HashMap::new();
             let mut j = j0;
@@ -894,14 +1026,12 @@ impl<'a> Pintor<'a> {
                     let f = ((qx - ex * Q) as u8, (qy - ey * Q) as u8);
                     let e = hechas.entry(f).or_insert_with(|| {
                         let t = M { e: mt.e + f.0 as f64 / Q, f: mt.f + f.1 as f64 / Q, ..mt };
-                        let q = cj.con(&t).crece(1.0).enteros();
-                        let mut k = self.capa(q);
-                        k.forma = c.forma.as_ref().map(|_| vec![0.0; q.area()]);
-                        self.lista(&p.l, &t, &Recorte::de(q), &mut k);
+                        let k = self.celda(p, &t, &cj, None, c.forma.is_some());
+                        let q = k.r;
                         (k, q.x0, q.y0)
                     });
                     let (x, y) = (e.1 + ex as i32, e.2 + ey as i32);
-                    copia(&e.0, x, y, c);
+                    copia(&e.0, x, y, c, suma);
                     i += 1.0;
                 }
                 j += 1.0;
@@ -915,13 +1045,68 @@ impl<'a> Pintor<'a> {
                 let mut i = i0;
                 while i <= i1 {
                     let t = M::tras(i * p.px, j * p.py).por(&mt);
-                    self.lista(&p.l, &t, &base, c);
+                    if suma {
+                        let k = self.celda(p, &t, &cj, Some(r), c.forma.is_some());
+                        copia(&k, k.r.x0, k.r.y0, c, true);
+                        self.suelta(k);
+                    } else {
+                        let base = self.recorta(Recorte::de(r), &nodo_caja(&p.caja), &t);
+                        if !base.ir.vacio() {
+                            self.lista(&p.l, &t, &base, c);
+                        }
+                    }
                     i += 1.0;
                 }
                 j += 1.0;
             }
         }
         self.baldosa = bal;
+    }
+    /// Una celda en su propia capa, recortada por su caja una sola vez, cuando ya está entera.
+    fn celda(&mut self, p: &Mosaico, t: &M, cj: &Rect, r: Option<IRect>, forma: bool) -> Capa {
+        let mut q = cj.con(t).crece(1.0).enteros();
+        if let Some(r) = r {
+            q = q.corta(&r);
+            if q.vacio() {
+                q = IRect::new(r.x0, r.y0, r.x0, r.y0);
+            }
+        }
+        let mut k = self.capa(q);
+        if forma {
+            k.forma = Some(vec![0.0; q.area()]);
+        }
+        if q.area() == 0 {
+            return k;
+        }
+        self.lista(&p.l, t, &Recorte::de(q), &mut k);
+        let rec = self.recorta(Recorte::de(q), &nodo_caja(&p.caja), t);
+        let w = q.w();
+        let mut fila = std::mem::take(&mut self.fila);
+        for y in 0..q.h() {
+            let yy = q.y0 + y as i32;
+            fila.clear();
+            fila.resize(w, 0.0);
+            let (a, b) = (rec.ir.x0.max(q.x0), rec.ir.x1.min(q.x1));
+            if yy >= rec.ir.y0 && yy < rec.ir.y1 && a < b {
+                let v = &mut fila[(a - q.x0) as usize..(b - q.x0) as usize];
+                v.fill(1.0);
+                rec.aplica(yy, a, v);
+            }
+            for (p, c) in k.px[y * w..(y + 1) * w].iter_mut().zip(&fila) {
+                // lo que llega justo hasta la caja ya trae la cobertura de su borde: solo se quita lo que se pase
+                if p[3] > *c {
+                    let k = c / p[3];
+                    *p = p.map(|v| v * k);
+                }
+            }
+            if let Some(f) = &mut k.forma {
+                for (p, c) in f[y * w..(y + 1) * w].iter_mut().zip(&fila) {
+                    *p = p.min(*c);
+                }
+            }
+        }
+        self.fila = fila;
+        k
     }
 
     /// Celdas mucho más estrechas que un píxel en un sentido, pero no en el otro: en el estrecho se hace la media.
@@ -1172,7 +1357,8 @@ impl<'a> Pintor<'a> {
 }
 
 /// Copia una celda de mosaico en (x, y), por encima de lo que haya.
-fn copia(s: &Capa, x: i32, y: i32, c: &mut Capa) {
+/// Pone una celda en `c`, encima de lo que haya o, si `suma`, a su lado.
+fn copia(s: &Capa, x: i32, y: i32, c: &mut Capa, suma: bool) {
     let r = IRect::new(x, y, x + s.r.w() as i32, y + s.r.h() as i32).corta(&c.r);
     if r.vacio() {
         return;
@@ -1181,17 +1367,29 @@ fn copia(s: &Capa, x: i32, y: i32, c: &mut Capa) {
         let i = (yy - y) as usize * s.r.w() + (r.x0 - x) as usize;
         let j = (yy - c.r.y0) as usize * c.r.w() + (r.x0 - c.r.x0) as usize;
         for (o, p) in c.px[j..j + r.w()].iter_mut().zip(&s.px[i..]) {
-            let k = 1.0 - p[3];
+            // lo que quepa sin pasar de opaco
+            let k = if suma && p[3] < 1.0 {
+                if p[3] <= 0.0 || o[3] + p[3] <= 1.0 {
+                    1.0
+                } else {
+                    (1.0 - p[3]) / o[3]
+                }
+            } else {
+                1.0 - p[3]
+            };
             for t in 0..4 {
                 o[t] = o[t] * k + p[t];
             }
         }
         if let (Some(f), Some(g)) = (&mut c.forma, &s.forma) {
             for (o, p) in f[j..j + r.w()].iter_mut().zip(&g[i..]) {
-                *o += p * (1.0 - *o);
+                *o = if suma { (*o + p).min(1.0) } else { *o + p * (1.0 - *o) };
             }
         }
     }
+}
+fn nodo_caja(r: &Rect) -> Nodo {
+    Nodo { padre: 0, que: Clip::Rect(*r), caja: *r, hasta: 0 }
 }
 
 /// Por cada píxel: el primer píxel de la imagen que toca y lo que pesa cada uno. Lo segundo es cuánto del píxel ocupa la imagen.

@@ -322,7 +322,15 @@ fn cuenta(mut l: Lista) -> Arc<Lista> {
     let mut r = Rect::NADA;
     let mut peso = 0.0;
     let mut llana = l.estados.iter().all(|e| e.mezcla == Mezcla::Normal);
-    for i in &l.items {
+    let mut vistos = vec![false; l.clips.len()];
+    for (n, i) in l.items.iter().enumerate() {
+        let mut k = i.clip;
+        while k != 0 {
+            let c = &mut l.clips[k as usize - 1];
+            c.hasta = n as u32;
+            // de su padre hay que sacarlo la primera vez
+            k = if std::mem::replace(&mut vistos[k as usize - 1], true) { 0 } else { c.padre };
+        }
         r = r.une(&de32(&i.caja));
         peso += match &i.que {
             Que::Relleno { t, tinta, .. } | Que::Trazo { t, tinta, .. } => {
@@ -628,7 +636,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 Clip::Path(p, par)
             }
         };
-        self.l.clips.push(Nodo { padre: self.gs.clip, que, caja: caja.corta(&padre) });
+        self.l.clips.push(Nodo { padre: self.gs.clip, que, caja: caja.corta(&padre), hasta: 0 });
         self.gs.clip = self.l.clips.len() as u32;
     }
     fn cierra_path(&mut self, relleno: Option<bool>, trazo: bool) {
@@ -1198,8 +1206,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                 let b = doc.stream(s);
                 let res = if d.has("Resources") { doc.at(&d, "Resources") } else { self.res.clone() };
                 let mut i = Interp::new(self.c, gs, res);
+                // el recorte de la caja lo hace quien dibuja las celdas, con cada una ya entera
                 i.sin_color = sin_color;
-                i.recorta(Path::rect(&caja), false);
                 i.corre(&b);
                 let l = i.fin();
                 self.c.en_curso.pop();

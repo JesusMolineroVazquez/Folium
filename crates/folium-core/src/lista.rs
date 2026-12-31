@@ -79,6 +79,8 @@ pub struct Nodo {
     pub que: Clip,
     /// Lo que deja pasar, contando los de arriba.
     pub caja: Rect,
+    /// El último elemento que necesita este recorte, él mismo o para sacar de él otro.
+    pub hasta: u32,
 }
 pub enum Clip {
     Rect(Rect),

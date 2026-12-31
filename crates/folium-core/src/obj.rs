@@ -543,9 +543,7 @@ impl<'a> Lexer<'a> {
                 if (0..=u32::MAX as i64).contains(&i) {
                     let p0 = self.p;
                     let mut q = p0;
-                    while q < self.d.len() && is_space(self.d[q]) {
-                        q += 1;
-                    }
+                    q = blancos(self.d, q);
                     if q > p0 && self.d.get(q).is_some_and(|c| c.is_ascii_digit()) {
                         let mut g = 0u32;
                         while q < self.d.len() && self.d[q].is_ascii_digit() {
@@ -553,9 +551,7 @@ impl<'a> Lexer<'a> {
                             q += 1;
                         }
                         let q1 = q;
-                        while q < self.d.len() && is_space(self.d[q]) {
-                            q += 1;
-                        }
+                        q = blancos(self.d, q);
                         if q > q1 && self.d.get(q) == Some(&b'R') && self.d.get(q + 1).is_none_or(|&c| !is_regular(c)) {
                             self.p = q + 1;
                             return Obj::Ref(i as u32, g.min(65535) as u16);
@@ -698,4 +694,20 @@ pub fn rfind(d: &[u8], aguja: &[u8]) -> Option<usize> {
         return None;
     }
     (0..=d.len() - aguja.len()).rev().find(|&i| &d[i..i + aguja.len()] == aguja)
+}
+
+/// Pasa los espacios y los comentarios, que entre los números de una referencia también caben.
+fn blancos(d: &[u8], mut q: usize) -> usize {
+    while let Some(&c) = d.get(q) {
+        if c == b'%' {
+            while d.get(q).is_some_and(|c| !matches!(c, b'\r' | b'\n')) {
+                q += 1;
+            }
+        } else if is_space(c) {
+            q += 1;
+        } else {
+            break;
+        }
+    }
+    q
 }

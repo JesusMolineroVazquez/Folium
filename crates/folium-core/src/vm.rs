@@ -24,6 +24,8 @@ enum I {
     AbsI(R, R),
     /// Resto por una constante positiva de algo que se sabe que está en `0..2^24` (o en `-2^24..0`, con el signo).
     ModK(R, R, i32),
+    /// Cuatro seguidas muy comunes en los cifrados: ((a·a o a·k) + c) + b, o con xor en vez de la última suma, y resto o máscara.
+    Ronda { d: R, a: R, b: R, k: i32, c: i32, m: i32, forma: u8 },
     /// destino, condición, sí, no
     Sel(R, R, R, R),
     SelI(R, R, R, R),
@@ -802,7 +804,7 @@ fn lee(i: &I, f: &mut impl FnMut(R)) {
     match *i {
         I::Cte(..) | I::CteI(..) | I::Entrada(..) | I::Bucle(_) => {}
         I::Un(_, _, _, a) | I::BinK(_, _, a, _) | I::BinIK(_, _, a, _) | I::NegI(_, a) | I::AbsI(_, a) | I::ModK(_, a, _) | I::AI(_, a) | I::AD(_, a) | I::Copia(_, a) => f(a),
-        I::Bin(_, _, _, a, b) | I::BinI(_, _, _, a, b) => {
+        I::Bin(_, _, _, a, b) | I::BinI(_, _, _, a, b) | I::Ronda { a, b, .. } => {
             f(a);
             f(b);
         }
@@ -821,7 +823,7 @@ fn cambia(i: &mut I, f: &mut impl FnMut(R) -> R, destino: &mut impl FnMut(R) -> 
             *a = f(*a);
             *d = destino(*d);
         }
-        I::Bin(_, _, d, a, b) | I::BinI(_, _, d, a, b) => {
+        I::Bin(_, _, d, a, b) | I::BinI(_, _, d, a, b) | I::Ronda { d, a, b, .. } => {
             *a = f(*a);
             *b = f(*b);
             *d = destino(*d);
@@ -835,9 +837,51 @@ fn cambia(i: &mut I, f: &mut impl FnMut(R) -> R, destino: &mut impl FnMut(R) -> 
     }
 }
 
+const CUADRADO: u8 = 1;
+const CON_XOR: u8 = 2;
+const MASCARA: u8 = 4;
+/// Junta las cuatro operaciones de `Ronda` donde estén seguidas y nadie más use lo de en medio.
+fn rondas(ins: Vec<I>, v: u32, sal: &[R]) -> Vec<I> {
+    let mut usos = vec![0u32; v as usize];
+    for i in &ins {
+        lee(i, &mut |r| usos[r as usize] += 1);
+    }
+    for s in sal {
+        usos[*s as usize] += 1;
+    }
+    let mut o = Vec::with_capacity(ins.len());
+    let mut i = 0;
+    while i < ins.len() {
+        if let [p, I::BinIK(Op::Add, d1, a1, c), I::BinI(op @ (Op::Add | Op::Xor), _, d2, x, y), f, ..] = ins[i..] {
+            let p = match p {
+                I::BinI(Op::Mul, _, d, a, b) if a == b => Some((d, a, 0, CUADRADO)),
+                I::BinIK(Op::Mul, d, a, k) => Some((d, a, k, 0)),
+                _ => None,
+            };
+            let f = match f {
+                I::ModK(d, a, m) => Some((d, a, m, 0)),
+                I::BinIK(Op::And, d, a, m) => Some((d, a, m, MASCARA)),
+                _ => None,
+            };
+            if let (Some((d0, a, k, f0)), Some((d, a3, m, f1))) = (p, f) {
+                let b = if x == d1 { y } else { x };
+                if a1 == d0 && (x == d1 || y == d1) && b != d1 && b != d0 && a3 == d2 && [d0, d1, d2].iter().all(|r| usos[*r as usize] == 1) {
+                    o.push(I::Ronda { d, a, b, k, c, m, forma: f0 | f1 | if op == Op::Xor { CON_XOR } else { 0 } });
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        o.push(ins[i]);
+        i += 1;
+    }
+    o
+}
+
 /// De un registro por valor a los menos posibles. El destino nunca es uno de los operandos.
 fn reparte(g: Gen, sal: Vec<R>) -> Codigo {
-    let Gen { mut ins, mut bucles, v, .. } = g;
+    let Gen { ins, mut bucles, v, .. } = g;
+    let mut ins = rondas(ins, v, &sal);
     let mut ult = vec![0usize; v as usize];
     for (p, i) in ins.iter().enumerate() {
         lee(i, &mut |r| ult[r as usize] = p);
@@ -1293,18 +1337,31 @@ fn una(i: &I, x: &[&[f64]], n: usize, l: usize, m: &mut [f64]) {
         I::ModK(d, a, k) => {
             let (d, a) = dos(m, l, d, a, n);
             let inv = 1.0 / k as f32;
-            // hasta 2^24 los f32 son exactos, y el cociente sale bien o con uno de más o de menos
-            ui(d, a, |a| {
-                // SAFETY: 0 <= a < 2^24, así que el cociente cabe
-                let q = unsafe { (a as f32 * inv).to_int_unchecked::<i32>() };
-                let r = a.wrapping_sub(q.wrapping_mul(k));
-                let r = if r < 0 { r.wrapping_add(k) } else { r };
-                if r >= k {
-                    r.wrapping_sub(k)
-                } else {
-                    r
-                }
-            });
+            ui(d, a, |a| resto(a, k, inv));
+        }
+        I::Ronda { d, a, b: c, k, c: s, m: r, forma } => {
+            let (d, a, c) = tres(m, l, d, a, c, n);
+            let inv = 1.0 / r as f32;
+            macro_rules! hace {
+                ($p:expr, $j:expr, $f:expr) => {
+                    bi(d, a, c, |a, b| $f($j($p(a).wrapping_add(s), b)))
+                };
+            }
+            macro_rules! elige {
+                ($p:expr) => {
+                    match forma & (CON_XOR | MASCARA) {
+                        0 => hace!($p, |x: i32, y| x.wrapping_add(y), |x| resto(x, r, inv)),
+                        CON_XOR => hace!($p, |x: i32, y| x ^ y, |x| resto(x, r, inv)),
+                        MASCARA => hace!($p, |x: i32, y| x.wrapping_add(y), |x: i32| x & r),
+                        _ => hace!($p, |x: i32, y| x ^ y, |x: i32| x & r),
+                    }
+                };
+            }
+            if forma & CUADRADO != 0 {
+                elige!(|a: i32| a.wrapping_mul(a))
+            } else {
+                elige!(|a: i32| a.wrapping_mul(k))
+            }
         }
         I::Sel(d, c, a, b) => {
             let (p, a, b) = {
@@ -1343,6 +1400,20 @@ fn una(i: &I, x: &[&[f64]], n: usize, l: usize, m: &mut [f64]) {
             d.copy_from_slice(a);
         }
         I::Bucle(_) => unreachable!(),
+    }
+}
+/// `a % k`, con `0 <= a < 2^24` y `inv = 1/k`.
+#[inline(always)]
+fn resto(a: i32, k: i32, inv: f32) -> i32 {
+    // hasta 2^24 los f32 son exactos, y el cociente sale bien o con uno de más o de menos
+    // SAFETY: con esos números el cociente cabe
+    let q = unsafe { (a as f32 * inv).to_int_unchecked::<i32>() };
+    let r = a.wrapping_sub(q.wrapping_mul(k));
+    let r = if r < 0 { r.wrapping_add(k) } else { r };
+    if r >= k {
+        r.wrapping_sub(k)
+    } else {
+        r
     }
 }
 #[inline(always)]
