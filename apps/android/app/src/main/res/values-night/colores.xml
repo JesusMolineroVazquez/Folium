@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primario">#FF8ED5C1</color>
+    <color name="sobre_primario">#FF00382D</color>
+    <color name="contenedor">#FF005142</color>
+    <color name="sobre_contenedor">#FFA9F1DD</color>
+    <color name="fondo">#FF0F1512</color>
+    <color name="superficie">#FF1B211E</color>
+    <color name="superficie_alta">#FF29302C</color>
+    <color name="sobre">#FFDEE4DF</color>
+    <color name="sobre_suave">#FFBFC9C3</color>
+    <color name="mesa">#FF0B100E</color>
+</resources>

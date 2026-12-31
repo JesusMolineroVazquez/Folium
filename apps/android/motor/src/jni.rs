@@ -1,0 +1,54 @@
+//! Lo justo de JNI y de `jnigraphics`, a mano. La tabla de funciones es la de la especificación de JNI, que no cambia de orden.
+#![allow(non_snake_case)]
+use std::ffi::c_void;
+
+pub type Obj = *mut c_void;
+/// `JNIEnv*`: un puntero a un puntero a la tabla.
+pub type Env = *mut *const [*const c_void; 233];
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Info {
+    pub ancho: u32,
+    pub alto: u32,
+    pub paso: u32,
+    pub formato: i32,
+    pub marcas: u32,
+}
+
+#[link(name = "jnigraphics")]
+extern "C" {
+    pub fn AndroidBitmap_getInfo(e: Env, b: Obj, i: *mut Info) -> i32;
+    pub fn AndroidBitmap_lockPixels(e: Env, b: Obj, p: *mut *mut c_void) -> i32;
+    pub fn AndroidBitmap_unlockPixels(e: Env, b: Obj) -> i32;
+}
+
+const LARGO: usize = 171; // GetArrayLength
+const NUEVO_REALES: usize = 181; // NewFloatArray
+const LEE_BYTES: usize = 200; // GetByteArrayRegion
+const PON_REALES: usize = 213; // SetFloatArrayRegion
+
+/// Un `byte[]` de Java, copiado; vacío si es nulo.
+pub unsafe fn bytes(e: Env, a: Obj) -> Vec<u8> {
+    if a.is_null() {
+        return vec![];
+    }
+    let t = &**e;
+    let largo: extern "system" fn(Env, Obj) -> i32 = std::mem::transmute(t[LARGO]);
+    let lee: extern "system" fn(Env, Obj, i32, i32, *mut u8) = std::mem::transmute(t[LEE_BYTES]);
+    let n = largo(e, a).max(0);
+    let mut v = vec![0; n as usize];
+    lee(e, a, 0, n, v.as_mut_ptr());
+    v
+}
+/// Un `float[]` nuevo; nulo si no hay memoria, y entonces Java lanza su error.
+pub unsafe fn reales(e: Env, v: &[f32]) -> Obj {
+    let t = &**e;
+    let nuevo: extern "system" fn(Env, i32) -> Obj = std::mem::transmute(t[NUEVO_REALES]);
+    let pon: extern "system" fn(Env, Obj, i32, i32, *const f32) = std::mem::transmute(t[PON_REALES]);
+    let a = nuevo(e, v.len() as i32);
+    if !a.is_null() {
+        pon(e, a, 0, v.len() as i32, v.as_ptr());
+    }
+    a
+}

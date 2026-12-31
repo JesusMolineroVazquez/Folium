@@ -1,0 +1,15 @@
+[package]
+name = "folium-android"
+description = "El puente entre el motor de Folium y la aplicación de Android."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "folium"
+crate-type = ["cdylib"]
+
+[dependencies]
+folium-core = { path = "../../../crates/folium-core" }
+folium-visor = { path = "../../../crates/folium-visor" }

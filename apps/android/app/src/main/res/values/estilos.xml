@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Boton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/toque</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:tint">@color/sobre</item>
+    </style>
+    <style name="Titular">
+        <item name="android:textColor">@color/sobre</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="Suave">
+        <item name="android:textColor">@color/sobre_suave</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+</resources>

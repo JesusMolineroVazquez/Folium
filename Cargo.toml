@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor", "apps/windows"]
+members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor", "apps/windows", "apps/android/motor"]
 default-members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor"]
 
 [workspace.package]

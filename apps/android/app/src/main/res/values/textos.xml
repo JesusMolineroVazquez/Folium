@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app" translatable="false">Folium</string>
+    <string name="abrir_pdf">Abrir PDF</string>
+    <string name="seguir">Seguir leyendo</string>
+    <string name="recientes">Antes de ese</string>
+    <string name="vacio_titulo">Abre tu primer PDF</string>
+    <string name="vacio_texto">Folium recordará por qué página ibas en cada uno.</string>
+    <string name="pagina_de">Página %1$d de %2$d</string>
+    <string name="quitado">Quitado de la lista. El documento sigue donde estaba.</string>
+    <string name="sin_archivos">Este dispositivo no tiene ninguna aplicación de archivos.</string>
+    <string name="atras">Volver</string>
+    <string name="mas">Más opciones</string>
+    <string name="modo_noche">Leer con fondo oscuro</string>
+    <string name="modo_dia">Leer con fondo claro</string>
+    <string name="ir_a_pagina">Ir a la página…</string>
+    <string name="de_una_a">De 1 a %1$d</string>
+    <string name="recorrer">Recorrer el documento</string>
+    <string name="compartir">Compartir</string>
+    <string name="acerca">Acerca de Folium</string>
+    <string name="acerca_texto">Versión %1$s\n\nLector de PDF con motor propio. No usa la red ni recoge datos.</string>
+    <string name="clave">Documento protegido</string>
+    <string name="clave_pide">Escribe la contraseña para abrirlo.</string>
+    <string name="clave_mal">Esa contraseña no es. Prueba otra vez.</string>
+    <string name="aceptar">Aceptar</string>
+    <string name="cancelar">Cancelar</string>
+    <string name="cerrar">Cerrar</string>
+    <string name="no_esta">El documento ya no está donde estaba, o la aplicación que lo tiene no deja leerlo. Ábrelo otra vez desde sus archivos.</string>
+    <string name="no_vale">Este archivo no es un PDF, o está demasiado dañado para leerlo.</string>
+    <string name="no_se_puede">No se ha podido abrir.</string>
+    <string name="no_se_comparte">La aplicación que tiene este documento no deja compartirlo desde aquí.</string>
+</resources>

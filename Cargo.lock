@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "folium-android"
+version = "0.1.0"
+dependencies = [
+ "folium-core",
+ "folium-visor",
+]
+
+[[package]]
 name = "folium-cli"
 version = "0.1.0"
 dependencies = [

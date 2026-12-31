@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hoja_fondo">#FF145345</color>
+    <color name="hoja">#FFF4FAF0</color>
+    <color name="mesa_noche">#FF0A0A0B</color>
+    <bool name="oscuro">false</bool>
+    <dimen name="aire">12dp</dimen>
+    <dimen name="dialogo">24dp</dimen>
+</resources>

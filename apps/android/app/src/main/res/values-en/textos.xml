@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="abrir_pdf">Open PDF</string>
+    <string name="seguir">Keep reading</string>
+    <string name="recientes">Before that</string>
+    <string name="vacio_titulo">Open your first PDF</string>
+    <string name="vacio_texto">Folium will remember the page you were on in each one.</string>
+    <string name="pagina_de">Page %1$d of %2$d</string>
+    <string name="quitado">Removed from the list. The document is still where it was.</string>
+    <string name="sin_archivos">This device has no files app.</string>
+    <string name="atras">Back</string>
+    <string name="mas">More options</string>
+    <string name="modo_noche">Read on a dark background</string>
+    <string name="modo_dia">Read on a light background</string>
+    <string name="ir_a_pagina">Go to page…</string>
+    <string name="de_una_a">1 to %1$d</string>
+    <string name="recorrer">Move through the document</string>
+    <string name="compartir">Share</string>
+    <string name="acerca">About Folium</string>
+    <string name="acerca_texto">Version %1$s\n\nPDF reader with its own engine. It uses no network and collects no data.</string>
+    <string name="clave">Protected document</string>
+    <string name="clave_pide">Enter the password to open it.</string>
+    <string name="clave_mal">That password is wrong. Try again.</string>
+    <string name="aceptar">OK</string>
+    <string name="cancelar">Cancel</string>
+    <string name="cerrar">Close</string>
+    <string name="no_esta">The document is no longer where it was, or the app that has it won’t let it be read. Open it again from your files.</string>
+    <string name="no_vale">This file is not a PDF, or is too damaged to read.</string>
+    <string name="no_se_puede">Could not open it.</string>
+    <string name="no_se_comparte">The app that has this document won’t let it be shared from here.</string>
+</resources>
