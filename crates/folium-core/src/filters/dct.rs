@@ -54,6 +54,20 @@ struct Bits<'a> {
 impl Bits<'_> {
     #[inline]
     fn llena(&mut self) {
+        if self.n > 56 {
+            return;
+        }
+        if !self.marca && self.p + 8 <= self.d.len() {
+            let w = u64::from_be_bytes(self.d[self.p..self.p + 8].try_into().unwrap());
+            let z = !w;
+            if z.wrapping_sub(0x0101_0101_0101_0101) & !z & 0x8080_8080_8080_8080 == 0 {
+                let nb = (64 - self.n) & !7;
+                self.b |= (w >> (64 - nb)) << (64 - self.n - nb);
+                self.p += (nb >> 3) as usize;
+                self.n += nb;
+                return;
+            }
+        }
         while self.n <= 56 {
             let mut x = 0;
             if !self.marca {
@@ -169,6 +183,10 @@ pub fn medidas(d: &[u8]) -> Option<(usize, usize, usize)> {
 }
 
 pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
+    decode_interno(d, transform, true)
+}
+
+fn decode_interno(d: &[u8], transform: Option<i64>, en_linea: bool) -> Option<Jpeg> {
     let mut qt = [[16u16; 64]; 4];
     let mut dc: [Option<Box<Huff>>; 4] = Default::default();
     let mut ac: [Option<Box<Huff>>; 4] = Default::default();
@@ -271,7 +289,6 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
                 for c in comps.iter_mut() {
                     c.bw = mw * c.h;
                     c.bh = mh * c.v;
-                    c.co = vec![0; c.bw * c.bh * 64];
                 }
             }
             0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => return None,
@@ -302,6 +319,16 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
                 let t = &s[1 + 2 * ns..];
                 let (ss, se, ah, al) = (t[0] as usize, (t[1] as usize).min(63), t[2] >> 4, t[2] & 15);
                 let mut b = Bits { d, p, b: 0, n: 0, marca: false };
+                if en_linea && !prog && barridos == 0 && cs.len() == comps.len() && (cs.len() > 1 || (comps[0].h == 1 && comps[0].v == 1)) {
+                    let ycc = es_ycc(&comps, adobe, transform);
+                    let datos = decodifica_en_linea(&mut b, &mut comps, &cs, &qt, &dc, &ac, dri, (w, h, hm, vm), prec - 8, ycc);
+                    return Some(Jpeg { w, h, n: comps.len(), datos, adobe: adobe.is_some() });
+                }
+                for c in comps.iter_mut() {
+                    if c.co.is_empty() {
+                        c.co = vec![0; c.bw * c.bh * 64];
+                    }
+                }
                 let (ss, se) = if prog { (ss.min(63), se) } else { (0, 63) };
                 barrido(&mut b, &mut comps, &cs, &dc, &ac, prog, ss, se, ah as u32, al as u32, dri, (w, h, hm, vm));
                 p = b.p;
@@ -318,6 +345,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
     }
     let n = comps.len();
     let des = prec - 8;
+    let avx2 = hay_avx2();
     // cada componente a su plano
     let planos: Vec<(Vec<u8>, usize)> = comps
         .iter_mut()
@@ -329,12 +357,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
             let co = &c.co;
             let bw = c.bw;
             let tarea = |by0: usize, o: &mut [u8]| {
-                for (k, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
-                    for bx in 0..bw {
-                        let i = ((by0 + k) * bw + bx) * 64;
-                        idct(co[i..i + 64].try_into().unwrap(), q, &mut fila[bx * 8..], paso, des);
-                    }
-                }
+                idct_plano(co, by0, bw, q, o, paso, des, avx2);
             };
             let nh = if c.bw * c.bh > 2000 { crate::hilos() } else { 1 };
             if nh > 1 {
@@ -352,14 +375,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
             (o, paso)
         })
         .collect();
-    let ycc = match (n, adobe, transform) {
-        (3, Some(t), _) => t != 0,
-        (4, Some(t), _) => t == 2,
-        (3, None, Some(t)) => t != 0,
-        (4, None, Some(t)) => t != 0,
-        (3, None, None) => !(comps[0].id == b'R' && comps[1].id == b'G' && comps[2].id == b'B'),
-        _ => false,
-    };
+    let ycc = es_ycc(&comps, adobe, transform);
     let mut datos = vec![0u8; w * h * n];
     let comps = &comps;
     let planos = &planos;
@@ -371,49 +387,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
                 let c = &comps[i];
                 ampliar(&planos[i].0, planos[i].1, (w * c.h).div_ceil(hm), (h * c.v).div_ceil(vm), y, (hm, c.h), (vm, c.v), &mut tmp[i][..w]);
             }
-            match n {
-                1 => f.copy_from_slice(&tmp[0][..w]),
-                3 if ycc => {
-                    let (a, b, c) = (&tmp[0][..w], &tmp[1][..w], &tmp[2][..w]);
-                    const N: usize = 16;
-                    let mut t = [[0u8; N]; 3];
-                    for (((o, a), b), c) in f.chunks_mut(3 * N).zip(a.chunks(N)).zip(b.chunks(N)).zip(c.chunks(N)) {
-                        if a.len() == N {
-                            // de 16 en 16, con vectores
-                            let (a, b, c): (&[u8; N], &[u8; N], &[u8; N]) = (a.try_into().unwrap(), b.try_into().unwrap(), c.try_into().unwrap());
-                            let [r, g, z] = &mut t;
-                            for x in 0..N {
-                                (r[x], g[x], z[x]) = ycc_rgb(a[x], b[x], c[x]);
-                            }
-                            for (x, o) in o.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                                *o = [t[0][x], t[1][x], t[2][x]];
-                            }
-                        } else {
-                            for (x, o) in o.chunks_exact_mut(3).enumerate() {
-                                let (r, g, z) = ycc_rgb(a[x], b[x], c[x]);
-                                o.copy_from_slice(&[r, g, z]);
-                            }
-                        }
-                    }
-                }
-                4 if ycc => {
-                    for (x, o) in f.chunks_exact_mut(4).enumerate() {
-                        let (r, g, bl) = ycc_rgb(tmp[0][x], tmp[1][x], tmp[2][x]);
-                        // Adobe guarda la tinta invertida: el YCCK da ya los valores «invertidos» de CMY
-                        o[0] = 255 - r;
-                        o[1] = 255 - g;
-                        o[2] = 255 - bl;
-                        o[3] = tmp[3][x];
-                    }
-                }
-                _ => {
-                    for (x, o) in f.chunks_exact_mut(n).enumerate() {
-                        for i in 0..n {
-                            o[i] = tmp[i][x];
-                        }
-                    }
-                }
-            }
+            convierte_fila(n, w, ycc, &tmp, f);
         }
     };
     let nh = if w * h > 200_000 { crate::hilos() } else { 1 };
@@ -429,6 +403,324 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
         filas(0, &mut datos);
     }
     Some(Jpeg { w, h, n, datos, adobe: adobe.is_some() })
+}
+
+fn es_ycc(comps: &[Comp], adobe: Option<u8>, transform: Option<i64>) -> bool {
+    match (comps.len(), adobe, transform) {
+        (3, Some(t), _) => t != 0,
+        (4, Some(t), _) => t == 2,
+        (3, None, Some(t)) => t != 0,
+        (4, None, Some(t)) => t != 0,
+        (3, None, None) => !(comps[0].id == b'R' && comps[1].id == b'G' && comps[2].id == b'B'),
+        _ => false,
+    }
+}
+
+fn convierte_fila(n: usize, w: usize, ycc: bool, tmp: &[Vec<u8>], f: &mut [u8]) {
+    match n {
+        1 => f.copy_from_slice(&tmp[0][..w]),
+        3 if ycc => {
+            let (a, b, c) = (&tmp[0][..w], &tmp[1][..w], &tmp[2][..w]);
+            const N: usize = 16;
+            let mut t = [[0u8; N]; 3];
+            for (((o, a), b), c) in f.chunks_mut(3 * N).zip(a.chunks(N)).zip(b.chunks(N)).zip(c.chunks(N)) {
+                if a.len() == N {
+                    // de 16 en 16, con vectores
+                    let (a, b, c): (&[u8; N], &[u8; N], &[u8; N]) = (a.try_into().unwrap(), b.try_into().unwrap(), c.try_into().unwrap());
+                    let [r, g, z] = &mut t;
+                    for x in 0..N {
+                        (r[x], g[x], z[x]) = ycc_rgb(a[x], b[x], c[x]);
+                    }
+                    for (x, o) in o.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                        *o = [t[0][x], t[1][x], t[2][x]];
+                    }
+                } else {
+                    for (x, o) in o.chunks_exact_mut(3).enumerate() {
+                        let (r, g, z) = ycc_rgb(a[x], b[x], c[x]);
+                        o.copy_from_slice(&[r, g, z]);
+                    }
+                }
+            }
+        }
+        4 if ycc => {
+            for (x, o) in f.chunks_exact_mut(4).enumerate() {
+                let (r, g, bl) = ycc_rgb(tmp[0][x], tmp[1][x], tmp[2][x]);
+                // Adobe guarda la tinta invertida: el YCCK da ya los valores «invertidos» de CMY
+                o[0] = 255 - r;
+                o[1] = 255 - g;
+                o[2] = 255 - bl;
+                o[3] = tmp[3][x];
+            }
+        }
+        _ => {
+            for (x, o) in f.chunks_exact_mut(n).enumerate() {
+                for i in 0..n {
+                    o[i] = tmp[i][x];
+                }
+            }
+        }
+    }
+}
+
+/// Decodifica un JPEG secuencial de un solo barrido por tiras de filas de MCU, solapando Huffman con IDCT + conversión.
+#[allow(clippy::too_many_arguments)]
+fn decodifica_en_linea(
+    b: &mut Bits, comps: &mut [Comp], cs: &[usize], qt: &[[u16; 64]; 4], dc: &[Option<Box<Huff>>; 4], ac: &[Option<Box<Huff>>; 4], dri: usize,
+    (w, h, hm, vm): (usize, usize, usize, usize), des: u32, ycc: bool,
+) -> Vec<u8> {
+    let n = comps.len();
+    let mw = w.div_ceil(8 * hm);
+    let mh = h.div_ceil(8 * vm);
+    let mut datos = vec![0u8; w * h * n];
+    if mh == 0 || mw == 0 {
+        return datos;
+    }
+    let avx2 = hay_avx2();
+    let vacia = Box::new(Huff::new(&[0; 16], &[]));
+    let qs: Vec<[i32; 64]> = comps.iter().map(|c| std::array::from_fn(|i| qt[c.tq][i] as i32)).collect();
+    let bws: Vec<usize> = comps.iter().map(|c| c.bw).collect();
+    let chs: Vec<usize> = comps.iter().map(|c| c.h).collect();
+    let cvs: Vec<usize> = comps.iter().map(|c| c.v).collect();
+    let pasos: Vec<usize> = comps.iter().map(|c| c.bw * 8).collect();
+    let pws: Vec<usize> = comps.iter().map(|c| (w * c.h).div_ceil(hm)).collect();
+    let phs: Vec<usize> = comps.iter().map(|c| (h * c.v).div_ceil(vm)).collect();
+    let banda = if mw * mh > 2048 && crate::hilos() > 1 { 16 } else { 1 };
+    let ns = mh.div_ceil(banda);
+
+    let mut co_a: Vec<Vec<[i16; 64]>> = comps.iter().map(|c| vec![[0i16; 64]; c.bw * c.v * banda]).collect();
+    let mut co_b: Vec<Vec<[i16; 64]>> = if ns >= 2 && banda > 1 {
+        comps.iter().map(|c| vec![[0i16; 64]; c.bw * c.v * banda]).collect()
+    } else {
+        vec![]
+    };
+    let mut cur: Vec<Vec<u8>> = comps.iter().enumerate().map(|(i, c)| vec![128u8; pasos[i] * c.v * 8 * banda]).collect();
+    let mut sig: Vec<Vec<u8>> = comps.iter().enumerate().map(|(i, c)| vec![128u8; pasos[i] * c.v * 8 * banda]).collect();
+    let mut prev: Vec<Vec<u8>> = pasos.iter().map(|&p| vec![128u8; p]).collect();
+    let mut tmp: Vec<Vec<u8>> = vec![vec![0; w + 16]; n];
+    for c in comps.iter_mut() {
+        c.pred = 0;
+    }
+    let mut quedan = dri;
+    let mut acabado = false;
+
+    let lee_co = |b: &mut Bits, comps: &mut [Comp], quedan: &mut usize, acabado: &mut bool, nm: usize, co_tira: &mut [Vec<[i16; 64]>]| -> bool {
+        if *acabado {
+            return true;
+        }
+        for i in 0..n {
+            let len = bws[i] * cvs[i] * nm;
+            co_tira[i][..len].fill([0i16; 64]);
+        }
+        'filas: for ry in 0..nm {
+            for mx in 0..mw {
+                if dri > 0 && *quedan == 0 {
+                    if !salta_reinicio(b) {
+                        *acabado = true;
+                        break 'filas;
+                    }
+                    *quedan = dri;
+                    for c in comps.iter_mut() {
+                        c.pred = 0;
+                    }
+                }
+                *quedan = quedan.wrapping_sub(1);
+                if b.marca && b.n == 0 && dri == 0 {
+                    *acabado = true;
+                    break 'filas;
+                }
+                for &i in cs {
+                    let c = &mut comps[i];
+                    let hd = dc[c.dc].as_ref().unwrap_or(&vacia);
+                    let ha = ac[c.ac].as_ref().unwrap_or(&vacia);
+                    let bw = c.bw;
+                    let (ch, cv) = (c.h, c.v);
+                    let base_v = ry * cv;
+                    for v in 0..cv {
+                        for u in 0..ch {
+                            let bl = &mut co_tira[i][(base_v + v) * bw + mx * ch + u];
+                            let t = b.huff(hd) as u32 & 15;
+                            c.pred = c.pred.wrapping_add(b.ext(t));
+                            bl[0] = c.pred as i16;
+                            let mut k = 1;
+                            while k < 64 {
+                                let rs = b.huff(ha);
+                                let (r, s) = ((rs >> 4) as usize, (rs & 15) as u32);
+                                if s == 0 {
+                                    if r != 15 {
+                                        break;
+                                    }
+                                    k += 16;
+                                    continue;
+                                }
+                                k += r;
+                                let val = b.ext(s);
+                                if k > 63 {
+                                    break;
+                                }
+                                bl[ZZ[k] as usize] = val as i16;
+                                k += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    };
+
+    let corre_idct = |co_tira: &[Vec<[i16; 64]>], nm: usize, vacio: bool, dest: &mut [Vec<u8>]| {
+        for i in 0..n {
+            let len_o = pasos[i] * cvs[i] * 8 * nm;
+            if vacio {
+                dest[i][..len_o].fill(128);
+            } else {
+                let len_c = bws[i] * cvs[i] * nm;
+                idct_tira(&co_tira[i][..len_c], bws[i], &qs[i], &mut dest[i][..len_o], pasos[i], des, avx2);
+            }
+        }
+    };
+
+    let emite_tira = |my0: usize, nm: usize, prev: &[Vec<u8>], cur: &[Vec<u8>], sig: &[Vec<u8>], tmp: &mut [Vec<u8>], sal: &mut [u8]| {
+        let y0 = my0 * 8 * vm;
+        let y1 = ((my0 + nm) * 8 * vm).min(h);
+        for (k, fila_sal) in sal.chunks_exact_mut(w * n).enumerate().take(y1 - y0) {
+            let y = y0 + k;
+            for i in 0..n {
+                let (ch, cv) = (chs[i], cvs[i]);
+                let paso = pasos[i];
+                let ph = phs[i];
+                let base = my0 * 8 * cv;
+                let fin = (my0 + nm) * 8 * cv;
+                let fila_de = |req: usize| -> &[u8] {
+                    let r = req.min(ph - 1);
+                    if r < base {
+                        &prev[i]
+                    } else if r >= fin {
+                        &sig[i][..paso]
+                    } else {
+                        &cur[i][(r - base) * paso..][..paso]
+                    }
+                };
+                ampliar_fila(fila_de, paso, pws[i], y, (hm, ch), (vm, cv), &mut tmp[i][..w]);
+            }
+            convierte_fila(n, w, ycc, tmp, fila_sal);
+        }
+    };
+
+    let nm0 = mh.min(banda);
+    let v0 = lee_co(b, comps, &mut quedan, &mut acabado, nm0, &mut co_a);
+    corre_idct(&co_a, nm0, v0, &mut cur);
+    if ns == 1 {
+        emite_tira(0, nm0, &prev, &cur, &cur, &mut tmp, &mut datos);
+        return datos;
+    }
+
+    if banda == 1 {
+        for my in 0..mh {
+            if my + 1 < mh {
+                let v = lee_co(b, comps, &mut quedan, &mut acabado, 1, &mut co_a);
+                corre_idct(&co_a, 1, v, &mut sig);
+            }
+            let y0 = my * 8 * vm;
+            let y1 = ((my + 1) * 8 * vm).min(h);
+            emite_tira(my, 1, &prev, &cur, &sig, &mut tmp, &mut datos[y0 * w * n..y1 * w * n]);
+            if my + 1 < mh {
+                for i in 0..n {
+                    let paso = pasos[i];
+                    let ultima = (8 * cvs[i] - 1) * paso;
+                    prev[i].copy_from_slice(&cur[i][ultima..ultima + paso]);
+                }
+                std::mem::swap(&mut cur, &mut sig);
+            }
+        }
+        return datos;
+    }
+
+    // Pipeline por tiras de `banda` filas de MCU: mientras el hilo principal hace Huffman de la tira s+1,
+    // el hilo auxiliar hace IDCT de s y emite s-1. Si no se puede crear hilo, se ejecuta en línea.
+    let mut nm_a = (mh - banda).min(banda);
+    let mut vac_a = lee_co(b, comps, &mut quedan, &mut acabado, nm_a, &mut co_a);
+    for s in 1..ns {
+        let my0_p = (s - 1) * banda;
+        let y0_p = my0_p * 8 * vm;
+        let y1_p = ((my0_p + banda) * 8 * vm).min(h);
+        let sal_p = &mut datos[y0_p * w * n..y1_p * w * n];
+        let hay_sig = s + 1 < ns;
+        let nm_b = if hay_sig { (mh - (s + 1) * banda).min(banda) } else { 0 };
+        let mut vac_b = false;
+
+        let mut hecho = false;
+        if hay_sig {
+            std::thread::scope(|sc| {
+                let sig_m = &mut sig;
+                let prev_m = &mut prev;
+                let tmp_m = &mut tmp;
+                let sal_m = &mut *sal_p;
+                let co_ref = &co_a;
+                let cur_ref = &cur;
+                let pasos_ref = &pasos;
+                let cvs_ref = &cvs;
+                let corre_idct_ref = &corre_idct;
+                let emite_tira_ref = &emite_tira;
+                if std::thread::Builder::new()
+                    .spawn_scoped(sc, move || {
+                        corre_idct_ref(co_ref, nm_a, vac_a, sig_m);
+                        emite_tira_ref(my0_p, banda, prev_m, cur_ref, sig_m, tmp_m, sal_m);
+                        for i in 0..n {
+                            let paso = pasos_ref[i];
+                            let ultima = (8 * cvs_ref[i] * banda - 1) * paso;
+                            prev_m[i].copy_from_slice(&cur_ref[i][ultima..ultima + paso]);
+                        }
+                    })
+                    .is_ok()
+                {
+                    hecho = true;
+                    vac_b = lee_co(b, comps, &mut quedan, &mut acabado, nm_b, &mut co_b);
+                }
+            });
+        }
+        if !hecho {
+            corre_idct(&co_a, nm_a, vac_a, &mut sig);
+            emite_tira(my0_p, banda, &prev, &cur, &sig, &mut tmp, sal_p);
+            for i in 0..n {
+                let paso = pasos[i];
+                let ultima = (8 * cvs[i] * banda - 1) * paso;
+                prev[i].copy_from_slice(&cur[i][ultima..ultima + paso]);
+            }
+            if hay_sig {
+                vac_b = lee_co(b, comps, &mut quedan, &mut acabado, nm_b, &mut co_b);
+            }
+        }
+        std::mem::swap(&mut cur, &mut sig);
+        std::mem::swap(&mut co_a, &mut co_b);
+        nm_a = nm_b;
+        vac_a = vac_b;
+    }
+    let ult = (ns - 1) * banda;
+    let nm_u = mh - ult;
+    let y0_u = ult * 8 * vm;
+    emite_tira(ult, nm_u, &prev, &cur, &cur, &mut tmp, &mut datos[y0_u * w * n..]);
+    datos
+}
+
+fn salta_reinicio(b: &mut Bits) -> bool {
+    b.b = 0;
+    b.n = 0;
+    b.marca = false;
+    let mut q = b.p;
+    loop {
+        match (b.d.get(q), b.d.get(q + 1)) {
+            (Some(0xff), Some(0xd0..=0xd7)) => {
+                b.p = q + 2;
+                return true;
+            }
+            (Some(0xff), Some(0 | 0xff)) | (Some(_), Some(_)) if !(b.d[q] == 0xff && !matches!(b.d[q + 1], 0 | 0xff)) => q += 1,
+            _ => {
+                b.p = q;
+                return false;
+            }
+        }
+    }
 }
 
 /// El alto, cuando la cabecera dice 0, viene en un segmento DNL detrás del primer barrido.
@@ -449,8 +741,13 @@ fn ycc_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
 /// La fila `y` de un plano submuestreado, interpolada como libjpeg («fancy upsampling») si es la mitad.
 #[allow(clippy::too_many_arguments)]
 fn ampliar(pl: &[u8], paso: usize, pw: usize, ph: usize, y: usize, (hm, ch): (usize, usize), (vm, cv): (usize, usize), o: &mut [u8]) {
-    let w = o.len();
     let fila = |y: usize| &pl[y.min(ph - 1) * paso..][..paso];
+    ampliar_fila(fila, paso, pw, y, (hm, ch), (vm, cv), o);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ampliar_fila<'a>(fila: impl Fn(usize) -> &'a [u8], paso: usize, pw: usize, y: usize, (hm, ch): (usize, usize), (vm, cv): (usize, usize), o: &mut [u8]) {
+    let w = o.len();
     if vm == cv && hm == ch {
         o.copy_from_slice(&fila(y)[..w]);
         return;
@@ -700,21 +997,67 @@ fn refina(b: &mut Bits, bl: &mut [i16; 64], ha: &Huff, ss: usize, se: usize, al:
     }
 }
 
-/// La IDCT entera exacta de libjpeg (jidctint).
 #[inline]
-fn idct(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
+fn hay_avx2() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
+        is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// La IDCT entera exacta de libjpeg (jidctint), sobre un plano completo de bloques.
+#[allow(clippy::too_many_arguments)]
+fn idct_plano(co: &[i16], by0: usize, bw: usize, q: &[i32; 64], o: &mut [u8], paso: usize, des: u32, avx2: bool) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2 {
         #[target_feature(enable = "avx2")]
-        fn con_avx2(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
-            idct_(c, q, o, paso, des)
+        fn con_avx2(co: &[i16], by0: usize, bw: usize, q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
+            for (k, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
+                for bx in 0..bw {
+                    let i = ((by0 + k) * bw + bx) * 64;
+                    idct_(co[i..i + 64].try_into().unwrap(), q, &mut fila[bx * 8..], paso, des);
+                }
+            }
         }
-        if is_x86_feature_detected!("avx2") {
-            // SAFETY: se acaba de comprobar
-            return unsafe { con_avx2(c, q, o, paso, des) };
+        // SAFETY: `avx2` se ha comprobado con `is_x86_feature_detected!("avx2")`
+        return unsafe { con_avx2(co, by0, bw, q, o, paso, des) };
+    }
+    let _ = avx2;
+    for (k, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
+        for bx in 0..bw {
+            let i = ((by0 + k) * bw + bx) * 64;
+            idct_(co[i..i + 64].try_into().unwrap(), q, &mut fila[bx * 8..], paso, des);
         }
     }
-    idct_(c, q, o, paso, des)
+}
+
+/// La IDCT entera exacta de libjpeg (jidctint), sobre una tira de bloques de una fila de MCU.
+fn idct_tira(co: &[[i16; 64]], bw: usize, q: &[i32; 64], o: &mut [u8], paso: usize, des: u32, avx2: bool) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2 {
+        #[target_feature(enable = "avx2")]
+        fn con_avx2(co: &[[i16; 64]], bw: usize, q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
+            for (v, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
+                let row = &co[v * bw..(v + 1) * bw];
+                for (bx, bl) in row.iter().enumerate() {
+                    idct_(bl, q, &mut fila[bx * 8..], paso, des);
+                }
+            }
+        }
+        // SAFETY: `avx2` se ha comprobado con `is_x86_feature_detected!("avx2")`
+        return unsafe { con_avx2(co, bw, q, o, paso, des) };
+    }
+    let _ = avx2;
+    for (v, fila) in o.chunks_exact_mut(paso * 8).enumerate() {
+        let row = &co[v * bw..(v + 1) * bw];
+        for (bx, bl) in row.iter().enumerate() {
+            idct_(bl, q, &mut fila[bx * 8..], paso, des);
+        }
+    }
 }
 #[inline(always)]
 fn idct_(c: &[i16; 64], q: &[i32; 64], o: &mut [u8], paso: usize, des: u32) {
@@ -790,3 +1133,120 @@ fn mariposa(v: &mut [V8; 8], f: &[i32; 12], s: u32) {
         v[7 - i] = std::array::from_fn(|k| a[i][k].wrapping_sub(b[i][k]).wrapping_add(r) >> s);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Construye un JPEG secuencial válido con tabla Huffman simple y coeficientes pseudoaleatorios (DC+AC).
+    fn jpeg_prueba(w: usize, h: usize, comps: &[(u8, u8, u8)], truncar: Option<usize>) -> Vec<u8> {
+        let mut out = vec![0xff, 0xd8]; // SOI
+        // DQT (tabla 0)
+        out.extend_from_slice(&[0xff, 0xdb, 0x00, 0x43, 0x00]);
+        for k in 0..64 {
+            out.push(((k % 7) + 4) as u8);
+        }
+        // SOF0
+        let sof_len = (8 + 3 * comps.len()) as u16;
+        out.extend_from_slice(&[0xff, 0xc0]);
+        out.extend_from_slice(&sof_len.to_be_bytes());
+        out.push(8);
+        out.extend_from_slice(&(h as u16).to_be_bytes());
+        out.extend_from_slice(&(w as u16).to_be_bytes());
+        out.push(comps.len() as u8);
+        for &(id, sh, sv) in comps {
+            out.extend_from_slice(&[id, (sh << 4) | sv, 0]);
+        }
+        // DHT DC 0: 16 símbolos de 4 bits (0..15)
+        out.extend_from_slice(&[0xff, 0xc4, 0x00, 35, 0x00]);
+        out.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for s in 0..16u8 {
+            out.push(s);
+        }
+        // DHT AC 0: 0x00 (EOB, 1 bit '0'), 0x01 (run=0, size=1, 2 bits '10'), 0x11 (run=1, size=1, 2 bits '11')
+        out.extend_from_slice(&[0xff, 0xc4, 0x00, 22, 0x10]);
+        out.extend_from_slice(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&[0x00, 0x01, 0x11]);
+        // SOS
+        let sos_len = (6 + 2 * comps.len()) as u16;
+        out.extend_from_slice(&[0xff, 0xda]);
+        out.extend_from_slice(&sos_len.to_be_bytes());
+        out.push(comps.len() as u8);
+        for &(id, _, _) in comps {
+            out.extend_from_slice(&[id, 0x00]);
+        }
+        out.extend_from_slice(&[0x00, 0x3f, 0x00]);
+
+        // Flujo de bits determinista con coeficientes DC y AC variados
+        let mut bitbuf = 0u32;
+        let mut nbits = 0u32;
+        let mut scan = Vec::new();
+        let mut emit = |val: u32, len: u32| {
+            bitbuf = (bitbuf << len) | (val & ((1 << len) - 1));
+            nbits += len;
+            while nbits >= 8 {
+                nbits -= 8;
+                let byte = ((bitbuf >> nbits) & 0xff) as u8;
+                scan.push(byte);
+                if byte == 0xff {
+                    scan.push(0x00);
+                }
+            }
+        };
+        let hm = comps.iter().map(|c| c.1 as usize).max().unwrap();
+        let vm = comps.iter().map(|c| c.2 as usize).max().unwrap();
+        let mw = w.div_ceil(8 * hm);
+        let mh = h.div_ceil(8 * vm);
+        let mut rng = 0x1234_5678u32;
+        for _ in 0..mh * mw {
+            for &(_, sh, sv) in comps {
+                for _ in 0..(sh as usize * sv as usize) {
+                    rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                    // DC size=3 (símbolo 3 en 4 bits = 0011) + 3 bits de valor
+                    emit(3, 4);
+                    emit((rng >> 24) & 7, 3);
+                    // 2 coeficientes AC + EOB
+                    emit(0b10, 2); // 0x01
+                    emit((rng >> 20) & 1, 1);
+                    emit(0b11, 2); // 0x11
+                    emit((rng >> 19) & 1, 1);
+                    emit(0b0, 1); // EOB
+                }
+            }
+        }
+        drop(emit);
+        if nbits > 0 {
+            let byte = (((bitbuf << (8 - nbits)) | ((1 << (8 - nbits)) - 1)) & 0xff) as u8;
+            scan.push(byte);
+            if byte == 0xff {
+                scan.push(0x00);
+            }
+        }
+        if let Some(lim) = truncar {
+            scan.truncate(lim.min(scan.len()));
+        }
+        out.extend_from_slice(&scan);
+        out.extend_from_slice(&[0xff, 0xd9]); // EOI
+        out
+    }
+
+    #[test]
+    fn en_linea_identico_a_planos() {
+        let casos: &[(usize, usize, &[(u8, u8, u8)], Option<usize>)] = &[
+            (37, 29, &[(1, 2, 2), (2, 1, 1), (3, 1, 1)], None), // 4:2:0 impar, varias filas MCU
+            (37, 29, &[(1, 2, 1), (2, 1, 1), (3, 1, 1)], None), // 4:2:2 impar
+            (37, 29, &[(1, 1, 1), (2, 1, 1), (3, 1, 1)], None), // 4:4:4 impar
+            (25, 19, &[(1, 1, 1)], None),                       // gris
+            (37, 29, &[(1, 2, 2), (2, 1, 1), (3, 1, 1)], Some(18)), // truncado
+            (533, 521, &[(1, 2, 2), (2, 1, 1), (3, 1, 1)], None),   // grande (>2048 MCU, pipeline banda=16)
+        ];
+        for &(w, h, comps, trunc) in casos {
+            let jpg = jpeg_prueba(w, h, comps, trunc);
+            let a = decode_interno(&jpg, None, true).expect("streaming");
+            let b = decode_interno(&jpg, None, false).expect("planos");
+            assert_eq!((a.w, a.h, a.n), (b.w, b.h, b.n));
+            assert_eq!(a.datos, b.datos, "diferencia en {w}x{h} comps={comps:?} trunc={trunc:?}");
+        }
+    }
+}
+
