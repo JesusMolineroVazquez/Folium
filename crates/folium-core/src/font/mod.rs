@@ -177,8 +177,12 @@ fn descriptor(doc: &Doc, d: &Dict, nombre: String) -> Desc {
     }
     let l = nombre.to_ascii_lowercase();
     let flags = doc.at(&fd, "Flags").int().unwrap_or(if hay.is_none() { 0 } else { NO_SIMBOLICA });
-    let peso = doc.at(&fd, "FontWeight").num().unwrap_or(400.0);
-    let negrita = ["bold", "black", "heavy", "demi"].iter().any(|k| l.contains(k)) || flags & NEGRITA != 0 || peso >= 600.0 || doc.at(&fd, "StemV").num().unwrap_or(0.0) >= 140.0;
+    let peso = doc.at(&fd, "FontWeight").num().filter(|p| *p >= 100.0);
+    let grueso = match peso {
+        Some(p) => p >= 600.0,
+        None => doc.at(&fd, "StemV").num().unwrap_or(0.0) >= 140.0,
+    };
+    let negrita = ["bold", "black", "heavy", "demi"].iter().any(|k| l.contains(k)) || flags & NEGRITA != 0 || grueso;
     let cursiva = ["italic", "oblique", "slanted", "kursiv"].iter().any(|k| l.contains(k)) || l.ends_with("-it") || flags & CURSIVA != 0 || doc.at(&fd, "ItalicAngle").num().unwrap_or(0.0).abs() > 0.5;
     Desc { flags, nombre, prog, falta: doc.at(&fd, "MissingWidth").num().unwrap_or(0.0), negrita, cursiva }
 }
@@ -356,7 +360,39 @@ impl Fuente {
         Some(v)
     }
 
+    /// Fuentes chinas de Windows sin incrustar, con el nombre en GBK: los códigos también lo están, de dos en dos bytes.
+    fn en_gbk(&self, doc: &Doc, d: &Dict) -> bool {
+        // 黑体, 宋体, 楷体, 仿宋, 隶书, 幼圆
+        const NOMBRES: [&[u8]; 6] = [b"\xba\xda\xcc\xe5", b"\xcb\xce\xcc\xe5", b"\xbf\xac\xcc\xe5", b"\xb7\xc2\xcb\xce", b"\xc1\xa5\xca\xe9", b"\xd3\xd7\xd4\xb2"];
+        let o = doc.at(d, "BaseFont");
+        let Some(n) = o.as_name() else { return false };
+        let fd = doc.at(d, "FontDescriptor");
+        let trae = fd.as_dict().is_some_and(|f| ["FontFile", "FontFile2", "FontFile3"].iter().any(|k| f.has(k)));
+        !trae && NOMBRES.iter().any(|x| n.windows(x.len()).any(|w| w == *x))
+    }
+    fn gbk(&mut self, doc: &Doc, d: &Dict) -> bool {
+        let (Some(cmap), Some(uni)) = (CMap::conocido("GBK-EUC-H"), cmap::cid_a_unicode("GB1")) else { return false };
+        let Some(p) = sistema::cjk("GB1", false) else { return false };
+        let o = match &p {
+            Prog::Tt(t) => t.unicode().unwrap_or(usize::MAX),
+            _ => usize::MAX,
+        };
+        let an = Self::anchos(doc, d, 0.0);
+        let mut anchos = HashMap::new();
+        for c in 0x20..0x7Fu32 {
+            if let (Some(Some(w)), Some(cid)) = (an.as_ref().map(|a| a[c as usize]), cmap.cid(c, 1)) {
+                anchos.insert(cid, w as f32);
+            }
+        }
+        self.prog = p;
+        self.modo = Modo::Compuesta(Box::new(Cid { cmap, a_gid: AGid::Unicode(Some(uni), o), anchos, dw: 1000.0, w2: HashMap::new(), dw2: (880.0, -1000.0), repuesto: true }));
+        true
+    }
+
     fn simple(&mut self, doc: &Doc, d: &Dict, nombre: String, dice_tt: bool) {
+        if self.en_gbk(doc, d) && self.gbk(doc, d) {
+            return;
+        }
         let mut ds = descriptor(doc, d, nombre);
         let (base, dif, hay_dif) = Self::codificacion(doc, d);
         let anchos = Self::anchos(doc, d, ds.falta);
@@ -366,7 +402,9 @@ impl Fuente {
         let prog = match ds.prog.take() {
             Some(p) => p,
             None => {
-                let sis = if seguro { None } else { sistema::por_nombre(&ds.nombre) };
+                let l = ds.nombre.to_ascii_lowercase();
+                let rara = ["narrow", "condensed", "black", "light", "medium", "unicode", "rounded"].iter().any(|k| l.contains(k));
+                let sis = if seguro && !rara { None } else { sistema::por_nombre(&ds.nombre) };
                 sis.unwrap_or_else(|| de_casa(fam, ds.negrita, ds.cursiva))
             }
         };
@@ -377,7 +415,7 @@ impl Fuente {
             Some(match fam {
                 Familia::Simbolo => cod::SIMBOLO,
                 Familia::Dingbats => cod::DINGBATS,
-                _ if dice_tt => cod::WIN,
+                _ if dice_tt && ds.flags & NO_SIMBOLICA == 0 => cod::WIN,
                 _ => cod::STD,
             })
         });
@@ -534,15 +572,15 @@ impl Fuente {
                         k = t.busca(o, u);
                     }
                 }
-                if k == 0 {
-                    if let Some(o) = ms_uni.filter(|_| u.is_none()).or(ms_sim) {
-                        k = sim(o, c);
-                    }
-                }
                 if k == 0 && u.is_none() {
                     // `gid123`, `g45`: el número del glifo
                     if let Some(x) = cod::numero(n.as_bytes()).filter(|x| (*x as usize) < t.n && (n.starts_with('g') || n.starts_with("cid") || n.starts_with("glyph"))) {
                         k = x;
+                    }
+                }
+                if k == 0 {
+                    if let Some(o) = ms_uni.filter(|_| u.is_none()).or(ms_sim) {
+                        k = sim(o, c);
                     }
                 }
                 g[c] = k;
@@ -585,7 +623,7 @@ impl Fuente {
     }
 
     fn tipo3(&mut self, doc: &Doc, d: &Dict) {
-        let (_, dif, _) = Self::codificacion(doc, d);
+        let (base, dif, _) = Self::codificacion(doc, d);
         let cp = doc.at(d, "CharProcs");
         let cp = cp.as_dict().cloned().unwrap_or_default();
         let m = doc.nums(&doc.at(d, "FontMatrix")).and_then(|v| M::de(&v)).unwrap_or(M::new(0.001, 0.0, 0.0, 0.001, 0.0, 0.0));
@@ -596,7 +634,7 @@ impl Fuente {
             let_[c].cod = c as u32;
             let_[c].gid = c as u32;
             let_[c].ancho = m.vec(an[c].unwrap_or(0.0), 0.0).0;
-            if let Some(n) = &dif[c] {
+            if let Some(n) = dif[c].as_deref().or(base.map(|b| cod::tabla(b)[c])) {
                 if let Some(s) = doc.at(&cp, n).as_stream() {
                     procs.insert(c as u8, s.clone());
                 }
@@ -632,7 +670,7 @@ impl Fuente {
             Some(p) => {
                 self.prog = p;
                 match (&self.prog, mapa.as_stream()) {
-                    (_, Some(s)) if tipo2 => AGid::Tabla(doc.stream(s)),
+                    (_, Some(s)) if tipo2 || !matches!(&self.prog, Prog::Cff(c) if c.cid) => AGid::Tabla(doc.stream(s)),
                     (Prog::Cff(c), _) if c.cid && !tipo2 => AGid::Cff,
                     (Prog::Cff(c), _) if c.cid => AGid::Cff,
                     _ => AGid::Igual,

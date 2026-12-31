@@ -447,6 +447,20 @@ fn hash_r6(pass: &[u8], sal: &[u8], u: &[u8], r: i64) -> Vec<u8> {
 impl Crypt {
     /// Prueba la contraseña como de usuario y como de propietario.
     pub fn new(enc: &Dict, id0: &[u8], pass: &[u8]) -> Result<Crypt, String> {
+        // si solo van cifrados los adjuntos, el documento se abre sin contraseña
+        let abierto = enc.get("V").int().unwrap_or(0) >= 4 && {
+            let libre = |k: &str| match enc.get(k).as_name() {
+                None | Some(b"Identity") => true,
+                Some(n) => enc.get("CF").as_dict().and_then(|c| c.get_b(n).as_dict()).is_some_and(|f| f.get("AuthEvent").is_name("EFOpen") || f.get("CFM").is_name("None")),
+            };
+            libre("StmF") && libre("StrF")
+        };
+        match Self::abre(enc, id0, pass) {
+            Err(_) if abierto => Ok(Crypt { clave: vec![0; 16], stm: Method::None, str_: Method::None, filtros: vec![], cifra_metadatos: false }),
+            r => r,
+        }
+    }
+    fn abre(enc: &Dict, id0: &[u8], pass: &[u8]) -> Result<Crypt, String> {
         let v = enc.get("V").int().unwrap_or(0);
         let r = enc.get("R").int().unwrap_or(2);
         let o = enc.get("O").as_str().unwrap_or(&[]).to_vec();

@@ -169,6 +169,10 @@ impl Ref {
                 r.smask = Self::rec(doc, m, &Obj::Null, true, 1).map(Arc::new);
             }
             match doc.at(d, "Mask") {
+                // una máscara que no dice ImageMask es un gris cualquiera: vale como máscara blanda
+                Obj::Stream(m) if r.smask.is_none() && m.dict.has("ColorSpace") && !doc.at2(&m.dict, "ImageMask", "IM").bool().unwrap_or(false) => {
+                    r.smask = Self::rec(doc, &m, &Obj::Null, true, 1).map(Arc::new)
+                }
                 Obj::Stream(m) if r.smask.is_none() => r.mascara = Self::rec(doc, &m, &Obj::Null, true, 2).map(Arc::new),
                 Obj::Array(v) if r.smask.is_none() => r.clave = Some(v.iter().map(|o| doc.resolve(o).num().unwrap_or(0.0) as i64).collect()),
                 _ => {}
@@ -285,7 +289,7 @@ impl Ref {
                     }
                     None => return (Imagen { red: (1, 1), n: 1, ..Default::default() }, None),
                 },
-                b"JPXDecode" => match jpx::decode(&b) {
+                b"JPXDecode" => match jpx::decode(&b, matches!(cs.as_deref(), Some(Cs::Indexado { .. }))) {
                     Ok(j) => {
                         (w, h, bpc) = (j.w, j.h, 8);
                         let nt = j.canales.len();

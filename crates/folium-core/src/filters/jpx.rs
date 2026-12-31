@@ -245,7 +245,8 @@ struct TComp {
     res: Vec<Res>,
 }
 
-pub fn decode(d: &[u8]) -> R<Jpx> {
+/// Con `indices`, si lleva paleta se devuelven los índices sin traducir (el PDF ya trae la suya).
+pub fn decode(d: &[u8], indices: bool) -> R<Jpx> {
     let mut paleta: Option<(Vec<Vec<i32>>, Vec<u32>)> = None;
     let mut cmap: Vec<(usize, bool, usize)> = vec![];
     let mut cdef: Vec<(usize, usize, usize)> = vec![];
@@ -335,7 +336,7 @@ pub fn decode(d: &[u8]) -> R<Jpx> {
         }
     };
     let mut im = codestream(cs)?;
-    if let Some((pal, bits)) = paleta {
+    if let Some((pal, bits)) = paleta.filter(|_| !indices) {
         let m: Vec<(usize, bool, usize)> = if cmap.is_empty() { (0..pal.len()).map(|i| (0, true, i)).collect() } else { cmap };
         let mut c2 = vec![];
         let mut b2 = vec![];

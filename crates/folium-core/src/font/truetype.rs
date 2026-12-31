@@ -66,7 +66,8 @@ impl TrueType {
             f.loca_largo = i16_(&head, 50) != 0;
         }
         if f.upem < 1.0 {
-            f.upem = 1000.0;
+            // tablas descolocadas: no hay fuente que valga
+            return None;
         }
         let loca = f.t(b"loca").len();
         f.n = u16_(f.t(b"maxp"), 4);
@@ -77,7 +78,8 @@ impl TrueType {
         // hay subconjuntos cuyo `head` miente sobre el tamaño de los índices
         if loca > 0 {
             let largo = f.loca_largo;
-            if largo && por_loca(true) + 1 < f.n && por_loca(false) >= f.n {
+            let crece = |l: &[u8]| (1..=f.n.min(64)).all(|i| 4 * i + 4 > l.len() || u32_(l, 4 * i) >= u32_(l, 4 * i - 4));
+            if largo && por_loca(true) + 1 < f.n && por_loca(false) >= f.n && !crece(f.t(b"loca")) {
                 f.loca_largo = false;
             } else if !largo && por_loca(true) >= f.n && {
                 // en formato corto crecería siempre; si no lo hace, es largo
@@ -278,9 +280,11 @@ impl TrueType {
             (2 * u16_(l, 2 * g), if 2 * g + 4 > l.len() { usize::MAX } else { 2 * u16_(l, 2 * g + 2) })
         };
         let t = self.t(b"glyf");
-        if a >= t.len() || b <= a {
+        if a >= t.len() || b == a {
             return None;
         }
+        // hay subconjuntos con los glifos desordenados: entonces no se sabe dónde acaba
+        let b = if b < a { usize::MAX } else { b };
         Some(&t[a..b.min(t.len())])
     }
     pub fn contorno(&self, g: u32) -> Path {

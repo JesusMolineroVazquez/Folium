@@ -287,39 +287,41 @@ impl TablaIcc {
     }
 }
 
-/// CMYK sin perfil: interpola entre los colores de las 16 combinaciones de tintas de imprenta.
-#[inline]
+/// CMYK sin perfil: 9 niveles de cada tinta (tabla tomada de PDFium, la de imprenta de siempre) y lo de en medio, interpolado.
 pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgb {
-    let (c, m, y, k) = (c.clamp(0.0, 1.0), m.clamp(0.0, 1.0), y.clamp(0.0, 1.0), k.clamp(0.0, 1.0));
-    let (c1, m1, y1, k1) = (1.0 - c, 1.0 - m, 1.0 - y, 1.0 - k);
-    let mut r = 0.0;
-    let mut g = 0.0;
-    let mut b = 0.0;
-    let mut s = |x: f32, v: [f32; 3]| {
-        r += x * v[0];
-        g += x * v[1];
-        b += x * v[2];
-    };
-    let a = c1 * m1;
-    s(a * y1 * k1, [1.0, 1.0, 1.0]);
-    s(a * y1 * k, [0.1373, 0.1216, 0.1255]);
-    s(a * y * k1, [1.0, 0.9490, 0.0]);
-    s(a * y * k, [0.1098, 0.1020, 0.0]);
-    let a = c1 * m;
-    s(a * y1 * k1, [0.9255, 0.0, 0.5490]);
-    s(a * y1 * k, [0.1412, 0.0, 0.0]);
-    s(a * y * k1, [0.9294, 0.1098, 0.1412]);
-    s(a * y * k, [0.1333, 0.0, 0.0]);
-    let a = c * m1;
-    s(a * y1 * k1, [0.0, 0.6784, 0.9373]);
-    s(a * y1 * k, [0.0, 0.0588, 0.1412]);
-    s(a * y * k1, [0.0, 0.6510, 0.3137]);
-    s(a * y * k, [0.0, 0.0745, 0.0]);
-    let a = c * m;
-    s(a * y1 * k1, [0.1804, 0.1922, 0.5725]);
-    s(a * y1 * k, [0.0, 0.0, 0.0078]);
-    s(a * y * k1, [0.2118, 0.2119, 0.2235]);
-    [r.min(1.0), g.min(1.0), b.min(1.0)]
+    static T: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
+    let t = T.get_or_init(|| {
+        let b = crate::filters::flate::zlib(include_bytes!("../datos/cmyk.bin.z"), 1 << 16);
+        b.chunks_exact(3).map(|p| [p[0], p[1], p[2]].map(|x| x as f32 / 255.0)).collect()
+    });
+    if k >= 1.0 && c <= 0.0 && m <= 0.0 && y <= 0.0 {
+        return t[8];
+    }
+    let mut i = 0;
+    let mut f = [(0.0f32, 0usize); 4];
+    for (x, (f, paso)) in [c, m, y, k].into_iter().zip(f.iter_mut().zip([729, 81, 9, 1])) {
+        let x = x.clamp(0.0, 1.0) * 8.0;
+        let e = (x as usize).min(7);
+        i += e * paso;
+        *f = (x - e as f32, paso);
+    }
+    // de mayor a menor parte: así bastan cinco puntos en vez de dieciséis
+    f.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let mut o = [0.0; 3];
+    let mut ant = 1.0;
+    for (x, paso) in f {
+        let p = t[i];
+        for j in 0..3 {
+            o[j] += (ant - x) * p[j];
+        }
+        ant = x;
+        i += paso;
+    }
+    let p = t[i];
+    for j in 0..3 {
+        o[j] += ant * p[j];
+    }
+    o
 }
 
 impl Cs {

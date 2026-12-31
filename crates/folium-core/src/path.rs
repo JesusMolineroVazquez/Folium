@@ -70,7 +70,7 @@ impl Tz<'_> {
     /// Si es un solo rectángulo derecho, cuál.
     pub fn como_rect(&self) -> Option<Rect> {
         let n = self.p.len();
-        if !(4..=5).contains(&n) || self.ops[0] != MUEVE || self.ops[1..n].iter().any(|o| *o != LINEA) {
+        if !(4..=5).contains(&n) || self.ops.len() < n || self.ops[0] != MUEVE || self.ops[1..n].iter().any(|o| *o != LINEA) {
             return None;
         }
         if self.ops.len() > n + 1 || (self.ops.len() == n + 1 && self.ops[n] != CIERRA) {

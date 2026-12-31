@@ -102,11 +102,13 @@ def codificaciones():
             u = 0x2022
         win.append(".notdef" if i < 32 else agl.UV2AGL.get(u, ".notdef"))
     win[0x7F] = "bullet"
+    win[0xB2], win[0xB3], win[0xB9] = "twosuperior", "threesuperior", "onesuperior"
     win[0xA0], win[0xAD] = "space", "hyphen"
     mac = list(MacRoman.MacRoman)
     mac = [n if n not in ("nbspace", "uni00A0") else "space" for n in mac]
     std = list(StandardEncoding.StandardEncoding)
     out = []
+    mac[:32], mac[127] = [".notdef"] * 32, ".notdef"
     for nom, v in (("std", std), ("win", win), ("mac", mac)):
         assert len(v) == 256, (nom, len(v))
         out.append(" ".join(n if n else ".notdef" for n in v))
@@ -161,7 +163,37 @@ def fuentes():
         open(os.path.join(SAL, f + ".cff"), "wb").write(d)
 
 
+def cmyk():
+    """De CMYK a RGB sin perfil: 9 niveles de cada tinta, tomados de PDFium (cuya tabla es la de siempre, SWOP)."""
+    import pypdfium2 as pf
+    n, t = 9, 4
+    lado = n * n * t
+    c = []
+    for i in range(n**4):
+        q = [i // n**j % n / (n - 1) for j in (3, 2, 1, 0)]
+        c.append("%g %g %g %g k %d %d %d %d re f" % (*q, i % (n * n) * t, lado - (i // (n * n) + 1) * t, t, t))
+    c = zlib.compress("\n".join(c).encode())
+    o = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Contents 4 0 R>>" % (lado, lado),
+         b"<</Length %d/Filter/FlateDecode>>stream\n%s\nendstream" % (len(c), c)]
+    b, pos = b"%PDF-1.4\n", []
+    for i, x in enumerate(o):
+        pos.append(len(b))
+        b += b"%d 0 obj\n%s\nendobj\n" % (i + 1, x)
+    x = len(b)
+    b += b"xref\n0 5\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % p for p in pos) + b"trailer<</Size 5/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % x
+    a = pf.PdfDocument(b)[0].render(scale=1).to_numpy()[t // 2::t, t // 2::t, :3][:, :, ::-1]
+    assert a.shape == (n * n, n * n, 3)
+    # por canales y en diferencias, que se comprime mejor
+    z = zlib.compress(a.tobytes(), 9)
+    open(os.path.join(SAL, "cmyk.bin.z"), "wb").write(z)
+    print("cmyk", len(z), a[0, 0], a[-1, -1])
+
+
+if len(sys.argv) > 2:
+    globals()[sys.argv[2]]()
+    sys.exit()
 cmaps()
+cmyk()
 nombres()
 codificaciones()
 fuentes()

@@ -329,6 +329,19 @@ pub fn cid_a_unicode(orden: &str) -> Option<Arc<HashMap<u32, u32>>> {
         // si hay varios, mejor el que no sea de compatibilidad
         m.entry(cid).and_modify(|x: &mut u32| if (0xF900..0xFB00).contains(x) || *x >= 0x2F800 || (0x2E80..0x2FE0).contains(x) { *x = u }).or_insert(u);
     });
+    // las letras latinas de media anchura no salen en esos CMaps
+    let media = match orden {
+        "Japan1" => 231,
+        "GB1" => 814,
+        "CNS1" => 13648,
+        "Korea1" => 8094,
+        _ => 0,
+    };
+    if media > 0 {
+        for i in 0..95 {
+            m.entry(media + i).or_insert(0x20 + i);
+        }
+    }
     let m = Arc::new(m);
     h.lock().unwrap().insert(n, m.clone());
     Some(m)

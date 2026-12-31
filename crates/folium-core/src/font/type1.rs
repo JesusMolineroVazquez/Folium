@@ -188,7 +188,7 @@ impl Type1 {
                         *s = saca(&priv_[a..b]);
                     }
                     l.p = b;
-                } else if t == b"/CharStrings" || t == b"ND" || t == b"|-" || t == b"def" {
+                } else if t == b"/CharStrings" || t == b"/Subrs" || t == b"ND" || t == b"|-" || t == b"def" {
                     break;
                 }
             }

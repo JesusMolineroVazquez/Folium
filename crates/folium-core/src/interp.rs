@@ -1075,6 +1075,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                         _ => fondo,
                     }
                 }
+                // en CMYK, cero en todas las tintas es blanco, y así lo hacen todos
+                (None, Some(cs)) if matches!(*cs, Cs::Cmyk) => fondo = [1.0; 3],
                 (None, Some(cs)) => fondo = cs.rgb(&cs.inicial()),
                 _ => {}
             }
@@ -1318,8 +1320,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         f.letras(s, |l| letras.push(l));
         if f.t3.is_some() {
             for l in letras {
-                // el modo de texto no cuenta para estas fuentes (ISO 32000-1, 9.3.6)
-                if self.n_ocultas == 0 {
+                // la norma dice que el modo no cuenta aquí (9.3.6), pero todos los lectores esconden el texto invisible
+                if modo != 3 {
                     self.glifo_t3(f, l);
                 }
                 self.avanza((l.ancho * cuerpo + tc + if l.cod == 32 { tw } else { 0.0 }) * th, 0.0);
@@ -1546,9 +1548,18 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
     /// Dónde acaban los datos y dónde sigue el contenido.
     fn busca_ei(d: &[u8], ini: usize, desde: usize) -> (usize, usize) {
+        for pegado in [false, true] {
+            if let Some(r) = Self::busca_ei_(d, ini, desde, pegado) {
+                return r;
+            }
+        }
+        (d.len(), d.len())
+    }
+    /// Con `pegado`, el «EI» puede ir justo detrás de los datos, sin blanco.
+    fn busca_ei_(d: &[u8], ini: usize, desde: usize, pegado: bool) -> Option<(usize, usize)> {
         let mut p = desde.min(d.len());
         while let Some(q) = find(d, b"EI", p) {
-            let antes = q == ini || q == desde || is_space(d[q - 1]);
+            let antes = pegado || q == ini || q == desde || is_space(d[q - 1]);
             let detras = d.get(q + 2).is_none_or(|c| is_space(*c) || *c == b'Q');
             if antes && detras {
                 // lo que venga tiene que parecer contenido, no datos
@@ -1556,12 +1567,12 @@ impl<'a, 'b> Interp<'a, 'b> {
                 // (si ya se sabía dónde acababan y aquí está, no hay duda)
                 if desde > ini && q <= desde + 2 || sig.iter().all(|c| matches!(c, 9 | 10 | 12 | 13 | 32..=126) || *c == 0) {
                     let f = if q > ini && is_space(d[q - 1]) && q > desde { q - 1 } else { q };
-                    return (f, q + 2);
+                    return Some((f, q + 2));
                 }
             }
             p = q + 1;
         }
-        (d.len(), d.len())
+        None
     }
 
     // ---- anotaciones ----

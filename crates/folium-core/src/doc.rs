@@ -137,10 +137,18 @@ impl Doc {
         let e = self.resolve(self.trailer.get("Encrypt"));
         let Some(enc) = e.as_dict() else { return Ok(()) };
         // sus valores pueden ser indirectos
-        let mut enc2 = Dict::new();
-        for (k, v) in enc.iter() {
-            enc2.set(&String::from_utf8_lossy(k), self.resolve(v));
+        fn hondo(doc: &Doc, d: &Dict, prof: u32) -> Dict {
+            let mut o = Dict::new();
+            for (k, v) in d.iter() {
+                let v = match doc.resolve(v) {
+                    Obj::Dict(e) if prof < 4 => Obj::Dict(Arc::new(hondo(doc, &e, prof + 1))),
+                    v => v,
+                };
+                o.set(&String::from_utf8_lossy(k), v);
+            }
+            o
         }
+        let enc2 = hondo(self, enc, 0);
         if !enc2.get("Filter").is_null() && !enc2.get("Filter").is_name("Standard") {
             return Err("cifrado no estándar".into());
         }

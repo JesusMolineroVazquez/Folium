@@ -78,7 +78,7 @@ pub fn aplica(doc: &Doc, n: &[u8], p: &Params, d: &[u8], tope: usize) -> Vec<u8>
             let g = p.globals.as_ref().map(|g| doc.stream(g));
             jbig2::decode(d, g.as_deref()).map(|b| b.empaquetado(true)).unwrap_or_default()
         }
-        b"JPXDecode" => jpx::decode(d).map(|i| i.a_bytes()).unwrap_or_default(),
+        b"JPXDecode" => jpx::decode(d, false).map(|i| i.a_bytes()).unwrap_or_default(),
         _ => d.to_vec(),
     }
 }
