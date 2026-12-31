@@ -36,3 +36,5 @@ faltan los documentos que PDF Arena no enseña.
 3. Instalador de Windows.
 4. Si se quiere apurar: los bordes de cebolla (piden muchos puntos por píxel y es lenta) y el tiempo del abismo: 1,7 s de
    lectura (casi todo, poner en la lista 15 millones de letras y 20 de puntos) y 1,3 de dibujo (los rectángulos del último nivel).
+5. En Android, al llegar a la fase de interfaz: los hilos de dibujo ahora se reutilizan (`pool.rs`) y se quedan con la prioridad de
+   quien los creó, así que los de la búsqueda (más baja) y los de las teselas se pueden mezclar. Comprobarlo en el teléfono.
