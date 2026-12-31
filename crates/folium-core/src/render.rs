@@ -364,6 +364,8 @@ struct Pintor<'a> {
     vistas: std::collections::HashSet<ClaveHecho>,
     /// Se está dibujando con muchos puntos por píxel.
     fina: bool,
+    /// Dentro de un mosaico: las rayas finas se quedan como están.
+    exacto: u32,
     /// Hasta qué lado un formulario se pinta de su color medio.
     menudo: f64,
     /// Los píxeles pintados a medias de las capas ya soltadas.
@@ -378,7 +380,7 @@ const HECHOS: usize = 40;
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, menudo: 1.0, medios: 0 }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
     }
     /// ¿Es al menos la segunda vez que sale esta lista en este sitio? La primera no se guarda: casi nunca se repite.
     fn repetida(&mut self, l: &Lista, m: &M, r: IRect) -> bool {
@@ -586,19 +588,31 @@ impl<'a> Pintor<'a> {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
         a.v.clear();
-        a.relleno(p, m, 0.1);
+        match if self.exacto == 0 && m.recta() { p.con_rayas(m, self.menudo) } else { None } {
+            Some(p) => a.relleno(p.t(), &M::ID, 0.1),
+            None => a.relleno(p, m, 0.1),
+        }
         self.ras.rellena(&a.v, par, r, &mut self.cob);
         self.segs = a.v;
     }
-    fn cubre_trazo(&mut self, p: crate::path::Tz, mp: &M, t: &Trazo, m: &M, r: IRect) -> f32 {
+    fn cubre_trazo(&mut self, p: crate::path::Tz, mp: &M, t: &Trazo, m: &M, r: IRect) -> (f32, bool) {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
         a.v.clear();
-        let minimo = if t.ancho.abs() * m.estira().0 < 0.01 * self.menudo { self.menudo } else { 0.0 };
-        let o = contorno(p, mp, t, m, minimo, &mut a);
+        let (e, z) = (m.estira().0, self.menudo);
+        let ancho = t.ancho.abs() * e;
+        let fino = if ancho < z && self.exacto == 0 && !t.letra && m.casi_conforme(0.02) { p.al_centro(mp, z) } else { None };
+        let raya = fino.is_some();
+        let o = match fino {
+            Some(p) => {
+                let t = Trazo { ancho: z, guion: t.guion.iter().map(|g| g * e).collect(), fase: t.fase * e, ..*t };
+                contorno(p.t(), &M::ID, &t, &M::ID, 0.0, &mut a)
+            }
+            None => contorno(p, mp, t, m, if ancho < 0.01 * z { z } else { 0.0 }, &mut a),
+        };
         self.ras.rellena(&a.v, false, r, &mut self.cob);
         self.segs = a.v;
-        o as f32
+        (o as f32, raya)
     }
 
     fn item(&mut self, l: &Lista, ind: u32, m: &M, base: &Recorte, capa: &mut Capa, clips: &mut Vec<(u32, Recorte)>) {
@@ -631,7 +645,14 @@ impl<'a> Pintor<'a> {
                 if m.recta() {
                     if let Some(q) = p.como_rect() {
                         // un rectángulo derecho: la cobertura sale directa, y el recorte se aplica al rectángulo y no a sus bordes
-                        let q = q.con(m).corta(&rec.r);
+                        let mut q = q.con(m);
+                        if self.exacto == 0 {
+                            if let Some(y) = crate::path::raya(&q, self.menudo) {
+                                q = y;
+                                rec.r = rec.r.en_pasos(self.menudo);
+                            }
+                        }
+                        let q = q.corta(&rec.r);
                         if !q.vacio() {
                             let rec = Recorte { r: q, ir: rec.ir, m: rec.m };
                             self.pinta_rect(&rec, r, &l.tintas[*tinta as usize], m, est, capa);
@@ -644,12 +665,19 @@ impl<'a> Pintor<'a> {
             }
             Que::Trazo { t, trazo, tinta } => {
                 let (tr, n) = &l.trazos[*trazo as usize];
-                let o = self.cubre_trazo(l.tz(t), m, tr, &n.por(&m.lineal()), r);
+                let (o, raya) = self.cubre_trazo(l.tz(t), m, tr, &n.por(&m.lineal()), r);
+                if raya {
+                    rec.r = rec.r.en_pasos(self.menudo);
+                }
                 self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, o, capa);
             }
             Que::Glifos { f, m: ml, de, a, tinta } => self.glifos(f, ml, &l.letras[*de as usize..*a as usize], &l.tintas[*tinta as usize], m, est, &rec, r, capa),
             Que::Imagen { r: im, m: mi } => {
                 let mt = mi.por(m);
+                // las imágenes ocupan píxeles enteros, y las que van a tiras no deben dejar rendijas
+                if mt.recta() {
+                    rec.r = rec.r.en_pasos(self.menudo);
+                }
                 let (tw, th) = (mt.a.hypot(mt.b), mt.c.hypot(mt.d));
                 let im = im.carga(self.cx.doc, tw, th);
                 let entera = rec.m.is_none() && rec.r.x0 <= r.x0 as f64 && rec.r.y0 <= r.y0 as f64 && rec.r.x1 >= r.x1 as f64 && rec.r.y1 >= r.y1 as f64;
@@ -840,7 +868,9 @@ impl<'a> Pintor<'a> {
             capa.forma = Some(vec![0.0; r.area()]);
             let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
             let ms = std::mem::take(&mut self.masc);
+            self.exacto += 1;
             self.lista(l, &m, &Recorte::de(r), &mut capa);
+            self.exacto -= 1;
             self.baldosa = bal;
             self.masc = ms;
             for p in &capa.px {
@@ -1018,7 +1048,9 @@ impl<'a> Pintor<'a> {
                         return c;
                     }
                 }
+                self.exacto += 1;
                 self.mosaico(p, m, &mut c);
+                self.exacto -= 1;
                 if repite {
                     let mut g = self.capa(r);
                     g.px.copy_from_slice(&c.px);

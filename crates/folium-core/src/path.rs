@@ -248,6 +248,88 @@ impl<'a> Tz<'a> {
     }
 }
 
+/// Una raya más fina que un píxel (de lado `z`), derecha y no muy corta, ocupa entero el píxel por el que pasa: repartida entre dos
+/// se quedaría en un gris que casi no se ve. Nada si `q` no es una raya así.
+pub fn raya(q: &Rect, z: f64) -> Option<Rect> {
+    let (w, h) = (q.w(), q.h());
+    let k = |a: f64, b: f64| ((a + b) * 0.5 / z).floor() * z;
+    if h < z && w >= 2.0 * z {
+        let y = k(q.y0, q.y1);
+        Some(Rect::new(q.x0, y, q.x1, y + z))
+    } else if w < z && h >= 2.0 * z {
+        let x = k(q.x0, q.x1);
+        Some(Rect::new(x, q.y0, x + z, q.y1))
+    } else {
+        None
+    }
+}
+/// Hasta cuántos pasos se miran uno a uno para buscar rayas.
+const RAYAS: usize = 4096;
+impl Tz<'_> {
+    /// Un relleno que lleva rayas, ya en el dispositivo y con ellas ajustadas. `m` lleva rectángulos derechos a rectángulos derechos.
+    pub fn con_rayas(&self, m: &M, z: f64) -> Option<Path> {
+        if self.ops.len() > RAYAS || self.ops.len() < 4 {
+            return None;
+        }
+        let mut o: Option<Path> = None;
+        let mut a = (0, 0);
+        while a.0 < self.ops.len() {
+            let b = self.sub(a.0, a.1);
+            let t = self.trozo(a, b);
+            if let Some(q) = t.como_rect().and_then(|q| raya(&q.con(m), z)) {
+                let o = o.get_or_insert_with(|| self.trozo((0, 0), a).copia(m));
+                // en el mismo sentido en que estaba
+                let g = |i: usize| m.ap(t.p[i].0, t.p[i].1);
+                let (p0, p1, p2) = (g(0), g(1), g(2));
+                let mut r = Path::rect(&q);
+                if (p1.0 - p0.0) * (p2.1 - p1.1) - (p1.1 - p0.1) * (p2.0 - p1.0) < 0.0 {
+                    r.p.reverse();
+                }
+                o.junta(&r, &M::ID);
+            } else if let Some(o) = &mut o {
+                o.junta(&t.copia(m), &M::ID);
+            }
+            a = b;
+        }
+        o
+    }
+    fn copia(&self, m: &M) -> Path {
+        Path { ops: self.ops.to_vec(), p: self.p.iter().map(|p| m.ap(p.0, p.1)).collect() }
+    }
+    /// Un trazo fino hecho solo de tramos derechos, en el dispositivo y llevado al centro de los píxeles.
+    pub fn al_centro(&self, m: &M, z: f64) -> Option<Path> {
+        if self.ops.len() > RAYAS || self.ops.contains(&CURVA) {
+            return None;
+        }
+        let mut o = self.copia(m);
+        let c = |v: f64| ((v / z).floor() + 0.5) * z;
+        let mut a = (0, 0);
+        while a.0 < self.ops.len() {
+            let b = self.sub(a.0, a.1);
+            let v = self.trozo(a, b).copia(m).p;
+            let n = v.len();
+            let w = &mut o.p[a.1..b.1];
+            let vuelta = self.ops[b.0 - 1] == CIERRA;
+            for i in 0..if vuelta { n } else { n - 1 } {
+                let j = (i + 1) % n;
+                let (dx, dy) = ((v[i].0 - v[j].0).abs(), (v[i].1 - v[j].1).abs());
+                if dy <= 1e-3 * z {
+                    let y = c((v[i].1 + v[j].1) * 0.5);
+                    (w[i].1, w[j].1) = (y, y);
+                }
+                if dx <= 1e-3 * z {
+                    let x = c((v[i].0 + v[j].0) * 0.5);
+                    (w[i].0, w[j].0) = (x, x);
+                } else if dy > 1e-3 * z {
+                    return None;
+                }
+            }
+            a = b;
+        }
+        Some(o)
+    }
+}
+
 /// Los puntos de una cúbica después del primero.
 #[inline]
 pub fn aplana(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), tol: f64, f: &mut impl FnMut((f64, f64))) {
@@ -449,10 +531,12 @@ pub struct Trazo {
     pub inglete: f64,
     pub guion: Vec<f64>,
     pub fase: f64,
+    /// Es el borde de una letra.
+    pub letra: bool,
 }
 impl Default for Trazo {
     fn default() -> Self {
-        Trazo { ancho: 1.0, remate: 0, union: 0, inglete: 10.0, guion: vec![], fase: 0.0 }
+        Trazo { ancho: 1.0, remate: 0, union: 0, inglete: 10.0, guion: vec![], fase: 0.0, letra: false }
     }
 }
 

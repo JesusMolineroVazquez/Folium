@@ -1427,7 +1427,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                         let mg = M::new(lin.a * ex, lin.b * ex, lin.c, lin.d, x, y);
                         let q = g.path.con(&mg);
                         if traza {
+                            Arc::make_mut(&mut self.gs.trazo).letra = true;
                             self.pinta(&q, if rellena { Some(false) } else { None }, true);
+                            Arc::make_mut(&mut self.gs.trazo).letra = false;
                         }
                         if recorta {
                             self.clip_texto.get_or_insert_with(Path::default).junta(&q, &M::ID);
