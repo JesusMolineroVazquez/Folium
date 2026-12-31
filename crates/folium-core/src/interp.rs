@@ -1,0 +1,1454 @@
+//! Intérprete de contenidos: convierte los operadores de la página en una `Lista`.
+use crate::color::Cs;
+use crate::doc::{Doc, Pagina};
+use crate::filters::flate::{Estado as EstZ, Inflater};
+use crate::filters::Params;
+use crate::font::{Fuente, Letra, NADA};
+use crate::function::Funcion;
+use crate::geom::{Rect, M};
+use crate::image;
+use crate::lista::*;
+use crate::obj::*;
+use crate::path::{caja_trazo, Path, Trazo};
+use crate::shading::Degradado;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+static N: AtomicUsize = AtomicUsize::new(1);
+fn nuevo_id() -> usize {
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Lo que comparten la página y todo lo que cuelga de ella.
+pub struct Comun<'a> {
+    doc: &'a Doc,
+    formas: HashMap<(u64, u64), Arc<Lista>>,
+    mascaras: HashMap<u64, Arc<Mascara>>,
+    imagenes: HashMap<u32, Option<Arc<image::Ref>>>,
+    degradados: HashMap<u32, Option<Arc<Degradado>>>,
+    capas: Capas,
+    en_curso: Vec<u64>,
+}
+
+#[derive(Clone)]
+struct Color {
+    cs: Arc<Cs>,
+    tinta: Tinta,
+}
+#[derive(Clone)]
+struct Gs {
+    ctm: M,
+    clip: u32,
+    f: Color,
+    s: Color,
+    trazo: Arc<Trazo>,
+    af: f32,
+    as_: f32,
+    bm: Mezcla,
+    masc: Option<Arc<Mascara>>,
+    fuente: Option<Arc<Fuente>>,
+    cuerpo: f64,
+    tc: f64,
+    tw: f64,
+    th: f64,
+    tl: f64,
+    alza: f64,
+    modo: i64,
+}
+impl Gs {
+    fn new() -> Gs {
+        let negro = Color { cs: Arc::new(Cs::Gris), tinta: Tinta::Color([0.0; 3]) };
+        Gs {
+            ctm: M::ID,
+            clip: 0,
+            f: negro.clone(),
+            s: negro,
+            trazo: Arc::new(Trazo::default()),
+            af: 1.0,
+            as_: 1.0,
+            bm: Mezcla::Normal,
+            masc: None,
+            fuente: None,
+            cuerpo: 0.0,
+            tc: 0.0,
+            tw: 0.0,
+            th: 1.0,
+            tl: 0.0,
+            alza: 0.0,
+            modo: 0,
+        }
+    }
+    /// Todo lo que hereda un formulario, resumido en un número.
+    fn huella(&self, res: &Obj, propio: bool) -> u64 {
+        let mut h = DefaultHasher::new();
+        for c in [&self.f, &self.s] {
+            (Arc::as_ptr(&c.cs) as usize).hash(&mut h);
+            huella_tinta(&c.tinta, &mut h);
+        }
+        let t = &self.trazo;
+        for x in [t.ancho, t.inglete, t.fase, self.cuerpo, self.tc, self.tw, self.th, self.tl, self.alza, self.af as f64, self.as_ as f64] {
+            x.to_bits().hash(&mut h);
+        }
+        for x in &t.guion {
+            x.to_bits().hash(&mut h);
+        }
+        (t.remate, t.union, self.bm as u8, self.modo).hash(&mut h);
+        self.masc.as_ref().map(|m| m.id).hash(&mut h);
+        self.fuente.as_ref().map(|f| f.id).hash(&mut h);
+        if !propio {
+            res.as_dict().map(|d| Arc::as_ptr(d) as usize).hash(&mut h);
+        }
+        h.finish()
+    }
+}
+fn huella_m(m: &M, h: &mut DefaultHasher) {
+    for x in [m.a, m.b, m.c, m.d, m.e, m.f] {
+        x.to_bits().hash(h);
+    }
+}
+fn huella_tinta(t: &Tinta, h: &mut DefaultHasher) {
+    match t {
+        Tinta::Color(c) => c.map(|x| x.to_bits()).hash(h),
+        Tinta::Mosaico(p) => {
+            1.hash(h);
+            p.l.id.hash(h);
+            huella_m(&p.m, h);
+        }
+        Tinta::Degradado(s, m) => {
+            2.hash(h);
+            (Arc::as_ptr(s) as usize).hash(h);
+            huella_m(m, h);
+        }
+        Tinta::Nada => 3.hash(h),
+    }
+}
+
+/// Capas opcionales: qué está apagado.
+struct Capas {
+    off: HashSet<u32>,
+}
+impl Capas {
+    fn new(doc: &Doc) -> Capas {
+        let mut off = HashSet::new();
+        let cat = doc.catalogo();
+        let p = doc.at(&cat, "OCProperties");
+        if let Some(p) = p.as_dict() {
+            let d = doc.at(p, "D");
+            let vacio = Arc::new(Dict::new());
+            let d = d.as_dict().unwrap_or(&vacio);
+            let refs = |o: Obj| -> Vec<u32> { o.as_array().map(|a| a.iter().filter_map(|x| if let Obj::Ref(n, _) = x { Some(*n) } else { None }).collect()).unwrap_or_default() };
+            if doc.at(d, "BaseState").is_name("OFF") {
+                off.extend(refs(doc.at(p, "OCGs")));
+                for r in refs(doc.at(d, "ON")) {
+                    off.remove(&r);
+                }
+            }
+            off.extend(refs(doc.at(d, "OFF")));
+            // lo que se enciende o apaga solo, según para qué se use
+            for u in doc.at(d, "AS").as_array().map(|a| a.to_vec()).unwrap_or_default() {
+                let u = doc.resolve(&u);
+                let Some(u) = u.as_dict() else { continue };
+                if !doc.at(u, "Event").is_name("View") {
+                    continue;
+                }
+                for r in refs(doc.at(u, "OCGs")) {
+                    let o = doc.get(r);
+                    let v = o.as_dict().map(|o| doc.at(o, "Usage")).and_then(|u| u.as_dict().map(|u| doc.at(u, "View"))).and_then(|v| v.as_dict().map(|v| doc.at(v, "ViewState")));
+                    match v.as_ref().and_then(|v| v.as_name()) {
+                        Some(b"OFF") => {
+                            off.insert(r);
+                        }
+                        Some(b"ON") => {
+                            off.remove(&r);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Capas { off }
+    }
+    fn visible(&self, doc: &Doc, o: &Obj) -> bool {
+        if o.is_null() {
+            return true;
+        }
+        let id = if let Obj::Ref(n, _) = o { Some(*n) } else { None };
+        let r = doc.resolve(o);
+        let Some(d) = r.as_dict() else { return true };
+        if !doc.at(d, "Type").is_name("OCMD") {
+            return id.is_none_or(|n| !self.off.contains(&n));
+        }
+        if let Some(v) = doc.at(d, "VE").as_array() {
+            return self.expr(doc, v, 0);
+        }
+        let g = d.get("OCGs");
+        let lista: Vec<Obj> = match doc.resolve(g) {
+            Obj::Array(a) => a.iter().filter(|x| !doc.resolve(x).is_null()).cloned().collect(),
+            Obj::Null => vec![],
+            _ => vec![g.clone()],
+        };
+        if lista.is_empty() {
+            return true;
+        }
+        let mut on = lista.iter().map(|g| self.visible(doc, g));
+        match doc.at(d, "P").as_name() {
+            Some(b"AllOn") => on.all(|x| x),
+            Some(b"AnyOff") => on.any(|x| !x),
+            Some(b"AllOff") => on.all(|x| !x),
+            _ => on.any(|x| x),
+        }
+    }
+    fn expr(&self, doc: &Doc, v: &[Obj], prof: usize) -> bool {
+        let Some(op) = v.first().map(|o| doc.resolve(o)) else { return true };
+        if prof > 64 {
+            return true;
+        }
+        let mut r = v[1..].iter().map(|o| match doc.resolve(o) {
+            Obj::Array(a) => self.expr(doc, &a, prof + 1),
+            _ => self.visible(doc, o),
+        });
+        match op.as_name() {
+            Some(b"And") => r.all(|x| x),
+            Some(b"Or") => r.any(|x| x),
+            Some(b"Not") => !r.next().unwrap_or(false),
+            _ => true,
+        }
+    }
+}
+
+struct Interp<'a, 'b> {
+    c: &'b mut Comun<'a>,
+    l: Lista,
+    gs: Gs,
+    pila: Vec<Gs>,
+    res: Obj,
+    path: Path,
+    /// Punto actual en el espacio del usuario.
+    act: (f64, f64),
+    ini: (f64, f64),
+    recorte: Option<bool>,
+    tm: M,
+    tlm: M,
+    clip_texto: Option<Path>,
+    ocultas: Vec<bool>,
+    n_ocultas: usize,
+    /// Dentro de un glifo `d1` o de un mosaico sin color no se puede cambiar el color.
+    sin_color: bool,
+    ops: Vec<Obj>,
+}
+
+/// La lista de una página, en puntos de PDF (sin girar).
+pub fn pagina(doc: &Doc, p: &Pagina) -> Arc<Lista> {
+    let mut c = Comun {
+        doc,
+        formas: HashMap::new(),
+        mascaras: HashMap::new(),
+        imagenes: HashMap::new(),
+        degradados: HashMap::new(),
+        capas: Capas::new(doc),
+        en_curso: vec![],
+    };
+    let mut datos: Vec<u8> = vec![];
+    match doc.at(&p.dict, "Contents") {
+        Obj::Stream(s) => datos = doc.stream(&s),
+        Obj::Array(a) => {
+            for o in a.iter() {
+                if let Obj::Stream(s) = doc.resolve(o) {
+                    let b = doc.stream(&s);
+                    if datos.is_empty() {
+                        datos = b;
+                    } else {
+                        datos.push(b'\n');
+                        datos.extend_from_slice(&b);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
+    i.corre(&datos);
+    drop(datos);
+    i.pila.clear();
+    i.gs = Gs::new();
+    i.anotaciones(p);
+    i.fin()
+}
+
+fn conocido(d: &Doc, o: &Obj, clave: &str) -> Obj {
+    o.as_dict().map(|r| d.at(r, clave)).unwrap_or_default()
+}
+
+impl<'a, 'b> Interp<'a, 'b> {
+    fn new(c: &'b mut Comun<'a>, gs: Gs, res: Obj) -> Self {
+        Interp {
+            c,
+            l: Lista::default(),
+            gs,
+            pila: vec![],
+            res,
+            path: Path::default(),
+            act: (0.0, 0.0),
+            ini: (0.0, 0.0),
+            recorte: None,
+            tm: M::ID,
+            tlm: M::ID,
+            clip_texto: None,
+            ocultas: vec![],
+            n_ocultas: 0,
+            sin_color: false,
+            ops: vec![],
+        }
+    }
+    fn fin(self) -> Arc<Lista> {
+        let mut l = self.l;
+        let mut r = Rect::NADA;
+        let mut peso = 0.0;
+        let mut llana = l.estados.iter().all(|e| e.mezcla == Mezcla::Normal);
+        for i in &l.items {
+            r = r.une(&de32(&i.caja));
+            peso += match &i.que {
+                Que::Relleno { t, .. } | Que::Trazo { t, .. } => 1.0 + t.np as f64 * 0.05,
+                Que::Glifos { de, a, .. } => (a - de) as f64,
+                Que::Degradado { s, .. } => s.peso(),
+                Que::Forma { l, .. } | Que::Grupo { l, .. } => {
+                    llana &= l.llana;
+                    1.0 + l.peso
+                }
+                _ => 2.0,
+            };
+        }
+        for e in &l.estados {
+            if let Some(m) = &e.masc {
+                peso += m.l.peso;
+            }
+        }
+        l.caja = r;
+        l.peso = peso;
+        l.llana = llana;
+        l.id = nuevo_id();
+        l.items.shrink_to_fit();
+        l.pts.shrink_to_fit();
+        l.ops.shrink_to_fit();
+        Arc::new(l)
+    }
+
+    // ---- salida ----
+
+    fn caja_clip(&self) -> Rect {
+        if self.gs.clip == 0 {
+            Rect::TODO
+        } else {
+            self.l.clips[self.gs.clip as usize - 1].caja
+        }
+    }
+    fn estado(&mut self, alfa: f32, bm: Mezcla, masc: Option<Arc<Mascara>>) -> u32 {
+        let e = Estado { alfa, mezcla: bm, masc };
+        for (i, x) in self.l.estados.iter().enumerate().rev().take(16) {
+            if x.igual(&e) {
+                return i as u32;
+            }
+        }
+        self.l.estados.push(e);
+        self.l.estados.len() as u32 - 1
+    }
+    fn emite(&mut self, que: Que, caja: Rect, est: u32) {
+        let c = caja.corta(&self.caja_clip());
+        if c.vacio() || self.n_ocultas > 0 {
+            return;
+        }
+        self.l.items.push(Item { que, clip: self.gs.clip, est, caja: caja32(&c) });
+    }
+    fn tinta(&mut self, trazo: bool) -> Option<u32> {
+        let t = if trazo { &self.gs.s.tinta } else { &self.gs.f.tinta };
+        let igual = |a: &Tinta, b: &Tinta| match (a, b) {
+            (Tinta::Color(a), Tinta::Color(b)) => a == b,
+            (Tinta::Mosaico(a), Tinta::Mosaico(b)) => Arc::ptr_eq(a, b),
+            (Tinta::Degradado(a, m), Tinta::Degradado(b, n)) => Arc::ptr_eq(a, b) && m == n,
+            _ => false,
+        };
+        if let Tinta::Nada = t {
+            return None;
+        }
+        for (i, x) in self.l.tintas.iter().enumerate().rev().take(8) {
+            if igual(x, t) {
+                return Some(i as u32);
+            }
+        }
+        self.l.tintas.push(t.clone());
+        Some(self.l.tintas.len() as u32 - 1)
+    }
+    fn trazo(&mut self) -> u32 {
+        let m = self.gs.ctm.lineal();
+        if let Some((t, n)) = self.l.trazos.last() {
+            if *t == *self.gs.trazo && *n == m {
+                return self.l.trazos.len() as u32 - 1;
+            }
+        }
+        self.l.trazos.push(((*self.gs.trazo).clone(), m));
+        self.l.trazos.len() as u32 - 1
+    }
+    /// Pinta `p` (ya en el espacio de la lista).
+    fn pinta(&mut self, p: &Path, relleno: Option<bool>, trazo: bool) {
+        if p.vacio() || self.n_ocultas > 0 {
+            return;
+        }
+        let junto = relleno.is_some() && trazo && (self.gs.af != 1.0 || self.gs.as_ != 1.0 || self.gs.bm != Mezcla::Normal || self.gs.masc.is_some());
+        if junto {
+            // relleno y borde cuentan como un solo objeto
+            let gs = self.gs.clone();
+            let mut i = Interp::new(self.c, gs.clone(), Obj::Null);
+            i.gs.clip = 0;
+            i.gs.masc = None;
+            i.pinta_suelto(p, relleno, false);
+            i.pinta_suelto(p, None, true);
+            let l = i.fin();
+            let caja = l.caja;
+            let e = self.estado(1.0, Mezcla::Normal, gs.masc);
+            self.emite(Que::Grupo { l, m: Box::new(M::ID), aislado: false, ko: true }, caja, e);
+            return;
+        }
+        if relleno.is_some() {
+            self.pinta_suelto(p, relleno, false);
+        }
+        if trazo {
+            self.pinta_suelto(p, None, true);
+        }
+    }
+    fn pinta_suelto(&mut self, p: &Path, relleno: Option<bool>, trazo: bool) {
+        let Some(tinta) = self.tinta(trazo) else { return };
+        let mut caja = p.caja();
+        if trazo {
+            caja = caja_trazo(&caja, &self.gs.trazo, &self.gs.ctm);
+        }
+        if caja.corta(&self.caja_clip()).vacio() {
+            return;
+        }
+        let (t, _) = self.l.mete(p, &M::ID);
+        let (bm, masc) = (self.gs.bm, self.gs.masc.clone());
+        let e = self.estado(if trazo { self.gs.as_ } else { self.gs.af }, bm, masc);
+        let que = if trazo { Que::Trazo { t, trazo: self.trazo(), tinta } } else { Que::Relleno { t, par: relleno.unwrap_or(false), tinta } };
+        self.emite(que, caja, e);
+    }
+    fn recorta(&mut self, p: Path, par: bool) {
+        let padre = self.caja_clip();
+        let caja = if p.vacio() { Rect::NADA } else { p.caja() };
+        let que = match p.t().como_rect() {
+            Some(r) => {
+                if r.x0 <= padre.x0 && r.y0 <= padre.y0 && r.x1 >= padre.x1 && r.y1 >= padre.y1 {
+                    return;
+                }
+                Clip::Rect(r)
+            }
+            None => Clip::Path(p, par),
+        };
+        self.l.clips.push(Nodo { padre: self.gs.clip, que, caja: caja.corta(&padre) });
+        self.gs.clip = self.l.clips.len() as u32;
+    }
+    fn cierra_path(&mut self, relleno: Option<bool>, trazo: bool) {
+        let p = std::mem::take(&mut self.path);
+        self.pinta(&p, relleno, trazo);
+        if let Some(par) = self.recorte.take() {
+            self.recorta(p, par);
+        } else {
+            // se reaprovecha la memoria
+            self.path = p;
+            self.path.ops.clear();
+            self.path.p.clear();
+        }
+    }
+
+    // ---- operandos y recursos ----
+
+    /// Operando `k` de los `n` últimos.
+    #[inline]
+    fn n(&self, k: usize, n: usize) -> f64 {
+        let l = self.ops.len();
+        if l < n {
+            return self.ops.get(k).and_then(|o| o.num()).unwrap_or(0.0);
+        }
+        self.ops[l - n + k].num().unwrap_or(0.0)
+    }
+    fn numeros(&self) -> Vec<f64> {
+        self.ops.iter().filter_map(|o| o.num()).collect()
+    }
+    fn recurso(&self, cat: &str, n: &[u8]) -> Obj {
+        let c = conocido(self.c.doc, &self.res, cat);
+        c.as_dict().map(|d| d.get_b(n).clone()).unwrap_or_default()
+    }
+    fn matriz6(&self) -> M {
+        let v: Vec<f64> = (0..6).map(|i| self.n(i, 6)).collect();
+        M::de(&v).unwrap_or(M::ID)
+    }
+
+    // ---- el bucle ----
+
+    fn corre(&mut self, d: &[u8]) {
+        let mut lx = Lexer::new(d, 0);
+        loop {
+            match lx.next() {
+                Tok::Eof => break,
+                Tok::Int(i) => self.ops.push(Obj::Int(i)),
+                Tok::Real(r) => self.ops.push(Obj::Real(r)),
+                Tok::Key(b"BI") => {
+                    self.ops.clear();
+                    self.en_linea(&mut lx);
+                }
+                Tok::Key(k) => {
+                    match k {
+                        b"true" => self.ops.push(Obj::Bool(true)),
+                        b"false" => self.ops.push(Obj::Bool(false)),
+                        b"null" => self.ops.push(Obj::Null),
+                        _ => {
+                            self.operador(k);
+                            self.ops.clear();
+                        }
+                    }
+                }
+                t @ (Tok::Str(_) | Tok::Name(_) | Tok::ArrOpen | Tok::DictOpen) => {
+                    let o = lx.object_from(t, 0);
+                    self.ops.push(o);
+                }
+                _ => {}
+            }
+            if self.ops.len() > 4096 {
+                self.ops.drain(..2048);
+            }
+        }
+        self.ops.clear();
+    }
+
+    fn operador(&mut self, k: &[u8]) {
+        match k {
+            // trazados
+            b"m" => {
+                let (x, y) = (self.n(0, 2), self.n(1, 2));
+                let q = self.gs.ctm.ap(x, y);
+                self.path.mueve(q.0, q.1);
+                self.act = (x, y);
+                self.ini = self.act;
+            }
+            b"l" => {
+                let (x, y) = (self.n(0, 2), self.n(1, 2));
+                self.linea(x, y);
+            }
+            b"c" => {
+                let v: [f64; 6] = std::array::from_fn(|i| self.n(i, 6));
+                self.curva((v[0], v[1]), (v[2], v[3]), (v[4], v[5]));
+            }
+            b"v" => {
+                let v: [f64; 4] = std::array::from_fn(|i| self.n(i, 4));
+                self.curva(self.act, (v[0], v[1]), (v[2], v[3]));
+            }
+            b"y" => {
+                let v: [f64; 4] = std::array::from_fn(|i| self.n(i, 4));
+                self.curva((v[0], v[1]), (v[2], v[3]), (v[2], v[3]));
+            }
+            b"h" => {
+                self.path.cierra();
+                self.act = self.ini;
+            }
+            b"re" => {
+                let [x, y, w, h]: [f64; 4] = std::array::from_fn(|i| self.n(i, 4));
+                let m = self.gs.ctm;
+                for (i, (x, y)) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].into_iter().enumerate() {
+                    let q = m.ap(x, y);
+                    if i == 0 {
+                        self.path.mueve(q.0, q.1)
+                    } else {
+                        self.path.linea(q.0, q.1)
+                    }
+                }
+                self.path.cierra();
+                self.act = (x, y);
+                self.ini = self.act;
+            }
+            b"S" => self.cierra_path(None, true),
+            b"s" => {
+                self.path.cierra();
+                self.cierra_path(None, true)
+            }
+            b"f" | b"F" => self.cierra_path(Some(false), false),
+            b"f*" => self.cierra_path(Some(true), false),
+            b"B" => self.cierra_path(Some(false), true),
+            b"B*" => self.cierra_path(Some(true), true),
+            b"b" => {
+                self.path.cierra();
+                self.cierra_path(Some(false), true)
+            }
+            b"b*" => {
+                self.path.cierra();
+                self.cierra_path(Some(true), true)
+            }
+            b"n" => self.cierra_path(None, false),
+            b"W" => self.recorte = Some(false),
+            b"W*" => self.recorte = Some(true),
+            // estado
+            b"q" => {
+                if self.pila.len() < 1 << 20 {
+                    self.pila.push(self.gs.clone())
+                }
+            }
+            b"Q" => {
+                if let Some(g) = self.pila.pop() {
+                    self.gs = g;
+                }
+            }
+            b"cm" => {
+                let m = self.matriz6();
+                self.gs.ctm = m.por(&self.gs.ctm);
+            }
+            b"w" => {
+                let w = self.n(0, 1).abs();
+                Arc::make_mut(&mut self.gs.trazo).ancho = w;
+            }
+            b"J" => {
+                let v = self.n(0, 1) as u8;
+                Arc::make_mut(&mut self.gs.trazo).remate = v.min(2);
+            }
+            b"j" => {
+                let v = self.n(0, 1) as u8;
+                Arc::make_mut(&mut self.gs.trazo).union = v.min(2);
+            }
+            b"M" => {
+                let v = self.n(0, 1);
+                Arc::make_mut(&mut self.gs.trazo).inglete = v;
+            }
+            b"d" => {
+                let fase = self.ops.last().and_then(|o| o.num()).unwrap_or(0.0);
+                if let Some(a) = self.ops.iter().find_map(|o| o.as_array()) {
+                    let g = a.iter().map(|o| o.num().unwrap_or(0.0)).collect();
+                    let t = Arc::make_mut(&mut self.gs.trazo);
+                    t.guion = g;
+                    t.fase = fase;
+                }
+            }
+            b"gs" => {
+                if let Some(n) = self.ops.last().and_then(|o| o.as_name()) {
+                    let e = self.c.doc.resolve(&self.recurso("ExtGState", n));
+                    if let Some(e) = e.as_dict() {
+                        self.estado_ext(&e.clone());
+                    }
+                }
+            }
+            b"i" | b"ri" => {}
+            // color
+            b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" => {
+                let t = k[0].is_ascii_uppercase();
+                let (n, nc) = match k.to_ascii_lowercase().as_slice() {
+                    b"g" => ("DeviceGray", 1),
+                    b"rg" => ("DeviceRGB", 3),
+                    _ => ("DeviceCMYK", 4),
+                };
+                if self.sin_color {
+                    return;
+                }
+                let v: Vec<f64> = (0..nc).map(|i| self.n(i, nc)).collect();
+                if let Some(cs) = Cs::new(self.c.doc, &Obj::name(n), &self.res) {
+                    let tinta = Tinta::Color(cs.rgb(&v));
+                    self.pon(t, Color { cs, tinta });
+                }
+            }
+            b"cs" | b"CS" => {
+                if self.sin_color {
+                    return;
+                }
+                if let Some(o) = self.ops.last().cloned() {
+                    let o = match o.as_name() {
+                        Some(n) => {
+                            let r = self.recurso("ColorSpace", n);
+                            if r.is_null() || matches!(n, b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"Pattern") {
+                                o
+                            } else {
+                                r
+                            }
+                        }
+                        None => o,
+                    };
+                    if let Some(cs) = Cs::new(self.c.doc, &o, &self.res) {
+                        let tinta = match &*cs {
+                            Cs::Patron(_) => Tinta::Nada,
+                            c if c.invisible() => Tinta::Nada,
+                            c => Tinta::Color(c.rgb(&c.inicial())),
+                        };
+                        self.pon(k[0] == b'C', Color { cs, tinta });
+                    }
+                }
+            }
+            b"sc" | b"scn" | b"SC" | b"SCN" => {
+                if self.sin_color {
+                    return;
+                }
+                let t = k[0] == b'S';
+                let cs = if t { self.gs.s.cs.clone() } else { self.gs.f.cs.clone() };
+                let tinta = if let Cs::Patron(base) = &*cs {
+                    let Some(n) = self.ops.last().and_then(|o| o.as_name()) else { return };
+                    let o = self.recurso("Pattern", n);
+                    let v = self.numeros();
+                    let c = base.as_ref().map(|b| b.rgb(&v)).unwrap_or([0.0; 3]);
+                    self.patron(&o, c).unwrap_or(Tinta::Nada)
+                } else if let Some(n) = self.ops.last().and_then(|o| o.as_name()) {
+                    // sin haber puesto antes el espacio /Pattern
+                    let o = self.recurso("Pattern", n);
+                    match self.patron(&o, [0.0; 3]) {
+                        Some(t) => t,
+                        None => return,
+                    }
+                } else if cs.invisible() {
+                    Tinta::Nada
+                } else {
+                    Tinta::Color(cs.rgb(&self.numeros()))
+                };
+                self.pon(t, Color { cs, tinta });
+            }
+            b"sh" => {
+                if let Some(n) = self.ops.last().and_then(|o| o.as_name()) {
+                    let o = self.recurso("Shading", n);
+                    if let Some(s) = self.degradado(&o) {
+                        let e = self.estado(self.gs.af, self.gs.bm, self.gs.masc.clone());
+                        let mut caja = self.caja_clip();
+                        if let Some(b) = &s.caja {
+                            caja = caja.corta(&b.con(&self.gs.ctm));
+                        }
+                        self.emite(Que::Degradado { s, m: Box::new(self.gs.ctm) }, caja, e);
+                    }
+                }
+            }
+            // objetos
+            b"Do" => {
+                if let Some(n) = self.ops.last().and_then(|o| o.as_name()) {
+                    let o = self.recurso("XObject", n);
+                    if let Obj::Stream(s) = self.c.doc.resolve(&o) {
+                        self.objeto(&s);
+                    }
+                }
+            }
+            // contenido marcado
+            b"BMC" | b"BDC" => {
+                let mut ve = true;
+                if k == b"BDC" && self.ops.first().is_some_and(|o| o.is_name("OC")) {
+                    let o = match self.ops.get(1) {
+                        Some(Obj::Name(n)) => self.recurso("Properties", n),
+                        Some(o) => o.clone(),
+                        None => Obj::Null,
+                    };
+                    ve = self.c.capas.visible(self.c.doc, &o);
+                }
+                self.ocultas.push(!ve);
+                self.n_ocultas += !ve as usize;
+            }
+            b"EMC" => {
+                if self.ocultas.pop() == Some(true) {
+                    self.n_ocultas -= 1;
+                }
+            }
+            b"MP" | b"DP" | b"BX" | b"EX" => {}
+            b"d0" => {}
+            b"d1" => self.sin_color = true,
+            // texto
+            b"BT" => {
+                self.tm = M::ID;
+                self.tlm = M::ID;
+            }
+            b"ET" => {
+                if let Some(p) = self.clip_texto.take() {
+                    self.recorta(p, false);
+                }
+            }
+            b"Tc" => self.gs.tc = self.n(0, 1),
+            b"Tw" => self.gs.tw = self.n(0, 1),
+            b"Tz" => self.gs.th = self.n(0, 1) / 100.0,
+            b"TL" => self.gs.tl = self.n(0, 1),
+            b"Ts" => self.gs.alza = self.n(0, 1),
+            b"Tr" => self.gs.modo = (self.n(0, 1) as i64).clamp(0, 7),
+            b"Tf" => {
+                self.gs.cuerpo = self.n(1, 2);
+                if let Some(n) = self.ops.iter().rev().find_map(|o| o.as_name()) {
+                    let o = self.recurso("Font", n);
+                    self.gs.fuente = Some(self.fuente(&o));
+                }
+            }
+            b"Td" => {
+                let (x, y) = (self.n(0, 2), self.n(1, 2));
+                self.salto(x, y);
+            }
+            b"TD" => {
+                let (x, y) = (self.n(0, 2), self.n(1, 2));
+                self.gs.tl = -y;
+                self.salto(x, y);
+            }
+            b"Tm" => {
+                self.tm = self.matriz6();
+                self.tlm = self.tm;
+            }
+            b"T*" => self.salto(0.0, -self.gs.tl),
+            b"Tj" => self.muestra_ultimo(),
+            b"'" => {
+                self.salto(0.0, -self.gs.tl);
+                self.muestra_ultimo();
+            }
+            b"\"" => {
+                self.gs.tw = self.n(0, 3);
+                self.gs.tc = self.n(1, 3);
+                self.salto(0.0, -self.gs.tl);
+                self.muestra_ultimo();
+            }
+            b"TJ" => {
+                if let Some(Obj::Array(a)) = self.ops.last().cloned() {
+                    let Some(f) = self.gs.fuente.clone() else { return };
+                    for o in a.iter() {
+                        match o {
+                            Obj::Str(s) => self.muestra(&f, s),
+                            o => {
+                                if let Some(n) = o.num() {
+                                    let t = -n / 1000.0 * self.gs.cuerpo;
+                                    if f.vertical {
+                                        self.avanza(0.0, t)
+                                    } else {
+                                        self.avanza(t * self.gs.th, 0.0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn linea(&mut self, x: f64, y: f64) {
+        let q = self.gs.ctm.ap(x, y);
+        if self.path.vacio() {
+            // falta el `m`: se empieza aquí
+            self.path.mueve(q.0, q.1);
+            self.ini = (x, y);
+        } else {
+            self.path.linea(q.0, q.1);
+        }
+        self.act = (x, y);
+    }
+    fn curva(&mut self, a: (f64, f64), b: (f64, f64), c: (f64, f64)) {
+        let m = self.gs.ctm;
+        let [a, b, q] = [a, b, c].map(|p| m.ap(p.0, p.1));
+        if self.path.vacio() {
+            self.path.mueve(a.0, a.1);
+            self.ini = c;
+        }
+        self.path.curva(a, b, q);
+        self.act = c;
+    }
+    fn pon(&mut self, trazo: bool, c: Color) {
+        if trazo {
+            self.gs.s = c
+        } else {
+            self.gs.f = c
+        }
+    }
+
+    fn estado_ext(&mut self, e: &Arc<Dict>) {
+        let doc = self.c.doc;
+        for (k, v) in e.iter() {
+            let r = doc.resolve(v);
+            let n = r.num();
+            match (&**k, n) {
+                (b"LW", Some(n)) => Arc::make_mut(&mut self.gs.trazo).ancho = n.abs(),
+                (b"LC", Some(n)) => Arc::make_mut(&mut self.gs.trazo).remate = (n as u8).min(2),
+                (b"LJ", Some(n)) => Arc::make_mut(&mut self.gs.trazo).union = (n as u8).min(2),
+                (b"ML", Some(n)) => Arc::make_mut(&mut self.gs.trazo).inglete = n,
+                (b"CA", Some(n)) => self.gs.as_ = n.clamp(0.0, 1.0) as f32,
+                (b"ca", Some(n)) => self.gs.af = n.clamp(0.0, 1.0) as f32,
+                (b"D", _) => {
+                    if let Some(a) = r.as_array() {
+                        if let (Some(g), f) = (a.first().and_then(|g| doc.nums(g)), a.get(1).and_then(|f| doc.resolve(f).num())) {
+                            let t = Arc::make_mut(&mut self.gs.trazo);
+                            t.guion = g;
+                            t.fase = f.unwrap_or(0.0);
+                        }
+                    }
+                }
+                (b"BM", _) => {
+                    self.gs.bm = match &r {
+                        Obj::Array(a) => a.iter().find_map(|o| doc.resolve(o).as_name().and_then(Mezcla::de)).unwrap_or_default(),
+                        o => o.as_name().and_then(Mezcla::de).unwrap_or_default(),
+                    }
+                }
+                (b"Font", _) => {
+                    if let Some(a) = r.as_array() {
+                        if a.len() >= 2 {
+                            self.gs.fuente = Some(self.fuente(&a[0]));
+                            self.gs.cuerpo = doc.resolve(&a[1]).num().unwrap_or(0.0);
+                        }
+                    }
+                }
+                (b"SMask", _) => {
+                    self.gs.masc = match &r {
+                        Obj::Dict(d) => self.mascara(d),
+                        _ => None,
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn mascara(&mut self, d: &Arc<Dict>) -> Option<Arc<Mascara>> {
+        let doc = self.c.doc;
+        let g = doc.at(d, "G");
+        let s = g.as_stream()?.clone();
+        let luz = !doc.at(d, "S").is_name("Alpha");
+        let ctm = self.gs.ctm;
+        let mut h = DefaultHasher::new();
+        (Arc::as_ptr(d) as usize, s.id.0, luz).hash(&mut h);
+        huella_m(&ctm, &mut h);
+        let clave = h.finish();
+        if let Some(m) = self.c.mascaras.get(&clave).filter(|_| s.id.0 != 0) {
+            return Some(m.clone());
+        }
+        let m = doc.nums(&doc.at(&s.dict, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID).por(&ctm);
+        let l = self.compila(&s, Gs::new(), m)?;
+        let mut fondo = [0.0; 3];
+        if luz {
+            let gr = doc.at(&s.dict, "Group");
+            let res = doc.at(&s.dict, "Resources");
+            let cs = gr.as_dict().and_then(|g| Cs::new(doc, g.get("CS"), &res));
+            match (doc.nums(&doc.at(d, "BC")), cs) {
+                (Some(b), Some(cs)) => fondo = cs.rgb(&b),
+                (Some(b), None) => {
+                    fondo = match b.len() {
+                        1 => Cs::Gris.rgb(&b),
+                        3 => Cs::Rgb.rgb(&b),
+                        4 => Cs::Cmyk.rgb(&b),
+                        _ => fondo,
+                    }
+                }
+                (None, Some(cs)) => fondo = cs.rgb(&cs.inicial()),
+                _ => {}
+            }
+        }
+        let tr = doc.at(d, "TR");
+        let tr = if tr.is_null() || tr.is_name("Identity") {
+            None
+        } else {
+            Funcion::new(doc, &tr).map(|f| {
+                Box::new(std::array::from_fn(|i| {
+                    let mut o = [0.0; crate::function::MAX_SAL];
+                    f.eval(&[i as f64 / 255.0], &mut o[..f.salidas.clamp(1, crate::function::MAX_SAL)]);
+                    o[0].clamp(0.0, 1.0) as f32
+                }))
+            })
+        };
+        let r = Arc::new(Mascara { l, m, luz, fondo, tr, id: nuevo_id() });
+        self.c.mascaras.insert(clave, r.clone());
+        Some(r)
+    }
+
+    fn degradado(&mut self, o: &Obj) -> Option<Arc<Degradado>> {
+        let id = if let Obj::Ref(n, _) = o { *n } else { 0 };
+        if id != 0 {
+            if let Some(s) = self.c.degradados.get(&id) {
+                return s.clone();
+            }
+        }
+        let s = Degradado::new(self.c.doc, o, &self.res).map(Arc::new);
+        if id != 0 {
+            self.c.degradados.insert(id, s.clone());
+        }
+        s
+    }
+
+    fn patron(&mut self, o: &Obj, color: crate::color::Rgb) -> Option<Tinta> {
+        let doc = self.c.doc;
+        let r = doc.resolve(o);
+        let d = r.as_dict()?.clone();
+        let m = doc.nums(&doc.at(&d, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID);
+        if doc.at(&d, "PatternType").int() == Some(2) {
+            let s = self.degradado(d.get("Shading"))?;
+            return Some(Tinta::Degradado(s, m));
+        }
+        let s = r.as_stream()?;
+        let caja = doc.nums(&doc.at(&d, "BBox")).and_then(|v| Rect::de(&v))?;
+        let paso = |k: &str, def: f64| doc.at(&d, k).num().filter(|x| *x != 0.0 && x.is_finite()).unwrap_or(def).abs();
+        let (px, py) = (paso("XStep", caja.w()), paso("YStep", caja.h()));
+        let mut gs = Gs::new();
+        let sin_color = doc.at(&d, "PaintType").int() == Some(2);
+        if sin_color {
+            gs.f.tinta = Tinta::Color(color);
+            gs.s.tinta = Tinta::Color(color);
+        }
+        let h = gs.huella(&self.res, d.has("Resources"));
+        let clave = (s.id.0 as u64 | 1 << 40, h);
+        let l = match self.c.formas.get(&clave).filter(|_| s.id.0 != 0) {
+            Some(l) => l.clone(),
+            None => {
+                if self.c.en_curso.contains(&clave.0) && s.id.0 != 0 || self.c.en_curso.len() > 2000 {
+                    return None;
+                }
+                self.c.en_curso.push(clave.0);
+                let b = doc.stream(s);
+                let res = if d.has("Resources") { doc.at(&d, "Resources") } else { self.res.clone() };
+                let mut i = Interp::new(self.c, gs, res);
+                i.sin_color = sin_color;
+                i.recorta(Path::rect(&caja), false);
+                i.corre(&b);
+                let l = i.fin();
+                self.c.en_curso.pop();
+                self.c.formas.insert(clave, l.clone());
+                l
+            }
+        };
+        if l.items.is_empty() || px <= 0.0 || py <= 0.0 {
+            return Some(Tinta::Nada);
+        }
+        Some(Tinta::Mosaico(Arc::new(Mosaico { l, m, caja, px, py })))
+    }
+
+    fn fuente(&mut self, o: &Obj) -> Arc<Fuente> {
+        let doc = self.c.doc;
+        let id = if let Obj::Ref(n, _) = o { *n } else { 0 };
+        if id != 0 {
+            if let Some(f) = doc.cachés.fuentes.lock().unwrap().get(&id) {
+                return f.clone();
+            }
+        }
+        let r = doc.resolve(o);
+        let vacio = Arc::new(Dict::new());
+        let f = Arc::new(Fuente::new(doc, r.as_dict().unwrap_or(&vacio)));
+        if id != 0 {
+            doc.cachés.fuentes.lock().unwrap().insert(id, f.clone());
+        }
+        f
+    }
+
+    // ---- XObjects ----
+
+    fn objeto(&mut self, s: &Arc<Stream>) {
+        let doc = self.c.doc;
+        if self.n_ocultas > 0 || s.dict.has("OC") && !self.c.capas.visible(doc, s.dict.get("OC")) {
+            return;
+        }
+        let sub = doc.at(&s.dict, "Subtype");
+        if sub.is_name("Image") {
+            let r = match self.c.imagenes.get(&s.id.0).filter(|_| s.id.0 != 0) {
+                Some(r) => r.clone(),
+                None => {
+                    let r = image::Ref::new(doc, s, &self.res).map(Arc::new);
+                    self.c.imagenes.insert(s.id.0, r.clone());
+                    r
+                }
+            };
+            if let Some(r) = r {
+                self.imagen(r);
+            }
+        } else if sub.is_name("Form") || s.dict.has("BBox") {
+            self.forma(s, None);
+        }
+    }
+    fn imagen(&mut self, r: Arc<image::Ref>) {
+        let caja = Rect::new(0.0, 0.0, 1.0, 1.0).con(&self.gs.ctm);
+        let e = self.estado(self.gs.af, self.gs.bm, self.gs.masc.clone());
+        let m = Box::new(self.gs.ctm);
+        // las que miden menos de un píxel se ensanchan al dibujar, así que la caja va con holgura
+        let caja = caja.crece(1e-6 * (caja.w() + caja.h()));
+        if r.plantilla {
+            let Some(tinta) = self.tinta(false) else { return };
+            self.emite(Que::Plantilla { r, m, tinta }, caja, e);
+        } else if !self.sin_color {
+            self.emite(Que::Imagen { r, m }, caja, e);
+        }
+    }
+    /// Los colores que son patrones están atados al espacio de quien los puso.
+    fn rebasa(gs: &mut Gs, m: &M) {
+        let Some(inv) = m.inv() else { return };
+        for c in [&mut gs.f, &mut gs.s] {
+            c.tinta = match &c.tinta {
+                Tinta::Mosaico(p) => Tinta::Mosaico(Arc::new(Mosaico { l: p.l.clone(), m: p.m.por(&inv), ..**p })),
+                Tinta::Degradado(s, n) => Tinta::Degradado(s.clone(), n.por(&inv)),
+                t => t.clone(),
+            };
+        }
+    }
+    /// Interpreta un formulario (una vez por cada estado heredado distinto).
+    fn compila(&mut self, s: &Arc<Stream>, gs: Gs, _m: M) -> Option<Arc<Lista>> {
+        let doc = self.c.doc;
+        let propio = s.dict.has("Resources");
+        let clave = (s.id.0 as u64, gs.huella(&self.res, propio));
+        if s.id.0 != 0 {
+            if let Some(l) = self.c.formas.get(&clave) {
+                return Some(l.clone());
+            }
+            if self.c.en_curso.contains(&clave.0) {
+                return None;
+            }
+        }
+        if self.c.en_curso.len() > 2000 {
+            return None;
+        }
+        self.c.en_curso.push(clave.0);
+        let b = doc.stream(s);
+        let res = if propio { doc.at(&s.dict, "Resources") } else { self.res.clone() };
+        let caja = doc.nums(&doc.at(&s.dict, "BBox")).and_then(|v| Rect::de(&v));
+        let sin_color = self.sin_color;
+        let mut i = Interp::new(self.c, gs, res);
+        i.sin_color = sin_color;
+        if let Some(c) = caja {
+            i.recorta(Path::rect(&c), false);
+        }
+        i.corre(&b);
+        let l = i.fin();
+        self.c.en_curso.pop();
+        if s.id.0 != 0 {
+            self.c.formas.insert(clave, l.clone());
+        }
+        Some(l)
+    }
+    fn forma(&mut self, s: &Arc<Stream>, matriz: Option<M>) {
+        let doc = self.c.doc;
+        let m = matriz.unwrap_or_else(|| doc.nums(&doc.at(&s.dict, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID)).por(&self.gs.ctm);
+        let gr = doc.at(&s.dict, "Group");
+        let gr = gr.as_dict().filter(|g| doc.at(g, "S").is_name("Transparency"));
+        let mut gs = self.gs.clone();
+        gs.ctm = M::ID;
+        gs.clip = 0;
+        gs.masc = None;
+        Self::rebasa(&mut gs, &m);
+        let (af, bm, masc) = (self.gs.af, self.gs.bm, self.gs.masc.clone());
+        if gr.is_some() {
+            (gs.af, gs.as_, gs.bm) = (1.0, 1.0, Mezcla::Normal);
+        }
+        let Some(l) = self.compila(s, gs, m) else { return };
+        if l.items.is_empty() {
+            return;
+        }
+        let caja = l.caja.con(&m);
+        let b = Box::new(m);
+        match gr {
+            Some(g) => {
+                let aislado = doc.at(g, "I").bool().unwrap_or(false);
+                let ko = doc.at(g, "K").bool().unwrap_or(false);
+                let e = self.estado(af, bm, masc);
+                let directo = self.l.estados[e as usize].llano() && !ko && (!aislado || l.llana);
+                let que = if directo { Que::Forma { l, m: b } } else { Que::Grupo { l, m: b, aislado, ko } };
+                self.emite(que, caja, e);
+            }
+            None => {
+                let e = self.estado(1.0, Mezcla::Normal, masc.clone());
+                let que = if masc.is_some() { Que::Grupo { l, m: b, aislado: false, ko: false } } else { Que::Forma { l, m: b } };
+                self.emite(que, caja, e);
+            }
+        }
+    }
+
+    // ---- texto ----
+
+    fn salto(&mut self, x: f64, y: f64) {
+        self.tlm = M::tras(x, y).por(&self.tlm);
+        self.tm = self.tlm;
+    }
+    #[inline]
+    fn avanza(&mut self, x: f64, y: f64) {
+        self.tm.e += x * self.tm.a + y * self.tm.c;
+        self.tm.f += x * self.tm.b + y * self.tm.d;
+    }
+    fn muestra_ultimo(&mut self) {
+        if let (Some(Obj::Str(s)), Some(f)) = (self.ops.last().cloned(), self.gs.fuente.clone()) {
+            self.muestra(&f, &s);
+        }
+    }
+    fn muestra(&mut self, f: &Arc<Fuente>, s: &[u8]) {
+        let (cuerpo, th, tc, tw) = (self.gs.cuerpo, self.gs.th, self.gs.tc, self.gs.tw);
+        let modo = if self.n_ocultas > 0 { 3 } else { self.gs.modo };
+        // del glifo (1 = cuerpo) a la lista, sin la posición
+        let base = M::new(cuerpo * th, 0.0, 0.0, cuerpo, 0.0, self.gs.alza);
+        let lin = base.por(&self.tm).por(&self.gs.ctm);
+        let mut letras: Vec<Letra> = Vec::with_capacity(s.len());
+        f.letras(s, |l| letras.push(l));
+        if f.t3.is_some() {
+            for l in letras {
+                if modo != 3 {
+                    self.glifo_t3(f, l);
+                }
+                self.avanza((l.ancho * cuerpo + tc + if l.cod == 32 { tw } else { 0.0 }) * th, 0.0);
+            }
+            return;
+        }
+        let rellena = matches!(modo, 0 | 2 | 4 | 6);
+        let traza = matches!(modo, 1 | 2 | 5 | 6);
+        let recorta = modo >= 4;
+        let de = self.l.letras.len();
+        let mut caja = Rect::NADA;
+        let m32 = [lin.a as f32, lin.b as f32, lin.c as f32, lin.d as f32];
+        for l in &letras {
+            // origen del glifo, en la lista
+            let (vx, vy) = (l.vert.0 as f64, l.vert.1 as f64);
+            let p = M::new(1.0, 0.0, 0.0, 1.0, -vx * cuerpo * th, self.gs.alza - vy * cuerpo).por(&self.tm);
+            let (x, y) = self.gs.ctm.ap(p.e, p.f);
+            if l.gid != NADA && modo != 3 {
+                let g = f.glifo(l.gid);
+                if !g.path.vacio() {
+                    let ex = l.ex as f64;
+                    if traza || recorta {
+                        let mg = M::new(lin.a * ex, lin.b * ex, lin.c, lin.d, x, y);
+                        let q = g.path.con(&mg);
+                        if traza {
+                            self.pinta(&q, if rellena { Some(false) } else { None }, true);
+                        }
+                        if recorta {
+                            self.clip_texto.get_or_insert_with(Path::default).junta(&q, &M::ID);
+                        }
+                    }
+                    if rellena && !traza {
+                        let b = Rect::new(g.caja.x0 * ex, g.caja.y0, g.caja.x1 * ex, g.caja.y1).con(&M { e: x, f: y, ..lin });
+                        caja = caja.une(&b);
+                        self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
+                    }
+                }
+            }
+            let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };
+            if f.vertical {
+                self.avanza(0.0, l.ancho * cuerpo + esp);
+            } else {
+                self.avanza((l.ancho * cuerpo + esp) * th, 0.0);
+            }
+        }
+        if recorta && self.clip_texto.is_none() {
+            self.clip_texto = Some(Path::default());
+        }
+        let a = self.l.letras.len();
+        if a == de {
+            return;
+        }
+        let visible = !caja.corta(&self.caja_clip()).vacio();
+        let Some(tinta) = self.tinta(false).filter(|_| visible) else {
+            self.l.letras.truncate(de);
+            return;
+        };
+        let e = self.estado(self.gs.af, self.gs.bm, self.gs.masc.clone());
+        let c = caja32(&caja.corta(&self.caja_clip()));
+        if let Some(Item { que: Que::Glifos { f: f2, m, de: d2, a: a2, tinta: t2 }, clip, est, caja }) = self.l.items.last_mut() {
+            if Arc::ptr_eq(f, f2) && *m == m32 && *a2 as usize == de && *t2 == tinta && *clip == self.gs.clip && *est == e && a - (*d2 as usize) < 300 {
+                *a2 = a as u32;
+                for i in 0..2 {
+                    caja[i] = caja[i].min(c[i]);
+                    caja[i + 2] = caja[i + 2].max(c[i + 2]);
+                }
+                return;
+            }
+        }
+        self.l.items.push(Item { que: Que::Glifos { f: f.clone(), m: m32, de: de as u32, a: a as u32, tinta }, clip: self.gs.clip, est: e, caja: c });
+    }
+    fn glifo_t3(&mut self, f: &Arc<Fuente>, l: Letra) {
+        let t = f.t3.as_ref().unwrap();
+        let Some(s) = t.procs.get(&(l.cod as u8)) else { return };
+        let base = M::new(self.gs.cuerpo * self.gs.th, 0.0, 0.0, self.gs.cuerpo, 0.0, self.gs.alza);
+        let m = t.matriz.por(&base).por(&self.tm).por(&self.gs.ctm);
+        let mut gs = self.gs.clone();
+        gs.ctm = M::ID;
+        gs.clip = 0;
+        gs.masc = None;
+        gs.modo = 0;
+        gs.s = gs.f.clone();
+        gs.trazo = Arc::new(Trazo::default());
+        (gs.af, gs.as_, gs.bm) = (1.0, 1.0, Mezcla::Normal);
+        Self::rebasa(&mut gs, &m);
+        let clave = ((f.id as u64) << 8 | l.cod as u64 & 255 | 1 << 50, gs.huella(&self.res, !t.recursos.is_null()));
+        let lista = match self.c.formas.get(&clave) {
+            Some(l) => l.clone(),
+            None => {
+                if self.c.en_curso.contains(&clave.0) || self.c.en_curso.len() > 2000 {
+                    return;
+                }
+                self.c.en_curso.push(clave.0);
+                let b = self.c.doc.stream(s);
+                let res = if t.recursos.is_null() { self.res.clone() } else { t.recursos.clone() };
+                let mut i = Interp::new(self.c, gs, res);
+                i.corre(&b);
+                let l = i.fin();
+                self.c.en_curso.pop();
+                self.c.formas.insert(clave, l.clone());
+                l
+            }
+        };
+        if lista.items.is_empty() {
+            return;
+        }
+        let e = self.estado(self.gs.af, self.gs.bm, self.gs.masc.clone());
+        let caja = lista.caja.con(&m);
+        let b = Box::new(m);
+        let que = if self.l.estados[e as usize].llano() { Que::Forma { l: lista, m: b } } else { Que::Grupo { l: lista, m: b, aislado: false, ko: false } };
+        self.emite(que, caja, e);
+    }
+
+    // ---- imágenes en línea ----
+
+    fn en_linea(&mut self, lx: &mut Lexer) {
+        let mut d = Dict::new();
+        loop {
+            match lx.next() {
+                Tok::Name(k) => {
+                    let t = lx.next();
+                    if let Tok::Key(b"ID") = t {
+                        break;
+                    }
+                    let v = lx.object_from(t, 0);
+                    let k = match &*k {
+                        b"BPC" => "BitsPerComponent",
+                        b"CS" => "ColorSpace",
+                        b"D" => "Decode",
+                        b"DP" => "DecodeParms",
+                        b"F" => "Filter",
+                        b"H" => "Height",
+                        b"IM" => "ImageMask",
+                        b"I" => "Interpolate",
+                        b"W" => "Width",
+                        o => std::str::from_utf8(o).unwrap_or("?"),
+                    };
+                    d.set(k, v);
+                }
+                Tok::Key(b"ID") => break,
+                Tok::Eof => return,
+                _ => {}
+            }
+        }
+        // un solo blanco detrás de ID (o CR LF)
+        if lx.d.get(lx.p) == Some(&b'\r') && lx.d.get(lx.p + 1) == Some(&b'\n') {
+            lx.p += 2;
+        } else if lx.d.get(lx.p).is_some_and(|c| is_space(*c)) {
+            lx.p += 1;
+        }
+        let ini = lx.p;
+        // el espacio de color puede ser un nombre de los recursos
+        if let Some(n) = d.get("ColorSpace").as_name().map(|n| n.to_vec()) {
+            let r = self.recurso("ColorSpace", &n);
+            if !r.is_null() && !matches!(&n[..], b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"G" | b"RGB" | b"CMYK") {
+                d.set("ColorSpace", r);
+            }
+        }
+        let doc = self.c.doc;
+        let fs = doc.filtros(&d);
+        let minimo = self.minimo_en_linea(&d, &fs, &lx.d[ini..]);
+        let fin = Self::busca_ei(lx.d, ini, ini + minimo);
+        let datos = &lx.d[ini..fin.0];
+        lx.p = fin.1;
+        let s = Arc::new(Stream { dict: Arc::new(d), raw: Raw::Mem(Arc::new(datos.to_vec())), id: (0, 0) });
+        if self.n_ocultas > 0 {
+            return;
+        }
+        if let Some(r) = image::Ref::new(doc, &s, &self.res) {
+            self.imagen(Arc::new(r));
+        }
+    }
+    /// Cuántos bytes de datos hay seguro, para no confundir un «EI» de dentro con el final.
+    fn minimo_en_linea(&self, d: &Dict, fs: &[(Name, Params)], b: &[u8]) -> usize {
+        let doc = self.c.doc;
+        match fs.first().map(|f| &*f.0) {
+            None => {
+                let i = |k: &str| doc.at(d, k).int().unwrap_or(0).max(0) as usize;
+                let masc = doc.at(d, "ImageMask").bool().unwrap_or(false);
+                let n = if masc { 1 } else { Cs::new(doc, d.get("ColorSpace"), &self.res).map_or(1, |c| c.n()) };
+                let bpc = if masc { 1 } else { i("BitsPerComponent").max(1) };
+                (i("Width").saturating_mul(n).saturating_mul(bpc)).div_ceil(8).saturating_mul(i("Height")).min(b.len())
+            }
+            Some(b"FlateDecode" | b"Fl") => {
+                let mut z = Inflater::new(b);
+                let mut o = vec![];
+                loop {
+                    let l = o.len() + (1 << 20);
+                    match z.sigue(&mut o, l) {
+                        EstZ::Sigue if o.len() < 1 << 28 => {
+                            let q = o.len().saturating_sub(32768);
+                            o.drain(..q);
+                        }
+                        EstZ::Fin => return z.usados().min(b.len()),
+                        _ => return 0,
+                    }
+                }
+            }
+            Some(b"ASCIIHexDecode" | b"AHx") => b.iter().position(|c| *c == b'>').map_or(0, |p| p + 1),
+            Some(b"ASCII85Decode" | b"A85") => find(b, b"~>", 0).map_or(0, |p| p + 2),
+            Some(b"RunLengthDecode" | b"RL") => {
+                let mut p = 0;
+                while p < b.len() && b[p] != 128 {
+                    p += if b[p] < 128 { b[p] as usize + 2 } else { 2 };
+                }
+                (p + 1).min(b.len())
+            }
+            Some(b"DCTDecode" | b"DCT") => {
+                // de marca en marca hasta el final de la imagen
+                let mut p = 2;
+                while p + 4 <= b.len() {
+                    if b[p] != 0xFF {
+                        p += 1;
+                        continue;
+                    }
+                    match b[p + 1] {
+                        0xD9 => return p + 2,
+                        0 | 1 | 0xD0..=0xD8 | 0xFF => p += if b[p + 1] == 0xFF { 1 } else { 2 },
+                        _ => p += 2 + ((b[p + 2] as usize) << 8 | b[p + 3] as usize),
+                    }
+                }
+                0
+            }
+            _ => 0,
+        }
+    }
+    /// Dónde acaban los datos y dónde sigue el contenido.
+    fn busca_ei(d: &[u8], ini: usize, desde: usize) -> (usize, usize) {
+        let mut p = desde.min(d.len());
+        while let Some(q) = find(d, b"EI", p) {
+            let antes = q == ini || q == desde || is_space(d[q - 1]);
+            let detras = d.get(q + 2).is_none_or(|c| is_space(*c) || *c == b'Q');
+            if antes && detras {
+                // lo que venga tiene que parecer contenido, no datos
+                let sig = &d[(q + 2).min(d.len())..(q + 34).min(d.len())];
+                if sig.iter().all(|c| matches!(c, 9 | 10 | 12 | 13 | 32..=126) || *c == 0) {
+                    let f = if q > ini && is_space(d[q - 1]) && q > desde { q - 1 } else { q };
+                    return (f, q + 2);
+                }
+            }
+            p = q + 1;
+        }
+        (d.len(), d.len())
+    }
+
+    // ---- anotaciones ----
+
+    fn anotaciones(&mut self, p: &Pagina) {
+        let doc = self.c.doc;
+        let a = doc.at(&p.dict, "Annots");
+        for o in a.as_array().map(|a| a.to_vec()).unwrap_or_default() {
+            let o = doc.resolve(&o);
+            let Some(d) = o.as_dict() else { continue };
+            let fl = doc.at(d, "F").int().unwrap_or(0);
+            if fl & (2 | 32) != 0 || doc.at(d, "Subtype").is_name("Popup") || d.has("OC") && !self.c.capas.visible(doc, d.get("OC")) {
+                continue;
+            }
+            let ap = doc.at(d, "AP");
+            let Some(ap) = ap.as_dict() else { continue };
+            let n = match doc.at(ap, "N") {
+                Obj::Dict(e) => match doc.at(d, "AS").as_name() {
+                    Some(s) => doc.resolve(e.get_b(s)),
+                    None => Obj::Null,
+                },
+                o => o,
+            };
+            let Some(s) = n.as_stream() else { continue };
+            let Some(r) = doc.nums(&doc.at(d, "Rect")).and_then(|v| Rect::de(&v)) else { continue };
+            let Some(b) = doc.nums(&doc.at(&s.dict, "BBox")).and_then(|v| Rect::de(&v)) else { continue };
+            let m = doc.nums(&doc.at(&s.dict, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID);
+            let t = b.con(&m);
+            let (sx, sy) = (if t.w() > 0.0 { r.w() / t.w() } else { 1.0 }, if t.h() > 0.0 { r.h() / t.h() } else { 1.0 });
+            let a = M::new(sx, 0.0, 0.0, sy, r.x0 - t.x0 * sx, r.y0 - t.y0 * sy);
+            self.gs = Gs::new();
+            if s.dict.has("OC") && !self.c.capas.visible(doc, s.dict.get("OC")) {
+                continue;
+            }
+            self.res = Obj::Null;
+            self.forma(s, Some(m.por(&a)));
+        }
+    }
+}
+

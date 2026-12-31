@@ -1,0 +1,194 @@
+//! La página ya interpretada: una lista de lo que hay que pintar, que se puede dibujar a cualquier tamaño.
+use crate::color::Rgb;
+use crate::font::Fuente;
+use crate::geom::{Rect, M};
+use crate::image;
+use crate::path::{Path, Trazo, Tz};
+use crate::shading::Degradado;
+use std::sync::Arc;
+
+#[derive(Default)]
+pub struct Lista {
+    pub items: Vec<Item>,
+    pub clips: Vec<Nodo>,
+    pub estados: Vec<Estado>,
+    pub tintas: Vec<Tinta>,
+    pub trazos: Vec<(Trazo, M)>,
+    /// Trazados de toda la lista, seguidos.
+    pub ops: Vec<u8>,
+    pub pts: Vec<(f64, f64)>,
+    pub letras: Vec<Pos>,
+    pub caja: Rect,
+    /// Cuánto cuesta dibujarla, contando lo que lleva dentro.
+    pub peso: f64,
+    /// ¿Todo se pinta en modo normal, sin máscaras ni nada que mire al fondo?
+    pub llana: bool,
+    /// Distinta en cada lista, para las cachés.
+    pub id: usize,
+}
+#[derive(Clone, Copy)]
+pub struct Pos {
+    pub gid: u32,
+    pub ex: f32,
+    pub x: f64,
+    pub y: f64,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Trozo {
+    pub o: u32,
+    pub no: u32,
+    pub p: u32,
+    pub np: u32,
+}
+pub struct Item {
+    pub que: Que,
+    /// 0: sin recorte; si no, el nodo `clip - 1`.
+    pub clip: u32,
+    pub est: u32,
+    pub caja: [f32; 4],
+}
+pub enum Que {
+    Relleno { t: Trozo, par: bool, tinta: u32 },
+    Trazo { t: Trozo, trazo: u32, tinta: u32 },
+    Glifos { f: Arc<Fuente>, m: [f32; 4], de: u32, a: u32, tinta: u32 },
+    Imagen { r: Arc<image::Ref>, m: Box<M> },
+    Plantilla { r: Arc<image::Ref>, m: Box<M>, tinta: u32 },
+    Degradado { s: Arc<Degradado>, m: Box<M> },
+    /// Se dibuja tal cual, como si estuviera escrito aquí.
+    Forma { l: Arc<Lista>, m: Box<M> },
+    Grupo { l: Arc<Lista>, m: Box<M>, aislado: bool, ko: bool },
+}
+#[derive(Clone)]
+pub enum Tinta {
+    Color(Rgb),
+    Mosaico(Arc<Mosaico>),
+    Degradado(Arc<Degradado>, M),
+    /// No deja marca.
+    Nada,
+}
+pub struct Mosaico {
+    pub l: Arc<Lista>,
+    /// Del espacio de la celda al de la lista.
+    pub m: M,
+    pub caja: Rect,
+    pub px: f64,
+    pub py: f64,
+}
+pub struct Nodo {
+    pub padre: u32,
+    pub que: Clip,
+    /// Lo que deja pasar, contando los de arriba.
+    pub caja: Rect,
+}
+pub enum Clip {
+    Rect(Rect),
+    Path(Path, bool),
+}
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Mezcla {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+impl Mezcla {
+    pub fn de(n: &[u8]) -> Option<Mezcla> {
+        use Mezcla::*;
+        Some(match n {
+            b"Normal" | b"Compatible" => Normal,
+            b"Multiply" => Multiply,
+            b"Screen" => Screen,
+            b"Overlay" => Overlay,
+            b"Darken" => Darken,
+            b"Lighten" => Lighten,
+            b"ColorDodge" => ColorDodge,
+            b"ColorBurn" => ColorBurn,
+            b"HardLight" => HardLight,
+            b"SoftLight" => SoftLight,
+            b"Difference" => Difference,
+            b"Exclusion" => Exclusion,
+            b"Hue" => Hue,
+            b"Saturation" => Saturation,
+            b"Color" => Color,
+            b"Luminosity" => Luminosity,
+            _ => return None,
+        })
+    }
+}
+#[derive(Clone)]
+pub struct Estado {
+    pub alfa: f32,
+    pub mezcla: Mezcla,
+    pub masc: Option<Arc<Mascara>>,
+}
+impl Estado {
+    pub fn igual(&self, o: &Estado) -> bool {
+        self.alfa == o.alfa
+            && self.mezcla == o.mezcla
+            && match (&self.masc, &o.masc) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+    pub fn llano(&self) -> bool {
+        self.alfa == 1.0 && self.mezcla == Mezcla::Normal && self.masc.is_none()
+    }
+}
+/// Máscara blanda.
+pub struct Mascara {
+    pub l: Arc<Lista>,
+    pub m: M,
+    pub luz: bool,
+    pub fondo: Rgb,
+    pub tr: Option<Box<[f32; 256]>>,
+    /// La máscara en la que ya se estaba (formularios dentro de algo enmascarado).
+    pub id: usize,
+}
+
+impl Lista {
+    #[inline]
+    pub fn tz(&self, t: &Trozo) -> Tz<'_> {
+        Tz { ops: &self.ops[t.o as usize..(t.o + t.no) as usize], p: &self.pts[t.p as usize..(t.p + t.np) as usize] }
+    }
+    pub fn mete(&mut self, p: &Path, m: &M) -> (Trozo, Rect) {
+        let t = Trozo { o: self.ops.len() as u32, no: p.ops.len() as u32, p: self.pts.len() as u32, np: p.p.len() as u32 };
+        self.ops.extend_from_slice(&p.ops);
+        let mut r = Rect::NADA;
+        if *m == M::ID {
+            for q in &p.p {
+                r.mas(q.0, q.1);
+            }
+            self.pts.extend_from_slice(&p.p);
+        } else {
+            self.pts.extend(p.p.iter().map(|q| {
+                let q = m.ap(q.0, q.1);
+                r.mas(q.0, q.1);
+                q
+            }));
+        }
+        (t, r)
+    }
+}
+/// A 32 bits, sin que la caja mengüe al redondear.
+pub fn caja32(r: &Rect) -> [f32; 4] {
+    let abajo = |x: f64| (x as f32).next_down();
+    let arriba = |x: f64| (x as f32).next_up();
+    [abajo(r.x0), abajo(r.y0), arriba(r.x1), arriba(r.y1)]
+}
+pub fn de32(r: &[f32; 4]) -> Rect {
+    Rect::new(r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64)
+}

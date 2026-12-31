@@ -116,11 +116,17 @@ def codificaciones():
         v = re.findall(r'"([^"]*)"', re.search("const %s = \\[(.*?)\\];" % n, w, re.S).group(1))
         assert len(v) == 256
         out.append(" ".join(x or ".notdef" for x in v))
-    from fontTools.cffLib import cffStandardStrings
+    from fontTools.cffLib import cffExpertSubsetStrings, cffIExpertStrings, cffStandardStrings
     out.append(" ".join(cffStandardStrings))
     # orden estándar de los glifos de Macintosh, para la tabla post
     from fontTools.ttLib.standardGlyphOrder import standardGlyphOrder
     out.append(" ".join(standardGlyphOrder))
+    for n in ("ExpertEncoding", "MacExpertEncoding"):
+        v = re.findall(r'"([^"]*)"', re.search("const %s = \\[(.*?)\\];" % n, w, re.S).group(1))
+        assert len(v) == 256
+        out.append(" ".join(x or ".notdef" for x in v))
+    out.append(" ".join(cffIExpertStrings))
+    out.append(" ".join(cffExpertSubsetStrings))
     open(os.path.join(SAL, "codificaciones.txt"), "w").write("\n".join(out))
 
 

@@ -371,7 +371,7 @@ fn paeth<const B: usize>(f: &mut [u8], arriba: &[u8]) {
     }
 }
 
-fn tiff(f: &mut [u8], colors: usize, bpc: usize) {
+pub fn tiff(f: &mut [u8], colors: usize, bpc: usize) {
     match bpc {
         8 => {
             for i in colors..f.len() {

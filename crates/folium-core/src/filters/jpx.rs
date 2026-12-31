@@ -1110,7 +1110,7 @@ fn ondicula<T: Copy + Default + Send + Sync>(v: &mut [T], paso: usize, re: &Res,
     std::thread::scope(|s| {
         for tr in v[..(h - 1) * paso + w].chunks_mut(por * paso) {
             let f = &f;
-            let ir = move || {
+            let mut ir = move || {
                 let mut t = vec![T::default(); w];
                 for fila in tr.chunks_mut(paso) {
                     let fila = &mut fila[..w];

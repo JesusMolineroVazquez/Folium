@@ -107,6 +107,11 @@ pub struct Rect {
     pub x1: f64,
     pub y1: f64,
 }
+impl Default for Rect {
+    fn default() -> Self {
+        Rect::NADA
+    }
+}
 impl Rect {
     pub const NADA: Rect = Rect { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY };
     pub const TODO: Rect = Rect { x0: -1e30, y0: -1e30, x1: 1e30, y1: 1e30 };

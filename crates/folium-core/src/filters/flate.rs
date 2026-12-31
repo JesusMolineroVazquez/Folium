@@ -140,6 +140,10 @@ impl<'a> Inflater<'a> {
     pub fn crudo(d: &'a [u8], p: usize) -> Self {
         Inflater { d, p, buf: 0, nb: 0, ultimo: false, fase: Fase::Cabecera, tl: vec![], td: vec![] }
     }
+    /// Bytes de la entrada que ya se han gastado, con la suma de comprobación del final.
+    pub fn usados(&self) -> usize {
+        self.p - (self.nb / 8) as usize + 4
+    }
     #[inline(always)]
     fn llena(&mut self) {
         if self.p + 8 <= self.d.len() {

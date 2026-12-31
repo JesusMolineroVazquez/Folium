@@ -54,6 +54,19 @@ impl Path {
         self.ops.extend_from_slice(&o.ops);
         self.p.extend(o.p.iter().map(|p| m.ap(p.0, p.1)));
     }
+    #[inline]
+    pub fn t(&self) -> Tz<'_> {
+        Tz { ops: &self.ops, p: &self.p }
+    }
+}
+
+/// Un trazado prestado: los de una página van todos seguidos en dos listas.
+#[derive(Clone, Copy, Debug)]
+pub struct Tz<'a> {
+    pub ops: &'a [u8],
+    pub p: &'a [(f64, f64)],
+}
+impl Tz<'_> {
     /// Si es un solo rectángulo derecho, cuál.
     pub fn como_rect(&self) -> Option<Rect> {
         let n = self.p.len();
@@ -63,7 +76,7 @@ impl Path {
         if self.ops.len() > n + 1 || (self.ops.len() == n + 1 && self.ops[n] != CIERRA) {
             return None;
         }
-        let p = &self.p;
+        let p = self.p;
         if n == 5 && p[4] != p[0] {
             return None;
         }
@@ -83,7 +96,7 @@ impl Path {
         let mut i = 0;
         let mut ini = (0.0, 0.0);
         let mut suelto = true;
-        for &o in &self.ops {
+        for &o in self.ops {
             match o {
                 MUEVE => {
                     if !v.is_empty() {
@@ -240,11 +253,11 @@ impl Aristas {
             self.seg(o, p[p.len() - 1]);
         }
     }
-    pub fn relleno(&mut self, p: &Path, m: &M, tol: f64) {
+    pub fn relleno(&mut self, p: Tz, m: &M, tol: f64) {
         let mut i = 0;
         let mut ini = (0.0, 0.0);
         let mut u = (0.0, 0.0);
-        for &o in &p.ops {
+        for &o in p.ops {
             match o {
                 MUEVE => {
                     self.seg(u, ini);
@@ -305,9 +318,10 @@ impl Default for Trazo {
     }
 }
 
-/// Contorno de un trazo. `m` va del espacio del usuario (donde el grosor es uniforme) al del dispositivo, y `p` está en el del usuario.
+/// Contorno de un trazo. `mp` lleva los puntos de `p` al dispositivo, y `m` va del espacio del usuario (donde el grosor es uniforme) al del
+/// dispositivo.
 /// Devuelve la parte de tinta con la que hay que pintar (menos de 1 si los guiones son más finos que un píxel).
-pub fn contorno(p: &Path, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas) -> f64 {
+pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas) -> f64 {
     let (smax, smin) = m.estira();
     if smax <= 0.0 || !smax.is_finite() {
         return 1.0;
@@ -317,9 +331,13 @@ pub fn contorno(p: &Path, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas) -> f
     if ancho * smax < minimo {
         ancho = minimo / smax;
     }
-    let conf = m.conforme() || smin <= smax * 1e-6;
     // si el estiramiento es igual en todas las direcciones, se trabaja ya en píxeles
-    let (mu, md, esc) = if conf { (*m, M::ID, smax) } else { (M::ID, *m, 1.0) };
+    let inv = if m.conforme() || smin <= smax * 1e-6 { None } else { m.inv() };
+    let conf = inv.is_none();
+    let (mu, md, esc) = match inv {
+        None => (*mp, M::ID, smax),
+        Some(i) => (mp.por(&i), *m, 1.0),
+    };
     let r = ancho * esc / 2.0;
     let tol = 0.1 / if conf { 1.0 } else { smax };
     let tol_disco = tol;
