@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 /// Lo que pueden ocupar las teselas dibujadas.
 const TOPE: usize = 384 << 20;
+/// Más texto que este no se copia.
+const TOPE_TEXTO: usize = 256 << 20;
 const HAY_TESELA: u32 = 0x8001;
 const HAY_LIBRO: u32 = 0x8002;
 const HAY_COPIA: u32 = 0x8003;
@@ -314,13 +316,13 @@ fn al_portapapeles(v: H, t: &str) {
 fn copia(v: H) {
     let Some(Some((l, (a, b)))) = con(|a| a.vista.as_ref().and_then(|v| Some((v.libro.clone(), v.seleccion()?)))) else { return };
     if b.0 - a.0 < 8 {
-        al_portapapeles(v, &l.escrito(a, b, || true));
+        al_portapapeles(v, &l.escrito(a, b, TOPE_TEXTO, || true));
         return;
     }
     // si son muchas páginas, sin parar la ventana
     let v = v as usize;
     std::thread::spawn(move || {
-        let t = l.escrito(a, b, || Arc::strong_count(&l) > 1);
+        let t = l.escrito(a, b, TOPE_TEXTO, || Arc::strong_count(&l) > 1);
         *COPIADO.lock().unwrap() = Some(t);
         unsafe { PostMessageW(v as H, HAY_COPIA, 0, 0) };
     });
@@ -329,7 +331,7 @@ fn abre_barra(v: H) {
     let Some(Some((k, noche, ini))) = con(|a| {
         let w = a.vista.as_ref()?;
         // lo seleccionado, si es poca cosa, es lo que se busca
-        let s = w.seleccion().filter(|(a, b)| a.0 == b.0 && b.1.saturating_sub(a.1) < 80).map(|(a, b)| w.libro.escrito(a, b, || true));
+        let s = w.seleccion().filter(|(a, b)| a.0 == b.0 && b.1.saturating_sub(a.1) < 80).map(|(a, b)| w.libro.escrito(a, b, TOPE_TEXTO, || true));
         Some((a.normal * 0.75, a.noche, s.unwrap_or_default().replace('\n', " ")))
     }) else {
         return;

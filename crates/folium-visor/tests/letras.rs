@@ -23,8 +23,8 @@ fn libro() -> Arc<Libro> {
 #[test]
 fn escrito() {
     let l = libro();
-    assert_eq!(l.escrito((2, 9), (0, 9), || true), "azul\ny otra casa\nNada por aquí\nLa última");
-    assert_eq!(l.escrito((0, 0), (9, usize::MAX), || true).lines().count(), 4);
+    assert_eq!(l.escrito((2, 9), (0, 9), 1 << 20, || true), "azul\ny otra casa\nNada por aquí\nLa última");
+    assert_eq!(l.escrito((0, 0), (9, usize::MAX), 1 << 20, || true).lines().count(), 4);
 }
 
 #[test]
@@ -57,15 +57,15 @@ fn raton() {
     v.coge(ax, ay);
     v.estira_hasta(bx, by);
     let (a, b) = v.seleccion().unwrap();
-    assert_eq!(l.escrito(a, b, || true), "casa azul\ny");
+    assert_eq!(l.escrito(a, b, 1 << 20, || true), "casa azul\ny");
     assert!(v.coge_mas(ax, ay, false));
     let (a, b) = v.seleccion().unwrap();
-    assert_eq!(l.escrito(a, b, || true), "casa");
+    assert_eq!(l.escrito(a, b, 1 << 20, || true), "casa");
     // de palabra en palabra hacia atrás, la primera no se suelta
     let (cx, cy) = (x as f64 + 21.0 * v.escala(), ay);
     v.estira_hasta(cx, cy);
     let (a, b) = v.seleccion().unwrap();
-    assert_eq!(l.escrito(a, b, || true), "Una casa");
+    assert_eq!(l.escrito(a, b, 1 << 20, || true), "Una casa");
     let mut m = vec![0u32; 324 * 400];
     v.pinta(&mut m);
     assert!(m.iter().any(|p| *p == 0xFF9EC7FF));

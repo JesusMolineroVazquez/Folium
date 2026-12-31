@@ -6,6 +6,7 @@ use crate::doc::{Doc, Pagina};
 use crate::filters::flate::{Estado as EstZ, Inflater};
 use crate::filters::Params;
 use crate::font::{Fuente, Letra, NADA};
+use crate::freno;
 use crate::function::Funcion;
 use crate::geom::{Rect, M};
 use crate::image;
@@ -16,7 +17,7 @@ use crate::shading::Degradado;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 static N: AtomicUsize = AtomicUsize::new(1);
@@ -39,6 +40,8 @@ pub struct Comun<'a> {
     espacios: HashMap<usize, (Obj, Option<Arc<Cs>>)>,
     /// Si no se quiere el dibujo, sino las letras.
     lector: Option<Box<Lector>>,
+    /// Se enciende si la página ya no hace falta.
+    cancela: Option<&'a AtomicBool>,
 }
 /// Lo que hace falta para sacar el texto de una página en vez de dibujarla.
 struct Lector {
@@ -324,8 +327,10 @@ impl Vistos {
 }
 
 /// La lista de una página, en puntos de PDF (sin girar).
-pub fn pagina(doc: &Doc, p: &Pagina) -> Arc<Lista> {
+/// Si `cancela` se enciende a medias, da lo que lleve.
+pub fn pagina(doc: &Doc, p: &Pagina, cancela: Option<&AtomicBool>) -> Arc<Lista> {
     let mut c = comun(doc);
+    c.cancela = cancela;
     let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
     i.contenido(p);
     i.fin()
@@ -352,6 +357,7 @@ fn comun(doc: &Doc) -> Comun<'_> {
         directas: HashMap::new(),
         espacios: HashMap::new(),
         lector: None,
+        cancela: None,
     }
 }
 
@@ -774,6 +780,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                     self.ops.clear();
                     self.en_linea(&mut lx);
                 }
+                Tok::Key(_) if freno::para_de_leer(self.c.cancela) => break,
                 Tok::Key(k) => {
                     match k {
                         b"true" => self.ops.push(Obj::Bool(true)),
@@ -803,6 +810,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         // lo que ha quedado a medias del bloque anterior
         let mut cola: Vec<u8> = vec![];
         while let Some((b, mut h)) = c.toma() {
+            if freno::para_de_leer(self.c.cancela) {
+                return;
+            }
             let mut d = std::borrow::Cow::Borrowed(b.datos());
             if !cola.is_empty() {
                 cola.extend_from_slice(b.datos());
@@ -863,7 +873,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
 
     fn operador(&mut self, k: &[u8]) {
-        if self.c.lector.is_some() && !de_texto(k) {
+        if freno::para_de_leer(self.c.cancela) || self.c.lector.is_some() && !de_texto(k) {
             return;
         }
         match k {

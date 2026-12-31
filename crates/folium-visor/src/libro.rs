@@ -6,14 +6,14 @@ use folium_core::texto::Texto;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct Libro {
     doc: Doc,
     paginas: usize,
     /// Las últimas páginas leídas, la más reciente al final.
-    hojas: Mutex<VecDeque<(usize, Option<Arc<Hoja>>)>>,
+    hojas: Mutex<VecDeque<(usize, Option<Arc<Hoja>>, usize)>>,
     /// Y los últimos textos.
     textos: Mutex<VecDeque<(usize, Arc<Texto>)>>,
 }
@@ -21,8 +21,9 @@ pub struct Libro {
 /// Un sitio entre dos letras del documento: la página y cuántas letras quedan antes.
 pub type Sitio = (usize, usize);
 
-/// Cuántas páginas leídas se recuerdan.
+/// Cuántas páginas leídas se recuerdan, y cuánto pueden ocupar entre todas.
 const HOJAS: usize = 12;
+const BYTES_HOJAS: usize = if cfg!(target_os = "android") { 64 << 20 } else { 512 << 20 };
 /// Lo que pueden ocupar los textos que se recuerdan.
 const TEXTOS: usize = 32 << 20;
 
@@ -66,8 +67,8 @@ impl Libro {
     pub fn todas_las_medidas(&self, sigue: impl Fn() -> bool) -> Vec<(f32, f32)> {
         a_salvo(|| medidas_todas(&self.doc, sigue)).unwrap_or_else(|| vec![(612.0, 792.0); self.paginas])
     }
-    /// Una página ya leída, lista para dibujar a cualquier tamaño.
-    pub fn hoja(&self, i: usize) -> Option<Arc<Hoja>> {
+    /// Una página ya leída, lista para dibujar a cualquier tamaño. Nada si no se entiende o si `cancela` se enciende antes.
+    pub fn hoja(&self, i: usize, cancela: Option<&AtomicBool>) -> Option<Arc<Hoja>> {
         {
             let mut v = self.hojas.lock().unwrap();
             if let Some(k) = v.iter().position(|h| h.0 == i) {
@@ -76,13 +77,26 @@ impl Libro {
                 return h.1;
             }
         }
-        let h = a_salvo(|| Hoja::new(&self.doc, i)).flatten().map(Arc::new);
+        if folium_core::freno::mediada() {
+            self.aligera();
+        }
+        let h = a_salvo(|| Hoja::new(&self.doc, i, cancela)).flatten().map(Arc::new);
+        if cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let bytes = h.as_ref().map_or(0, |h| h.lista.bytes());
         let mut v = self.hojas.lock().unwrap();
-        v.push_back((i, h.clone()));
-        if v.len() > HOJAS {
+        v.push_back((i, h.clone(), bytes));
+        while v.len() > HOJAS || v.len() > 1 && v.iter().map(|h| h.2).sum::<usize>() > BYTES_HOJAS {
             v.pop_front();
         }
         h
+    }
+    /// Suelta lo que solo se guarda para ir más deprisa.
+    pub fn aligera(&self) {
+        self.hojas.lock().unwrap().clear();
+        self.textos.lock().unwrap().clear();
+        self.doc.cachés.imagenes.lock().unwrap().clear();
     }
     /// Las letras de una página, si ya se han leído.
     pub fn texto_hecho(&self, i: usize) -> Option<Arc<Texto>> {
@@ -112,12 +126,12 @@ impl Libro {
         let ya = self.textos.lock().unwrap().iter().find(|t| t.0 == i).map(|t| t.1.clone());
         ya.unwrap_or_else(|| Arc::new(a_salvo(|| folium_core::hoja::texto(&self.doc, i)).flatten().unwrap_or_default()))
     }
-    /// Lo que hay escrito entre dos sitios, mientras `sigue` diga que sí.
-    pub fn escrito(&self, a: Sitio, b: Sitio, sigue: impl Fn() -> bool) -> String {
+    /// Lo que hay escrito entre dos sitios, hasta que pase de `tope` bytes y mientras `sigue` diga que sí.
+    pub fn escrito(&self, a: Sitio, b: Sitio, tope: usize, sigue: impl Fn() -> bool) -> String {
         let (a, b) = (a.min(b), a.max(b));
         let mut r = String::new();
         for i in a.0..=b.0.min(self.paginas - 1) {
-            if !sigue() || r.len() > 256 << 20 {
+            if !sigue() || r.len() > tope {
                 break;
             }
             let t = self.texto_de_paso(i);
@@ -129,10 +143,11 @@ impl Libro {
         r
     }
     /// Dibuja en `sal` la ventana de `w`×`h` píxeles que empieza en (x, y) de la página, a `ex` por `ey` píxeles por punto.
-    /// Falso si la página no se puede leer.
+    /// Falso si la página no se puede leer. `cancela` lo deja a medias; `leyendo`, solo mientras se lee la página, que luego vale para
+    /// cualquier otro trozo.
     #[allow(clippy::too_many_arguments)]
-    pub fn dibuja(&self, i: usize, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) -> bool {
-        let Some(hoja) = self.hoja(i) else { return false };
+    pub fn dibuja(&self, i: usize, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>, leyendo: Option<&AtomicBool>) -> bool {
+        let Some(hoja) = self.hoja(i, leyendo) else { return false };
         a_salvo(|| hoja.dibuja(&self.doc, ex, ey, x, y, w, h, sal, paso, f, cancela)).is_some()
     }
 }

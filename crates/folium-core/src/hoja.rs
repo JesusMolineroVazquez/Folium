@@ -73,10 +73,11 @@ pub fn texto(doc: &Doc, i: usize) -> Option<crate::texto::Texto> {
 }
 
 impl Hoja {
-    pub fn new(doc: &Doc, i: usize) -> Option<Hoja> {
+    /// Si `cancela` se enciende mientras se lee, lo leído no vale.
+    pub fn new(doc: &Doc, i: usize, cancela: Option<&AtomicBool>) -> Option<Hoja> {
         let p = doc.pagina(i)?;
         let (ancho, alto, base) = medidas(doc, i)?;
-        let lista = con_pila(|| crate::interp::pagina(doc, &p));
+        let lista = con_pila(|| crate::interp::pagina(doc, &p, cancela));
         Some(Hoja { lista, ancho, alto, base })
     }
     /// Dibuja la ventana de `w`×`h` píxeles que empieza en (x, y) de la página a escala (`ex`, `ey`).

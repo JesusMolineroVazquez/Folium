@@ -143,7 +143,8 @@ impl Armador {
             if t.d.0 * d.0 + t.d.1 * d.1 > 0.985 && v.abs() < 0.45 * mayor {
                 let hueco = u - self.fin;
                 let atras = self.ini - (u + av);
-                if hueco > -0.5 * menor {
+                if hueco > -0.5 * menor || u > self.ini + 0.15 * menor && !es_rtl(s.c) {
+                    // hay fuentes que dicen que sus letras son más anchas de lo que son, y cada una se coloca aparte
                     cerca = Some((u, hueco, hueco > 1.5 * mayor, ult));
                 } else if (es_rtl(s.c) || blanco && es_rtl(ult)) && (es_rtl(ult) || ult == ' ') && !self.del_reves() && (-0.3 * mayor..0.5 * mayor).contains(&atras) {
                     // de derecha a izquierda, y ya en el orden en que se lee
@@ -160,7 +161,7 @@ impl Armador {
         }
         let mut separa = 0.0;
         match cerca {
-            Some((_, hueco, lejos, ult)) => {
+            Some((u, hueco, lejos, ult)) => {
                 if lejos {
                     if !blanco && ult != ' ' {
                         let t = self.t.tramos.len() as u32 - 1;
@@ -170,6 +171,9 @@ impl Armador {
                     self.tramo(s.p, d, n, h);
                 } else {
                     separa = hueco;
+                    if let Some(l) = self.t.letras.last_mut().filter(|l| hueco < -0.3 * h && l.x0 < u as f32) {
+                        l.x1 = l.x1.min(u as f32);
+                    }
                 }
             }
             None if sigue => {
@@ -474,6 +478,11 @@ impl Texto {
         }
         (a, b)
     }
+    /// Lo mismo cuando se señala con el dedo, que no es tan fino: si ha caído en un espacio o en una coma, vale la palabra de al lado.
+    pub fn palabra_cerca(&self, i: usize) -> (usize, usize) {
+        let es = |k: &usize| self.letras.get(*k).is_some_and(|l| de_palabra(l.c));
+        self.palabra([i, i.wrapping_sub(1), i + 1].into_iter().find(es).unwrap_or(i))
+    }
     /// De dónde a dónde va la línea de la letra `i`.
     pub fn linea(&self, i: usize) -> (usize, usize) {
         let i = i.min(self.letras.len());
@@ -510,6 +519,15 @@ impl Texto {
             }
         }
         v
+    }
+    /// La esquina de abajo de lo que va de `a` a `b`, por donde se empieza a leer o, con `fin`, por donde se acaba.
+    pub fn punta(&self, a: usize, b: usize, fin: bool) -> Option<[f32; 2]> {
+        let n = self.letras.len();
+        let mut r = a.min(n)..b.min(n);
+        let l = if fin { r.rfind(|i| self.letras[*i].c != '\n') } else { r.find(|i| self.letras[*i].c != '\n') };
+        let l = &self.letras[l?];
+        let t = &self.tramos[l.tramo as usize];
+        Some(t.punto(if es_rtl(l.c) == fin { l.x0 } else { l.x1 } as f64, t.baja))
     }
     /// Dónde está `aguja`: desde y hasta qué letra, cada vez.
     pub fn busca(&self, aguja: &Aguja) -> Vec<(u32, u32)> {
@@ -679,10 +697,21 @@ mod pruebas {
         assert_eq!(t.hueco_en(21.0, 18.0), 2);
         assert_eq!(t.letra_en(21.0, 18.0, 0.0), Some(2));
         assert_eq!(t.letra_en(100.0, 28.0, 1.0), None);
+        assert_eq!((t.punta(9, 17, false), t.punta(11, 18, true)), (Some([53.0, 22.0]), Some([40.0, 34.0])));
         // «mación» y «AÑO» van en la misma línea, pero lejos: dos cajas
         let v = t.cajas(11, 21);
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], [10.0, 23.0, 40.0, 23.0, 40.0, 34.0, 10.0, 34.0]);
+    }
+    #[test]
+    fn letras_mas_anchas_de_lo_que_son() {
+        let mut a = Armador::nuevo(300.0, 300.0);
+        for (i, c) in "la necesidad".chars().enumerate() {
+            a.pon(&Suelta { c, p: (10.0 + 4.0 * i as f64, 20.0), av: (10.0, 0.0), dir: (1.0, 0.0), alto: (0.0, -10.0), sube: 0.9, baja: -0.2, tras: 0.0 });
+        }
+        let t = a.acaba();
+        assert_eq!(t.cadena(0, 99), "la necesidad");
+        assert_eq!((t.letras[0].x1, t.palabra(2), t.palabra_cerca(2)), (4.0, (2, 3), (0, 2)));
     }
     #[test]
     fn hebreo() {

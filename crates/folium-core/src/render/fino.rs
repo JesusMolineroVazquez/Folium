@@ -12,8 +12,6 @@ const REPE: f64 = 300.0;
 /// Lado de las texturas: el menor y el mayor. Más grande que el mayor, el grupo se dibuja en su sitio.
 const MIN: f64 = 1024.0;
 const MAX: f64 = 2048.0;
-/// Puntos en total que se está dispuesto a calcular para una página.
-const PUNTOS: f64 = 1.4e8;
 
 /// Un grupo aislado dibujado en un cuadrado de `n` por `n` puntos. Lo hacen a trozos entre todos los hilos que lo necesitan.
 pub(super) struct Textura {
@@ -30,7 +28,7 @@ const T: usize = 256;
 
 /// Cuántos puntos por lado de píxel, según lo grande que sea el dibujo.
 pub(super) fn puntos(w: usize, h: usize) -> i32 {
-    ((PUNTOS / (w * h) as f64).sqrt() as i32).clamp(2, 16)
+    ((freno::puntos() / (w * h) as f64).sqrt() as i32).clamp(2, 16)
 }
 
 /// Apunta un trozo como hecho al soltarse, pase lo que pase: los demás hilos están esperando.
@@ -59,6 +57,9 @@ impl Pintor<'_> {
         let f = 1.0 / (k * k) as f32;
         for y0 in (r.y0..r.y1).step_by(T as usize) {
             for x0 in (r.x0..r.x1).step_by(2 * T as usize) {
+                if freno::para(self.cx.cancela) {
+                    break;
+                }
                 let q = IRect::new(x0, y0, (x0 + 2 * T).min(r.x1), (y0 + T).min(r.y1));
                 let p = IRect::new(q.x0 * k, q.y0 * k, q.x1 * k, q.y1 * k);
                 let mut c = self.capa(p);

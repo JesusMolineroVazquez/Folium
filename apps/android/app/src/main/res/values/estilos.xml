@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- por estos se guían las opciones que salen al seleccionar -->
+    <style name="Claro">
+        <item name="android:isLightTheme">true</item>
+    </style>
+    <style name="Oscuro">
+        <item name="android:isLightTheme">false</item>
+    </style>
     <style name="Boton">
         <item name="android:layout_width">48dp</item>
         <item name="android:layout_height">48dp</item>

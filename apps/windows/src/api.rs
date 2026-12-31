@@ -142,8 +142,6 @@ extern "system" {
     pub fn GetMessageW(m: *mut MSG, v: H, a: u32, b: u32) -> i32;
     pub fn TranslateMessage(m: *const MSG) -> i32;
     pub fn DispatchMessageW(m: *const MSG) -> isize;
-    pub fn TranslateAcceleratorW(v: H, t: H, m: *const MSG) -> i32;
-    pub fn CreateAcceleratorTableW(a: *const [u16; 3], n: i32) -> H;
     pub fn IsDialogMessageW(v: H, m: *const MSG) -> i32;
     pub fn PostQuitMessage(c: i32);
     pub fn PostMessageW(v: H, m: u32, w: usize, l: isize) -> i32;
@@ -185,13 +183,11 @@ extern "system" {
     pub fn EnableWindow(v: H, s: i32) -> i32;
     pub fn SetForegroundWindow(v: H) -> i32;
     pub fn GetParent(v: H) -> H;
-    pub fn GetFocus() -> H;
     pub fn IsWindowVisible(v: H) -> i32;
     pub fn CallWindowProcW(p: isize, v: H, m: u32, w: usize, l: isize) -> isize;
     pub fn TrackMouseEvent(t: *mut TRACKMOUSEEVENT) -> i32;
     pub fn TrackPopupMenu(m: H, f: u32, x: i32, y: i32, r: i32, v: H, q: *const RECT) -> i32;
     pub fn DestroyMenu(m: H) -> i32;
-    pub fn EnableMenuItem(m: H, id: u32, f: u32) -> i32;
     pub fn ClientToScreen(v: H, p: *mut POINT) -> i32;
     pub fn GetCursorPos(p: *mut POINT) -> i32;
     pub fn GetDoubleClickTime() -> u32;

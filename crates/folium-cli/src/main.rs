@@ -91,7 +91,7 @@ fn main() {
         let k: usize = p.parse().unwrap_or(0);
         let t = Instant::now();
         let r = a_salvo(|| {
-            let h = k.checked_sub(1).and_then(|k| Hoja::new(&doc, k)).ok_or("no existe esa página")?;
+            let h = k.checked_sub(1).and_then(|k| Hoja::new(&doc, k, None)).ok_or("no existe esa página")?;
             let leer = t.elapsed().as_secs_f64();
             let (w, a) = if h.ancho >= h.alto { (lado, (lado as f64 * h.alto / h.ancho + 0.5) as usize) } else { ((lado as f64 * h.ancho / h.alto + 0.5) as usize, lado) };
             let (w, a) = (w.max(1), a.max(1));
