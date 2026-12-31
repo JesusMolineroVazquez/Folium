@@ -241,7 +241,7 @@ fn llega(v: H) {
         }
         Err(Fallo::Clave) => {
             let k = con(|a| a.normal * 0.75).unwrap_or(1.0);
-            let t = if clave.is_empty() { "Este documento está protegido. Escribe la contraseña:" } else { "Esa contraseña no es. Prueba otra vez:" };
+            let t = if clave.is_empty() { "El documento está protegido. Su contraseña:" } else { "Esa contraseña no es. Prueba otra vez:" };
             if let Some(c) = pregunta(v, "Contraseña", t, "", true, false, k) {
                 abre(v, ruta, c);
             }
@@ -323,7 +323,10 @@ impl App {
             };
         }
         unsafe {
-            SetScrollInfo(self.v, 1, &s, 1);
+            // a pantalla completa no hay barra, y tocarla la volvería a sacar
+            if self.antes.is_none() {
+                SetScrollInfo(self.v, 1, &s, 1);
+            }
             SetWindowTextW(self.v, ancho(&t).as_ptr());
             for id in [ANCHO, PAGINA, NOCHE] {
                 CheckMenuItem(self.menu, id as u32, if id == marca || id == NOCHE && self.noche { 8 } else { 0 });

@@ -1,6 +1,6 @@
 //! Un documento abierto, para usarlo desde varios hilos.
 use folium_core::doc::Doc;
-use folium_core::hoja::{con_pila, medidas, Hoja};
+use folium_core::hoja::{con_pila, medidas, medidas_todas, Hoja};
 use folium_core::render::Formato;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -53,6 +53,10 @@ impl Libro {
     /// Ancho y alto de una página en puntos, ya girada.
     pub fn medidas(&self, i: usize) -> (f64, f64) {
         a_salvo(|| medidas(&self.doc, i)).flatten().map_or((612.0, 792.0), |m| (m.0, m.1))
+    }
+    /// Las de todas las páginas, mientras `sigue` diga que sí.
+    pub fn todas_las_medidas(&self, sigue: impl Fn() -> bool) -> Vec<(f32, f32)> {
+        a_salvo(|| medidas_todas(&self.doc, sigue)).unwrap_or_else(|| vec![(612.0, 792.0); self.paginas])
     }
     /// Una página ya leída, lista para dibujar a cualquier tamaño.
     pub fn hoja(&self, i: usize) -> Option<Arc<Hoja>> {

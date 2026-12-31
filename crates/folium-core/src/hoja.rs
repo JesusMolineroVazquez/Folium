@@ -28,7 +28,23 @@ pub fn con_pila<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 
 /// Medidas de una página en puntos y su giro, sin interpretarla.
 pub fn medidas(doc: &Doc, i: usize) -> Option<(f64, f64, M)> {
-    let p = doc.pagina(i)?;
+    doc.pagina(i).map(|p| medidas_de(doc, &p))
+}
+
+/// Las de todas las páginas de una vez, mientras `sigue` diga que sí.
+pub fn medidas_todas(doc: &Doc, sigue: impl Fn() -> bool) -> Vec<(f32, f32)> {
+    let n = doc.num_paginas();
+    let mut v = Vec::with_capacity(n);
+    doc.cada_pagina(|_, p| {
+        let (w, h, _) = medidas_de(doc, p);
+        v.push((w as f32, h as f32));
+        v.len() < n && (v.len() % 256 != 0 || sigue())
+    });
+    v.resize(n, (612.0, 792.0));
+    v
+}
+
+fn medidas_de(doc: &Doc, p: &crate::doc::Pagina) -> (f64, f64, M) {
     let caja = |o| doc.nums(o).and_then(|v| Rect::de(&v)).filter(|r| r.w() > 0.0 && r.h() > 0.0);
     let mb = caja(&p.mediabox).unwrap_or(Rect::new(0.0, 0.0, 612.0, 792.0));
     let r = match caja(&p.cropbox) {
@@ -46,7 +62,7 @@ pub fn medidas(doc: &Doc, i: usize) -> Option<(f64, f64, M)> {
         _ => M::new(1.0, 0.0, 0.0, -1.0, 0.0, h),
     });
     let (w, h) = if g % 2 == 1 { (h, w) } else { (w, h) };
-    Some((w * u, h * u, m.por(&M::esc(u, u))))
+    (w * u, h * u, m.por(&M::esc(u, u)))
 }
 
 impl Hoja {

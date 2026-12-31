@@ -56,6 +56,8 @@ struct ObjStm {
     /// Los que ocupan demasiado no se guardan: solo sus objetos, ya leídos.
     leidos: HashMap<u32, Obj>,
 }
+/// Cuántos objetos leídos se recuerdan.
+const OBJETOS: usize = 1 << 17;
 const STM_GRANDE: usize = 8 << 20;
 
 pub struct Doc {
@@ -601,7 +603,12 @@ impl Doc {
         }
         let o = self.cargar(n);
         EN_CURSO.with(|e| e.borrow_mut().pop());
-        self.cache.write().unwrap().insert(n, o.clone());
+        let mut c = self.cache.write().unwrap();
+        // con documentos de millones de objetos se empieza de nuevo: quien use uno lo conserva
+        if c.len() >= OBJETOS {
+            c.clear();
+        }
+        c.insert(n, o.clone());
         o
     }
 
@@ -970,6 +977,48 @@ impl Doc {
                     return None;
                 }
                 self.por_cuenta(i)
+            }
+        }
+    }
+    /// Pasa por todas las páginas sin volver a empezar desde la raíz con cada una, hasta que `f` diga que no.
+    pub fn cada_pagina(&self, mut f: impl FnMut(usize, &Pagina) -> bool) {
+        if let Paginas::Lista(v) = self.paginas() {
+            v.iter().enumerate().all(|(i, p)| f(i, p));
+            return;
+        }
+        // de cada nodo abierto, sus hijos, por cuál va y lo que heredan
+        let mut pila: Vec<(Obj, usize, Pagina)> = vec![];
+        let mut vistos = HashSet::new();
+        let mut i = 0;
+        let mut nodo = Some((self.raiz_paginas(), Pagina::default()));
+        loop {
+            if let Some((r, h)) = nodo.take() {
+                let id = if let Obj::Ref(n, _) = r { n } else { 0 };
+                let o = self.resolve(&r);
+                if let Some(d) = o.as_dict() {
+                    let mut p = self.hereda(d, &h);
+                    let kids = self.at(d, "Kids");
+                    if kids.as_array().is_none() {
+                        p.dict = d.clone();
+                        p.id = id;
+                        if !f(i, &p) {
+                            return;
+                        }
+                        i += 1;
+                    } else if (id == 0 || vistos.insert(id)) && pila.len() < 1000 {
+                        pila.push((kids, 0, p));
+                    }
+                }
+            }
+            let Some(u) = pila.last_mut() else { return };
+            match u.0.as_array().and_then(|k| k.get(u.1)) {
+                Some(x) => {
+                    u.1 += 1;
+                    nodo = Some((x.clone(), u.2.clone()));
+                }
+                None => {
+                    pila.pop();
+                }
             }
         }
     }

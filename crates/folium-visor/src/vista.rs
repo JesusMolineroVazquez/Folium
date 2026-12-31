@@ -43,15 +43,10 @@ impl Vista {
         let medidas = Arc::new(Mutex::new(None));
         {
             // las páginas pueden ser un millón: se miden aparte
-            let (l, m, a) = (Arc::downgrade(&libro), medidas.clone(), avisa.clone());
+            let (l, m, a) = (libro.clone(), medidas.clone(), avisa.clone());
             std::thread::spawn(move || {
-                let mut v = Vec::with_capacity(n);
-                for i in 0..n {
-                    // si se ha cerrado el documento, se deja
-                    let Some(l) = l.upgrade() else { return };
-                    let (w, h) = l.medidas(i);
-                    v.push((w as f32, h as f32));
-                }
+                // si aquí queda el único que lo usa, es que se ha cerrado
+                let v = l.todas_las_medidas(|| Arc::strong_count(&l) > 1);
                 *m.lock().unwrap() = Some(v);
                 a();
             });
