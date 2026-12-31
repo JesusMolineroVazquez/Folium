@@ -29,6 +29,15 @@ impl Path {
         self.ops.push(CURVA);
         self.p.extend_from_slice(&[a, b, c]);
     }
+    /// Cierra un contorno de una letra; si solo tiene un punto, no es nada y se quita.
+    pub fn cierra_glifo(&mut self) {
+        if self.ops.last() == Some(&MUEVE) {
+            self.ops.pop();
+            self.p.pop();
+        } else {
+            self.cierra();
+        }
+    }
     pub fn cierra(&mut self) {
         if !matches!(self.ops.last(), None | Some(&CIERRA)) {
             self.ops.push(CIERRA);
@@ -183,6 +192,8 @@ pub struct Seg {
     pub y0: f64,
     pub x1: f64,
     pub y1: f64,
+    /// Cuántas veces está.
+    pub n: i32,
 }
 
 /// Recoge segmentos y descarta los que no pueden tocar `r`.
@@ -190,10 +201,12 @@ pub struct Aristas {
     pub v: Vec<Seg>,
     pub r: Rect,
     pub caja: Rect,
+    /// En trazados con millones de puntos, los últimos vistos: los que se repiten se apuntan una sola vez.
+    vistos: Vec<Seg>,
 }
 impl Aristas {
     pub fn new(r: Rect) -> Self {
-        Aristas { v: vec![], r, caja: Rect::NADA }
+        Aristas { v: vec![], r, caja: Rect::NADA, vistos: vec![] }
     }
     #[inline(always)]
     pub fn seg(&mut self, a: (f64, f64), b: (f64, f64)) {
@@ -223,7 +236,28 @@ impl Aristas {
         }
         self.caja.mas(a.0, a.1);
         self.caja.mas(b.0, b.1);
-        self.v.push(Seg { x0: a.0, y0: a.1, x1: b.0, y1: b.1 });
+        let s = Seg { x0: a.0, y0: a.1, x1: b.0, y1: b.1, n: 1 };
+        if self.vistos.is_empty() {
+            self.v.push(s);
+        } else {
+            self.repetido(s);
+        }
+    }
+    #[inline(never)]
+    fn repetido(&mut self, s: Seg) {
+        let mut h = 0u64;
+        for x in [s.x0, s.y0, s.x1, s.y1] {
+            h = (h.rotate_left(23) ^ x.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        let o = &mut self.vistos[(h >> 48) as usize];
+        if o.n != 0 && (o.x0, o.y0, o.x1, o.y1) == (s.x0, s.y0, s.x1, s.y1) {
+            o.n += 1;
+            return;
+        }
+        let v = std::mem::replace(o, s);
+        if v.n != 0 {
+            self.v.push(v);
+        }
     }
     pub fn poli(&mut self, p: &[(f64, f64)]) {
         if p.len() < 2 {
@@ -254,6 +288,19 @@ impl Aristas {
         }
     }
     pub fn relleno(&mut self, p: Tz, m: &M, tol: f64) {
+        if p.ops.len() > 1 << 20 {
+            self.vistos = vec![Seg { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, n: 0 }; 1 << 16];
+            self.relleno_(p, m, tol);
+            for s in std::mem::take(&mut self.vistos) {
+                if s.n != 0 {
+                    self.v.push(s);
+                }
+            }
+        } else {
+            self.relleno_(p, m, tol);
+        }
+    }
+    fn relleno_(&mut self, p: Tz, m: &M, tol: f64) {
         let mut i = 0;
         let mut ini = (0.0, 0.0);
         let mut u = (0.0, 0.0);
@@ -414,6 +461,28 @@ fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64,
     if cerrado && v.len() > 1 && v[0] != v[v.len() - 1] {
         pts.push(v[0]);
         es.push(true);
+    }
+    // de los tramos larguísimos se aparta lo que no se ve: con números tan grandes, sumar un guion no movería la cuenta
+    if pts.windows(2).any(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1) > 1e6 * total) {
+        let g = 4.0 * total + 0.01 * (vis.w() + vis.h());
+        let v2 = vis.crece(g);
+        let (mut q, mut e) = (vec![pts[0]], vec![es.first().copied().unwrap_or(true)]);
+        for (k, w) in pts.windows(2).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            if (b.0 - a.0).hypot(b.1 - a.1) > 1e6 * total {
+                if let Some((t0, t1)) = cruza(a, b, &v2) {
+                    for t in [t0, t1] {
+                        if t > 0.0 && t < 1.0 {
+                            q.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+                            e.push(false);
+                        }
+                    }
+                }
+            }
+            q.push(b);
+            e.push(es.get(k + 1).copied().unwrap_or(true));
+        }
+        (pts, es) = (q, e);
     }
     // de la fase al guion por el que se empieza
     let busca = |x: f64| -> (usize, f64) {

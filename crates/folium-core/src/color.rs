@@ -324,7 +324,15 @@ pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgb {
     o
 }
 
+/// Los espacios sin datos son siempre el mismo, para que dos estados iguales se reconozcan.
+fn comun(i: usize) -> Arc<Cs> {
+    static C: std::sync::OnceLock<[Arc<Cs>; 4]> = std::sync::OnceLock::new();
+    C.get_or_init(|| [Cs::Gris, Cs::Rgb, Cs::Cmyk, Cs::Patron(None)].map(Arc::new))[i].clone()
+}
 impl Cs {
+    pub fn gris() -> Arc<Cs> {
+        comun(0)
+    }
     pub fn n(&self) -> usize {
         match self {
             Cs::Gris | Cs::CalGris { .. } | Cs::Indexado { .. } => 1,
@@ -369,10 +377,10 @@ impl Cs {
         };
         if let Some(n) = o.as_name() {
             return match n {
-                b"DeviceGray" | b"G" | b"CalGray" => Some(propio("DefaultGray").filter(|c| c.n() == 1).unwrap_or_else(|| Arc::new(Cs::Gris))),
-                b"DeviceRGB" | b"RGB" | b"CalRGB" => Some(propio("DefaultRGB").filter(|c| c.n() == 3).unwrap_or_else(|| Arc::new(Cs::Rgb))),
-                b"DeviceCMYK" | b"CMYK" | b"CalCMYK" => Some(propio("DefaultCMYK").filter(|c| c.n() == 4).unwrap_or_else(|| Arc::new(Cs::Cmyk))),
-                b"Pattern" => Some(Arc::new(Cs::Patron(None))),
+                b"DeviceGray" | b"G" | b"CalGray" => Some(propio("DefaultGray").filter(|c| c.n() == 1).unwrap_or_else(Cs::gris)),
+                b"DeviceRGB" | b"RGB" | b"CalRGB" => Some(propio("DefaultRGB").filter(|c| c.n() == 3).unwrap_or_else(|| comun(1))),
+                b"DeviceCMYK" | b"CMYK" | b"CalCMYK" => Some(propio("DefaultCMYK").filter(|c| c.n() == 4).unwrap_or_else(|| comun(2))),
+                b"Pattern" => Some(comun(3)),
                 _ => {
                     let r = doc.resolve(res);
                     let c = doc.at(r.as_dict()?, "ColorSpace");

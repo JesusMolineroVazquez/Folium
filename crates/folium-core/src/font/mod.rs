@@ -169,7 +169,9 @@ fn descriptor(doc: &Doc, d: &Dict, nombre: String) -> Desc {
     let mut prog = None;
     for k in ["FontFile3", "FontFile2", "FontFile"] {
         if let Some(s) = doc.at(&fd, k).as_stream() {
-            prog = Prog::new(doc.stream(s), 0);
+            // lo que venga detrás de la última tabla no hace falta
+            let d = doc.stream_hasta(s, |d| truetype::largo(d).unwrap_or(usize::MAX));
+            prog = Prog::new(d, 0);
             if prog.is_some() {
                 break;
             }

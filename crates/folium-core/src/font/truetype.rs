@@ -44,6 +44,17 @@ fn arranque(d: &[u8], indice: usize) -> Option<usize> {
     }
 }
 
+/// Hasta dónde llegan las tablas de una fuente, mirando solo la cabecera.
+pub fn largo(d: &[u8]) -> Option<usize> {
+    if !matches!(d.get(..4)?, [0, 1, 0, 0] | b"true" | b"OTTO") {
+        return None;
+    }
+    let n = u16_(d, 4);
+    if n == 0 || d.len() < 12 + 16 * n {
+        return None;
+    }
+    (0..n).map(|i| u32_(d, 12 + 16 * i + 8).checked_add(u32_(d, 12 + 16 * i + 12))).try_fold(0, |a, b| Some(a.max(b?)))
+}
 impl TrueType {
     pub fn new(d: Vec<u8>, indice: usize) -> Option<TrueType> {
         let ini = arranque(&d, indice)?;
@@ -58,6 +69,12 @@ impl TrueType {
             }
             let fin = (o + l).min(d.len());
             tablas.entry([tag[0], tag[1], tag[2], tag[3]]).or_insert(o..fin);
+        }
+        let util = tablas.values().map(|r| r.end).max().unwrap_or(0);
+        let mut d = d;
+        if util + (1 << 16) < d.len() {
+            d.truncate(util);
+            d.shrink_to_fit();
         }
         let mut f = TrueType { d, tablas, upem: 1000.0, n: 0, loca_largo: false, n_hm: 0, cmaps: vec![], nombres: Default::default() };
         let head = f.t(b"head").to_vec();

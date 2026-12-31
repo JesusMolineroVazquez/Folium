@@ -2,6 +2,7 @@
 use crate::doc::Doc;
 use crate::obj::*;
 use crate::ps::Prog;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -15,11 +16,13 @@ pub struct Funcion {
 enum Tipo {
     Muestras { tam: Vec<usize>, enc: Vec<(f64, f64)>, dec: Vec<(f64, f64)>, v: Vec<f32> },
     Exp { c0: Vec<f64>, c1: Vec<f64>, n: f64 },
-    Cosida { f: Vec<Funcion>, lim: Vec<f64>, enc: Vec<(f64, f64)> },
+    Cosida { f: Vec<Arc<Funcion>>, lim: Vec<f64>, enc: Vec<(f64, f64)> },
     Ps(Arc<Prog>),
     /// Varias funciones de una salida.
-    Lista(Vec<Funcion>),
+    Lista(Vec<Arc<Funcion>>),
     Identidad,
+    /// Otra, que también usan más.
+    Misma(Arc<Funcion>),
 }
 
 fn pares(v: Option<Vec<f64>>) -> Vec<(f64, f64)> {
@@ -44,9 +47,22 @@ pub const MAX_SAL: usize = 32;
 
 impl Funcion {
     pub fn new(doc: &Doc, o: &Obj) -> Option<Funcion> {
-        Self::rec(doc, o, 0)
+        let f = Self::rec(doc, o, 0, &mut HashMap::new())?;
+        Some(Arc::try_unwrap(f).unwrap_or_else(|f| Funcion { dominio: vec![], rango: vec![], salidas: f.salidas, tipo: Tipo::Misma(f) }))
     }
-    fn rec(doc: &Doc, o: &Obj, prof: usize) -> Option<Funcion> {
+    /// Cada función se carga una vez, aunque la citen muchas.
+    fn rec(doc: &Doc, o: &Obj, prof: usize, ya: &mut HashMap<u32, Option<Arc<Funcion>>>) -> Option<Arc<Funcion>> {
+        let Obj::Ref(n, _) = o else { return Self::carga(doc, o, prof, ya).map(Arc::new) };
+        if let Some(f) = ya.get(n) {
+            return f.clone();
+        }
+        // la que se cite a sí misma no vale
+        ya.insert(*n, None);
+        let f = Self::carga(doc, o, prof, ya).map(Arc::new);
+        ya.insert(*n, f.clone());
+        f
+    }
+    fn carga(doc: &Doc, o: &Obj, prof: usize, ya: &mut HashMap<u32, Option<Arc<Funcion>>>) -> Option<Funcion> {
         if prof > 32 {
             return None;
         }
@@ -55,7 +71,7 @@ impl Funcion {
             if a.len() > MAX_SAL {
                 return None;
             }
-            let f: Option<Vec<Funcion>> = a.iter().map(|x| Self::rec(doc, x, prof + 1)).collect();
+            let f: Option<Vec<Arc<Funcion>>> = a.iter().map(|x| Self::rec(doc, x, prof + 1, ya)).collect();
             let f = f?;
             let salidas = f.len();
             return Some(Funcion { dominio: vec![], rango: vec![], tipo: Tipo::Lista(f), salidas });
@@ -123,7 +139,7 @@ impl Funcion {
             }
             3 => {
                 let a = doc.at(d, "Functions");
-                let f: Option<Vec<Funcion>> = a.as_array()?.iter().map(|x| Self::rec(doc, x, prof + 1)).collect();
+                let f: Option<Vec<Arc<Funcion>>> = a.as_array()?.iter().map(|x| Self::rec(doc, x, prof + 1, ya)).collect();
                 let f = f?;
                 if f.is_empty() {
                     return None;
@@ -155,6 +171,7 @@ impl Funcion {
         match &self.tipo {
             Tipo::Lista(f) => f.first().map_or(1, |f| f.entradas()),
             Tipo::Identidad => 1,
+            Tipo::Misma(f) => f.entradas(),
             _ => self.dominio.len(),
         }
     }
@@ -162,18 +179,21 @@ impl Funcion {
     pub fn ps(&self) -> Option<(&Arc<Prog>, &[(f64, f64)], &[(f64, f64)])> {
         match &self.tipo {
             Tipo::Ps(p) => Some((p, &self.dominio, &self.rango)),
+            Tipo::Misma(f) => f.ps(),
             _ => None,
         }
     }
-    pub fn partes(&self) -> Option<&[Funcion]> {
+    pub fn partes(&self) -> Option<&[Arc<Funcion>]> {
         match &self.tipo {
             Tipo::Lista(f) => Some(f),
+            Tipo::Misma(f) => f.partes(),
             _ => None,
         }
     }
     /// Si cada función solo da un valor, cuántas hay.
     pub fn eval(&self, x: &[f64], o: &mut [f64]) {
         match &self.tipo {
+            Tipo::Misma(f) => return f.eval(x, o),
             Tipo::Lista(f) => {
                 let mut t = [0.0; MAX_SAL];
                 for (f, o) in f.iter().zip(o.iter_mut()) {
@@ -207,23 +227,52 @@ impl Funcion {
                     i0[i] = k;
                     fr[i] = y - k as f64;
                 }
-                for (j, o) in o.iter_mut().enumerate().take(ns) {
-                    let mut s = 0.0;
-                    for m in 0..1usize << n {
-                        let mut p = 1.0;
-                        let mut k = 0;
-                        let mut paso = 1;
-                        for i in 0..n {
-                            let alto = m >> i & 1;
-                            p *= if alto == 1 { fr[i] } else { 1.0 - fr[i] };
-                            k += (i0[i] + alto).min(tam[i] - 1) * paso;
-                            paso *= tam[i];
-                        }
-                        if p > 0.0 {
-                            s += p * v[k * ns + j] as f64;
-                        }
+                // las entradas que caen justo en una muestra no hacen falta mezclarlas
+                let mut base = 0;
+                let mut paso = 1;
+                let mut ejes = [(0.0f64, 0usize); 16];
+                let mut ne = 0;
+                for i in 0..n {
+                    base += i0[i] * paso;
+                    if fr[i] > 0.0 && tam[i] > 1 {
+                        ejes[ne] = (fr[i], paso);
+                        ne += 1;
                     }
-                    *o = dec[j].0 + s * (dec[j].1 - dec[j].0);
+                    paso *= tam[i];
+                }
+                let ejes = &mut ejes[..ne];
+                let mut s = [0.0f64; MAX_SAL];
+                let mut suma = |k: usize, p: f64| {
+                    for (s, v) in s.iter_mut().zip(&v[k * ns..(k + 1) * ns]) {
+                        *s += p * *v as f64;
+                    }
+                };
+                if ne <= 8 {
+                    for m in 0..1usize << ne {
+                        let (mut p, mut k) = (1.0, base);
+                        for (i, (f, paso)) in ejes.iter().enumerate() {
+                            if m >> i & 1 == 1 {
+                                p *= f;
+                                k += paso;
+                            } else {
+                                p *= 1.0 - f;
+                            }
+                        }
+                        suma(k, p);
+                    }
+                } else {
+                    // con tantas tintas hay demasiadas esquinas: se va de una a la opuesta por los ejes, del que más pesa al que menos
+                    ejes.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    let (mut k, mut ant) = (base, 1.0);
+                    for (f, paso) in ejes.iter() {
+                        suma(k, ant - f);
+                        ant = *f;
+                        k += paso;
+                    }
+                    suma(k, ant);
+                }
+                for (j, o) in o.iter_mut().enumerate().take(ns) {
+                    *o = dec[j].0 + s[j] * (dec[j].1 - dec[j].0);
                 }
             }
             Tipo::Exp { c0, c1, n } => {

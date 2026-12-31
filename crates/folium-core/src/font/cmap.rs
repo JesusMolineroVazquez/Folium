@@ -8,6 +8,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct CMap {
     /// Rangos de códigos válidos: bytes, primero y último.
     pub espacios: Vec<(u8, u32, u32)>,
+    /// Con muchos espacios: los que solo cambian en el último byte, por orden, y los demás; de cada largo.
+    indice: Option<Box<[(Vec<(u32, u32)>, Vec<(u32, u32)>); 4]>>,
+    /// El largo más corto que cuadra con cada primer byte.
+    cortos: Option<Box<[u8; 256]>>,
     /// Por número de bytes, ordenados por el primero: desde, hasta, CID.
     rangos: [Vec<(u32, u32, u32)>; 4],
     /// Lo que se pone cuando un código no tiene CID: bytes, desde, hasta, CID.
@@ -220,12 +224,50 @@ impl CMap {
                 }
             }
         }
+        c.indexa();
         for r in &mut c.rangos {
             // si se repiten, manda el último
             r.reverse();
             r.sort_by_key(|x| x.0);
         }
         c
+    }
+    fn indexa(&mut self) {
+        if self.espacios.len() < 32 {
+            return;
+        }
+        let mut t: [(Vec<(u32, u32)>, Vec<(u32, u32)>); 4] = Default::default();
+        let mut co = [0u8; 256];
+        for &(l, a, b) in &self.espacios {
+            let k = 8 * (l as u32 - 1);
+            for c in (a >> k & 255)..=(b >> k & 255) {
+                let c = &mut co[c as usize];
+                *c = if *c == 0 { l } else { l.min(*c) };
+            }
+            let t = &mut t[l as usize - 1];
+            if a >> 8 == b >> 8 {
+                if a <= b {
+                    t.0.push((a, b));
+                }
+            } else {
+                t.1.push((a, b));
+            }
+        }
+        for t in &mut t {
+            t.0.sort_unstable();
+            // los que se tocan se juntan
+            t.0.dedup_by(|b, a| {
+                let junto = b.0 <= a.1;
+                if junto {
+                    a.1 = a.1.max(b.1);
+                }
+                junto
+            });
+            t.1.sort_unstable();
+            t.1.dedup();
+        }
+        self.indice = Some(Box::new(t));
+        self.cortos = Some(Box::new(co));
     }
     /// Hay CMaps que solo traen `usecmap` y lo que cambia: los espacios son los de la base.
     fn espacios(&self) -> &[(u8, u32, u32)] {
@@ -243,15 +285,33 @@ impl CMap {
             return if s.len() >= 2 { ((s[0] as u32) << 8 | s[1] as u32, 2) } else { (s[0] as u32, s.len()) };
         }
         let esp = self.espacios();
+        let mut m = self;
+        while let (true, Some(b)) = (m.espacios.is_empty(), &m.base) {
+            m = b;
+        }
+        let ind = m.indice.as_deref();
         let mut v = 0u32;
         for n in 1..=s.len().min(4) {
             v = v << 8 | s[n - 1] as u32;
             // cada byte tiene que caer en su rango
-            if esp.iter().any(|(l, a, b)| *l as usize == n && (0..n).all(|k| (a >> (8 * k) & 255) <= (v >> (8 * k) & 255) && (v >> (8 * k) & 255) <= (b >> (8 * k) & 255))) {
+            let cae = |a: u32, b: u32| (0..n).all(|k| (a >> (8 * k) & 255) <= (v >> (8 * k) & 255) && (v >> (8 * k) & 255) <= (b >> (8 * k) & 255));
+            let hay = match ind {
+                Some(t) => {
+                    let t = &t[n - 1];
+                    let i = t.0.partition_point(|r| r.0 <= v);
+                    i > 0 && v <= t.0[i - 1].1 || t.1.iter().any(|r| cae(r.0, r.1))
+                }
+                None => esp.iter().any(|(l, a, b)| *l as usize == n && cae(*a, *b)),
+            };
+            if hay {
                 return (v, n);
             }
         }
         // no casa: se consume lo que mida el rango más corto cuyo primer byte cuadre, o el más corto
+        if let Some(c) = m.cortos.as_ref().map(|c| c[s[0] as usize]).filter(|c| *c > 0) {
+            let n = (c as usize).min(s.len());
+            return (s[..n].iter().fold(0, |a, b| a << 8 | *b as u32), n);
+        }
         let n = esp
             .iter()
             .filter(|(l, a, b)| {

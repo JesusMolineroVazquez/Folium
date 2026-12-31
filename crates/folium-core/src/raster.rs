@@ -70,7 +70,7 @@ impl Raster {
         self.ar.clear();
         self.ar.reserve(segs.len());
         for s in segs {
-            let (a, b, d) = if s.y0 < s.y1 { ((s.x0, s.y0), (s.x1, s.y1), 1) } else { ((s.x1, s.y1), (s.x0, s.y0), -1) };
+            let (a, b, d) = if s.y0 < s.y1 { ((s.x0, s.y0), (s.x1, s.y1), s.n) } else { ((s.x1, s.y1), (s.x0, s.y0), -s.n) };
             let (y0, y1) = (a.1 - oy, b.1 - oy);
             if y1 <= 0.0 || y0 >= hf || y0 == y1 {
                 continue;

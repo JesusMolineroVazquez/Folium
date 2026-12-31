@@ -298,11 +298,57 @@ struct Pintor<'a> {
     fila: Vec<f32>,
     masc: Vec<((usize, [u64; 6]), Rc<Masc>)>,
     baldosa: usize,
+    /// Formularios y mosaicos que cuestan mucho, ya dibujados en este trozo de página: si salen otra vez, no se repiten.
+    hechos: Vec<(ClaveHecho, Capa)>,
+    turno: usize,
 }
+/// La lista, la matriz, el trozo y lo que había debajo.
+type ClaveHecho = (usize, [u64; 6], [i32; 4], u64);
+/// A partir de este peso merece la pena guardarlo.
+const PESADA: f64 = 4_000.0;
+const PESADO: f64 = 64.0;
+const HECHOS: usize = 40;
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], libres: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0 }
+    }
+    /// Una lista pesada dibujada en una capa propia, o la que se hizo antes igual que esta.
+    fn hecha(&mut self, l: &Lista, m: &M, r: IRect, fondo: Option<Vec<Px>>, ko: bool, forma: bool) -> Capa {
+        let mut h = 1u64 | (ko as u64) << 1 | (forma as u64) << 2;
+        for p in fondo.iter().flatten().flatten() {
+            h = (h.rotate_left(5) ^ p.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        let k = (l.id, clave_m(m), [r.x0, r.y0, r.x1, r.y1], h);
+        let mut c = self.capa(r);
+        if let Some((_, g)) = self.hechos.iter().find(|x| x.0 == k) {
+            c.px.copy_from_slice(&g.px);
+            c.forma = g.forma.clone();
+            return c;
+        }
+        c.ko = ko;
+        c.fondo = fondo;
+        if forma {
+            c.forma = Some(vec![0.0; r.area()]);
+        }
+        let bal = self.baldosa;
+        self.lista(l, m, &Recorte::de(r), &mut c);
+        self.baldosa = bal;
+        let mut g = self.capa(r);
+        g.px.copy_from_slice(&c.px);
+        g.forma = c.forma.clone();
+        self.guarda(k, g);
+        c
+    }
+    fn guarda(&mut self, k: ClaveHecho, g: Capa) {
+        if self.hechos.len() < HECHOS {
+            self.hechos.push((k, g));
+        } else {
+            let i = self.turno % HECHOS;
+            self.turno += 1;
+            let (_, v) = std::mem::replace(&mut self.hechos[i], (k, g));
+            self.suelta(v);
+        }
     }
     fn capa(&mut self, r: IRect) -> Capa {
         let mut px = self.libres.pop().unwrap_or_default();
@@ -515,11 +561,25 @@ impl<'a> Pintor<'a> {
                 if self.diminuta(f, &mt, &rec, r, est, capa) {
                     return;
                 }
+                if f.peso > PESADA && !capa.ko {
+                    let fondo = (!f.llana).then(|| self.fondo(capa, r));
+                    let c = self.hecha(f, &mt, r, fondo, false, capa.forma.is_some());
+                    self.pinta_capa(&rec, r, &c, 1.0, Mezcla::Normal, capa, false);
+                    self.suelta(c);
+                    return;
+                }
                 self.lista(f, &mt, &rec, capa);
             }
             Que::Grupo { l: g, m: mg, aislado, ko } => {
                 let mt = mg.por(m);
                 if self.diminuta(g, &mt, &rec, r, est, capa) {
+                    return;
+                }
+                if g.peso > PESADA {
+                    let fondo = (!aislado && (!g.llana || *ko)).then(|| self.fondo(capa, r));
+                    let c = self.hecha(g, &mt, r, fondo, *ko, capa.ko || capa.forma.is_some());
+                    self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);
+                    self.suelta(c);
                     return;
                 }
                 let mut c = self.capa(r);
@@ -758,7 +818,23 @@ impl<'a> Pintor<'a> {
         }
         match t {
             Tinta::Degradado(s, ms) => s.pinta(&ms.por(m), r, &mut c.px, true),
-            Tinta::Mosaico(p) => self.mosaico(p, m, &mut c),
+            Tinta::Mosaico(p) => {
+                let k = (p.l.id, clave_m(&p.m.por(m)), [r.x0, r.y0, r.x1, r.y1], c.forma.is_some() as u64);
+                if p.l.peso > PESADO {
+                    if let Some((_, g)) = self.hechos.iter().find(|x| x.0 == k) {
+                        c.px.copy_from_slice(&g.px);
+                        c.forma = g.forma.clone();
+                        return c;
+                    }
+                }
+                self.mosaico(p, m, &mut c);
+                if p.l.peso > PESADO {
+                    let mut g = self.capa(r);
+                    g.px.copy_from_slice(&c.px);
+                    g.forma = c.forma.clone();
+                    self.guarda(k, g);
+                }
+            }
             _ => {}
         }
         c
@@ -778,13 +854,15 @@ impl<'a> Pintor<'a> {
         let j0 = ((v.y0 - cj.y1) / p.py).ceil();
         let j1 = ((v.y1 - cj.y0) / p.py).floor();
         let n = (i1 - i0 + 1.0).max(0.0) * (j1 - j0 + 1.0).max(0.0);
-        if n < 1.0 || !n.is_finite() {
+        if n < 1.0 || n.is_nan() {
             return;
         }
         // lo que mide una celda en píxeles
         let area = (p.px * p.py * mt.det()).abs();
         let (tx, ty) = (mt.a.hypot(mt.b) * p.px.abs(), mt.c.hypot(mt.d) * p.py.abs());
-        if area < 3.0 && n > 16.0 && tx < 2.5 && ty < 2.5 {
+        // tan pequeñas (o tan lejos) que no hay números para contarlas: vale la media
+        let sin_cuenta = [i0, i1, j0, j1].iter().any(|x| !(x.abs() < 1e12)) || n > 1e8 && (tx < 1e-3 || ty < 1e-3);
+        if sin_cuenta || area < 3.0 && n > 16.0 && tx < 2.5 && ty < 2.5 {
             let (k, s) = self.media(&p.l);
             let f = (p.l.caja.w() * p.l.caja.h() / (p.px * p.py)) as f32;
             let a = (k[3] * f).min(1.0);

@@ -401,7 +401,7 @@ impl Maq {
     }
     fn cierra(&mut self) {
         if self.abierto {
-            self.out.cierra();
+            self.out.cierra_glifo();
             self.abierto = false;
         }
     }

@@ -10,6 +10,7 @@ pub struct Jpx {
     pub espacio: Espacio,
     /// Canal de opacidad, si lo dice el fichero.
     pub alfa: Option<usize>,
+    pub mitades: u32,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Espacio {
@@ -245,8 +246,10 @@ struct TComp {
     res: Vec<Res>,
 }
 
+/// `mitades`: cuántas veces se puede partir por dos el tamaño (la imagen lleva dentro sus versiones pequeñas); lo que se haya
+/// hecho queda en `Jpx::mitades`.
 /// Con `indices`, si lleva paleta se devuelven los índices sin traducir (el PDF ya trae la suya).
-pub fn decode(d: &[u8], indices: bool) -> R<Jpx> {
+pub fn decode(d: &[u8], indices: bool, mitades: u32) -> R<Jpx> {
     let mut paleta: Option<(Vec<Vec<i32>>, Vec<u32>)> = None;
     let mut cmap: Vec<(usize, bool, usize)> = vec![];
     let mut cdef: Vec<(usize, usize, usize)> = vec![];
@@ -335,7 +338,7 @@ pub fn decode(d: &[u8], indices: bool) -> R<Jpx> {
             &d[i..]
         }
     };
-    let mut im = codestream(cs)?;
+    let mut im = codestream(cs, mitades)?;
     if let Some((pal, bits)) = paleta.filter(|_| !indices) {
         let m: Vec<(usize, bool, usize)> = if cmap.is_empty() { (0..pal.len()).map(|i| (0, true, i)).collect() } else { cmap };
         let mut c2 = vec![];
@@ -447,7 +450,7 @@ struct TileDatos<'a> {
     ppt: Vec<(usize, &'a [u8])>,
 }
 
-fn codestream(d: &[u8]) -> R<Jpx> {
+fn codestream(d: &[u8], mitades: u32) -> R<Jpx> {
     if be(d, 0, 2)? != 0xff4f {
         return Err(MAL);
     }
@@ -481,7 +484,7 @@ fn codestream(d: &[u8]) -> R<Jpx> {
                 if z.x1 <= z.x0 || z.y1 <= z.y0 || z.tw == 0 || z.th == 0 || z.tx0 > z.x0 || z.ty0 > z.y0 || nc == 0 || nc > 64 {
                     return Err(MAL);
                 }
-                if (z.x1 - z.x0).saturating_mul(z.y1 - z.y0).saturating_mul(nc) > 1 << 29 || z.comps.iter().any(|c| c.prec > 31) {
+                if (z.x1 - z.x0).saturating_mul(z.y1 - z.y0).saturating_mul(nc) >> (2 * mitades) > 1 << 29 || z.comps.iter().any(|c| c.prec > 31) {
                     return Err("JPEG 2000 desmesurado");
                 }
                 siz = Some(z);
@@ -610,15 +613,20 @@ fn codestream(d: &[u8]) -> R<Jpx> {
         p += 2 + n;
     }
     let siz = siz.ok_or(MAL)?;
-    let (w, h) = (siz.x1 - siz.x0, siz.y1 - siz.y0);
     let nc = siz.comps.len();
+    let e = tiles.iter().flat_map(|t| t.1.cod.cod.iter().map(|c| c.niveles)).min().unwrap_or(0).min(mitades as usize);
+    let dc = |v: usize| (v + (1 << e) - 1) >> e;
+    let (w, h) = (dc(siz.x1) - dc(siz.x0), dc(siz.y1) - dc(siz.y0));
+    if w == 0 || h == 0 || w.saturating_mul(h).saturating_mul(nc) > 1 << 29 {
+        return Err("JPEG 2000 desmesurado");
+    }
     // planos a la resolución de cada componente
     let dims: Vec<(usize, usize, usize, usize)> = siz
         .comps
         .iter()
         .map(|c| {
-            let (x0, y0) = (siz.x0.div_ceil(c.dx), siz.y0.div_ceil(c.dy));
-            (x0, y0, siz.x1.div_ceil(c.dx) - x0, siz.y1.div_ceil(c.dy) - y0)
+            let (x0, y0) = (dc(siz.x0.div_ceil(c.dx)), dc(siz.y0.div_ceil(c.dy)));
+            (x0, y0, dc(siz.x1.div_ceil(c.dx)) - x0, dc(siz.y1.div_ceil(c.dy)) - y0)
         })
         .collect();
     let mut planos: Vec<Vec<i32>> = dims.iter().map(|d| vec![0; d.2 * d.3]).collect();
@@ -626,7 +634,7 @@ fn codestream(d: &[u8]) -> R<Jpx> {
         return Err(MAL);
     }
     for (it, t) in &tiles {
-        if let Ok(v) = tile(&siz, *it, t) {
+        if let Ok(v) = tile(&siz, *it, t, e) {
             for (c, (tc, dat)) in v.iter().enumerate() {
                 let (x0, y0, pw, _) = dims[c];
                 let tw = tc.x1 - tc.x0;
@@ -653,9 +661,9 @@ fn codestream(d: &[u8]) -> R<Jpx> {
         let mut o = vec![0; w * h];
         if pw > 0 && ph > 0 {
             for y in 0..h {
-                let sy = ((y + siz.y0) / z.dy).saturating_sub(y0).min(ph - 1);
+                let sy = ((y + dc(siz.y0)) / z.dy).saturating_sub(y0).min(ph - 1);
                 for x in 0..w {
-                    let sx = ((x + siz.x0) / z.dx).saturating_sub(x0).min(pw - 1);
+                    let sx = ((x + dc(siz.x0)) / z.dx).saturating_sub(x0).min(pw - 1);
                     o[y * w + x] = pl[sy * pw + sx];
                 }
             }
@@ -664,10 +672,10 @@ fn codestream(d: &[u8]) -> R<Jpx> {
     }
     let bits = siz.comps.iter().map(|c| c.prec).collect();
     let _ = nc;
-    Ok(Jpx { w, h, canales, bits, espacio: Espacio::Otro, alfa: None })
+    Ok(Jpx { w, h, canales, bits, espacio: Espacio::Otro, alfa: None, mitades: e as u32 })
 }
 
-fn tile(siz: &Siz, it: usize, t: &TileDatos) -> R<Vec<(TComp, Vec<i32>)>> {
+fn tile(siz: &Siz, it: usize, t: &TileDatos, mitades: usize) -> R<Vec<(TComp, Vec<i32>)>> {
     let ntx = (siz.x1 - siz.tx0).div_ceil(siz.tw);
     let (tp, tq) = (it % ntx, it / ntx);
     let x0 = (siz.tx0 + tp * siz.tw).max(siz.x0);
@@ -686,6 +694,13 @@ fn tile(siz: &Siz, it: usize, t: &TileDatos) -> R<Vec<(TComp, Vec<i32>)>> {
     ppt.sort_by_key(|p| p.0);
     let cabeceras: Option<Vec<u8>> = if ppt.is_empty() { None } else { Some(ppt.iter().flat_map(|p| p.1.iter().copied()).collect()) };
     paquetes(siz, &t.cod, &mut comps, &datos, cabeceras.as_deref(), (x0, y0, x1, y1));
+    // las resoluciones que no hacen falta se quedan sin descomprimir
+    for c in &mut comps {
+        let n = c.res.len() - mitades;
+        c.res.truncate(n);
+        let r = &c.res[n - 1];
+        (c.x0, c.y0, c.x1, c.y1) = (r.x0, r.y0, r.x1, r.y1);
+    }
     // descomprimir los bloques
     let mut planos: Vec<Plano> = vec![];
     for (i, c) in comps.iter().enumerate() {

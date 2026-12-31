@@ -53,7 +53,10 @@ impl Xref {
 struct ObjStm {
     d: Vec<u8>,
     dir: Vec<(u32, u32)>,
+    /// Los que ocupan demasiado no se guardan: solo sus objetos, ya leídos.
+    leidos: HashMap<u32, Obj>,
 }
+const STM_GRANDE: usize = 8 << 20;
 
 pub struct Doc {
     data: Data,
@@ -65,6 +68,8 @@ pub struct Doc {
     pub trailer: Dict,
     paginas: std::sync::OnceLock<Paginas>,
     reparado: std::sync::atomic::AtomicBool,
+    /// Dónde hay un `endstream`, si ha hecho falta buscarlos.
+    finales: std::sync::OnceLock<Vec<usize>>,
     /// Datos derivados (fuentes, imágenes, forms compilados...) que se guardan con el documento.
     pub cachés: crate::cache::Caches,
 }
@@ -104,6 +109,7 @@ impl Doc {
             trailer: Dict::new(),
             paginas: Default::default(),
             reparado: false.into(),
+            finales: Default::default(),
             cachés: Default::default(),
         };
         let mut bien = false;
@@ -125,6 +131,18 @@ impl Doc {
         Ok(doc)
     }
 
+    /// El primer `endstream` a partir de `p`.
+    fn endstream(&self, p: usize) -> Option<usize> {
+        let v = self.finales.get_or_init(|| {
+            let (d, mut v, mut p) = (self.d(), vec![], 0);
+            while let Some(i) = find(d, b"endstream", p) {
+                v.push(i);
+                p = i + 9;
+            }
+            v
+        });
+        v.get(v.partition_point(|x| *x < p)).copied()
+    }
     fn d(&self) -> &[u8] {
         &self.data[self.base..]
     }
@@ -139,9 +157,11 @@ impl Doc {
         // sus valores pueden ser indirectos
         fn hondo(doc: &Doc, d: &Dict, prof: u32) -> Dict {
             let mut o = Dict::new();
-            for (k, v) in d.iter() {
+            for (k, v) in d.iter().take(100) {
+                // de diccionarios solo hacen falta los filtros de /CF
                 let v = match doc.resolve(v) {
-                    Obj::Dict(e) if prof < 4 => Obj::Dict(Arc::new(hondo(doc, &e, prof + 1))),
+                    Obj::Dict(e) if prof == 1 || prof == 0 && &**k == b"CF" => Obj::Dict(Arc::new(hondo(doc, &e, prof + 1))),
+                    Obj::Dict(_) | Obj::Array(_) => continue,
                     v => v,
                 };
                 o.set(&String::from_utf8_lossy(k), v);
@@ -386,6 +406,7 @@ impl Doc {
         let mut x = Xref::default();
         let mut trailer = Dict::new();
         let mut objstms = vec![];
+        let mut leido = 0;
         {
             let d = self.d();
             let mut p = 0;
@@ -421,7 +442,7 @@ impl Doc {
                                     let v = &d[s0 + largo..(s0 + largo + 32).min(d.len())];
                                     fin = find(v, b"endstream", 0).map(|i| s0 + largo + i);
                                 }
-                                p = match fin.or_else(|| find(d, b"endstream", s0)) {
+                                p = match fin.or_else(|| self.endstream(s0)) {
                                     Some(e) => e + 9,
                                     None => s0,
                                 };
@@ -440,7 +461,11 @@ impl Doc {
                 }
                 if c == b't' && d[p..].starts_with(b"trailer") {
                     let mut lx = Lexer::new(d, p + 7);
-                    if let Obj::Dict(t) = lx.object() {
+                    lx.skip_ws();
+                    let de = lx.p;
+                    let o = if d[de..].starts_with(b"<<") && leido < 4 * d.len() + (1 << 20) { lx.object() } else { Obj::Null };
+                    leido += lx.p - de;
+                    if let Obj::Dict(t) = o {
                         for (k, v) in t.iter() {
                             let k = String::from_utf8_lossy(k);
                             if matches!(&*k, "Root" | "Encrypt" | "ID" | "Info") && !v.is_null() {
@@ -539,7 +564,7 @@ impl Doc {
                 }
             }
             let n = n.unwrap_or_else(|| {
-                let e = find(d, b"endstream", s0).or_else(|| find(d, b"endobj", s0)).unwrap_or(d.len());
+                let e = self.endstream(s0).or_else(|| find(d, b"endobj", s0)).unwrap_or(d.len());
                 let mut e = e;
                 if e > s0 && d[e - 1] == b'\n' {
                     e -= 1;
@@ -602,6 +627,9 @@ impl Doc {
             }
             Ent::En(s, i) => {
                 let Some(st) = self.objstm(s) else { return Obj::Null };
+                if st.d.is_empty() {
+                    return st.leidos.get(&n).cloned().unwrap_or_default();
+                }
                 let k = match st.dir.get(i as usize) {
                     Some(e) if e.0 == n => Some(e.1),
                     _ => st.dir.iter().find(|e| e.0 == n).map(|e| e.1),
@@ -652,16 +680,38 @@ impl Doc {
         }
         let o = self.get(n);
         let s = o.as_stream()?;
-        let d = self.decodifica(s, true);
         let cuantos = self.resolve(s.dict.get("N")).int().unwrap_or(0).max(0) as usize;
         let first = self.resolve(s.dict.get("First")).int().unwrap_or(0).max(0) as usize;
-        let mut dir = Vec::with_capacity(cuantos.min(d.len() / 2 + 1));
-        let mut lx = Lexer::new(&d, 0);
-        for _ in 0..cuantos {
-            let (Tok::Int(a), Tok::Int(b)) = (lx.next(), lx.next()) else { break };
-            dir.push((a as u32, (first as u64 + b.max(0) as u64).min(u32::MAX as u64) as u32));
+        let indice = |d: &[u8]| {
+            let mut dir = Vec::with_capacity(cuantos.min(d.len() / 2 + 1));
+            let mut lx = Lexer::new(d, 0);
+            for _ in 0..cuantos {
+                let (Tok::Int(a), Tok::Int(b)) = (lx.next(), lx.next()) else { break };
+                dir.push((a as u32, (first as u64 + b.max(0) as u64).min(u32::MAX as u64) as u32));
+            }
+            dir
+        };
+        // si detrás del último objeto solo hay relleno, no se descomprime
+        let d = self.stream_hasta(s, |d| {
+            let sigue = d.len() * 4;
+            let u = indice(d).iter().map(|e| e.1).max().unwrap_or(0) as usize;
+            if d.len() < 1 << 20 || first > d.len() || u >= d.len() {
+                return sigue;
+            }
+            let mut lx = Lexer::new(d, u);
+            lx.object();
+            if lx.lleno || lx.p + 64 < d.len() { 0 } else { sigue }
+        });
+        let dir = indice(&d);
+        let mut leidos = HashMap::new();
+        let mut d = d;
+        if d.len() > STM_GRANDE {
+            for (n, p) in &dir {
+                leidos.entry(*n).or_insert_with(|| Lexer::new(&d, *p as usize).object());
+            }
+            d = vec![];
         }
-        let st = Arc::new(ObjStm { d, dir });
+        let st = Arc::new(ObjStm { d, dir, leidos });
         self.stms.lock().unwrap().insert(n, st.clone());
         Some(st)
     }
@@ -769,6 +819,27 @@ impl Doc {
             v = Some(filters::aplica(self, n, p, ent, filters::TOPE));
         }
         v.unwrap_or_else(|| raw.into_owned())
+    }
+    /// Como `stream`, pero deja de descomprimir cuando ya está lo que hacía falta. `basta` mira lo que hay y dice hasta dónde seguir
+    /// (lo que ya hay o menos, si es suficiente).
+    pub fn stream_hasta(&self, s: &Stream, mut basta: impl FnMut(&[u8]) -> usize) -> Vec<u8> {
+        let mut fs = self.filtros(&s.dict);
+        let raw = self.descifrado(s, &mut fs);
+        match &fs[..] {
+            [(n, p)] if p.predictor < 2 && (&**n == b"FlateDecode" || &**n == b"Fl") => {
+                let mut inf = filters::flate::Inflater::new(&raw);
+                let mut o = vec![];
+                let mut tope = 1 << 16;
+                while inf.sigue(&mut o, tope) == filters::flate::Estado::Sigue && o.len() < filters::TOPE {
+                    tope = basta(&o).min(filters::TOPE);
+                    if tope <= o.len() {
+                        return o;
+                    }
+                }
+                if o.is_empty() { self.stream(s) } else { o }
+            }
+            _ => self.stream(s),
+        }
     }
     pub fn stream(&self, s: &Stream) -> Vec<u8> {
         self.decodifica(s, true)

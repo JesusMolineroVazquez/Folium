@@ -224,7 +224,12 @@ impl Ref {
         None
     }
     fn reduccion(&self, tw: f64, th: f64) -> (usize, usize) {
-        if self.w.saturating_mul(self.h) < GRANDE {
+        // las JPEG 2000 cuestan mucho y se pueden pedir a menor tamaño
+        let jpx = match self.s.dict.get("Filter") {
+            Obj::Array(a) => a.iter().any(|f| f.is_name("JPXDecode")),
+            o => o.is_name("JPXDecode"),
+        };
+        if self.w.saturating_mul(self.h) < if jpx { 1 << 21 } else { GRANDE } {
             return (1, 1);
         }
         let k = |n: usize, t: f64| ((n as f64 / t.max(1.0) / 2.0).floor() as usize).clamp(1, 4096);
@@ -255,7 +260,9 @@ impl Ref {
 
     /// Solo el color (y la opacidad que venga en los mismos datos).
     fn color(&self, doc: &Doc, red: (usize, usize)) -> (Imagen, Option<Plano>) {
-        let gris: Arc<Cs> = Arc::new(Cs::Gris);
+        let mut red = red;
+        let mut mitades = 0;
+        let gris: Arc<Cs> = Cs::gris();
         let (mut w, mut h, mut bpc) = (self.w, self.h, self.bpc);
         let mut cs = self.cs.clone();
         let nc = cs.as_ref().map_or(1, |c| c.n()).max(1);
@@ -289,9 +296,14 @@ impl Ref {
                     }
                     None => return (Imagen { red: (1, 1), n: 1, ..Default::default() }, None),
                 },
-                b"JPXDecode" => match jpx::decode(&b, matches!(cs.as_deref(), Some(Cs::Indexado { .. }))) {
+                b"JPXDecode" => match {
+                    let ind = matches!(cs.as_deref(), Some(Cs::Indexado { .. }));
+                    jpx::decode(&b, ind, if ind { 0 } else { red.0.min(red.1).ilog2() })
+                } {
                     Ok(j) => {
                         (w, h, bpc) = (j.w, j.h, 8);
+                        mitades = j.mitades;
+                        red = ((red.0 >> mitades).max(1), (red.1 >> mitades).max(1));
                         let nt = j.canales.len();
                         let mut b = j.a_bytes();
                         let mut n = nt;
@@ -329,7 +341,7 @@ impl Ref {
                     Err(_) => return (Imagen { red: (1, 1), n: 1, ..Default::default() }, None),
                 },
                 b"JBIG2Decode" => {
-                    let g = p.globals.as_ref().map(|g| doc.stream(g));
+                    let g = filters::globales(doc, &p);
                     match jbig2::decode(&b, g.as_deref()) {
                         Ok(m) => {
                             (w, h, bpc) = (m.w, m.h, 1);
@@ -368,6 +380,7 @@ impl Ref {
             if alfa_dentro.is_some() {
                 r.1 = alfa_dentro;
             }
+            r.0.red = (1 << mitades, 1 << mitades);
             return r;
         }
         let mut sal = Salida::new(w, h, red, self, &cs, nc, bpc);
@@ -379,6 +392,7 @@ impl Ref {
         if alfa_dentro.is_some() {
             r.1 = alfa_dentro;
         }
+        r.0.red = (r.0.red.0 << mitades, r.0.red.1 << mitades);
         r
     }
 }

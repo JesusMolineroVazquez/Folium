@@ -137,7 +137,7 @@ def hostil(sel):
     fs = sel or sorted(f[:-4] for f in os.listdir(d) if f.endswith(".pdf"))
 
     def una(n):
-        e, s, ppm, sal = corre(os.path.join(d, n + ".pdf"), 1000, "h_" + n, (1,), 45, 12)
+        e, s, ppm, sal = corre(os.path.join(d, n + ".pdf"), 1000, "h_" + n, (1,), 45, int(os.environ.get("MEM", "6")))
         # un error limpio vale
         return n, "bien" if e in ("", "error") else e, s, sal[-120:]
     resumen(en_paralelo(una, fs, 2))

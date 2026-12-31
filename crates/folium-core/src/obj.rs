@@ -181,15 +181,19 @@ pub enum Tok<'a> {
 
 #[derive(Clone)]
 pub struct Lexer<'a> {
+    /// Había una lista tan larga que se ha dejado a medias.
+    pub lleno: bool,
     pub d: &'a [u8],
     pub p: usize,
 }
 
+/// Elementos de una lista: más no los trae ningún documento de verdad.
+const MAX_LISTA: usize = 4_000_000;
 const MAX_DEPTH: usize = 400;
 
 impl<'a> Lexer<'a> {
     pub fn new(d: &'a [u8], p: usize) -> Self {
-        Lexer { d, p: p.min(d.len()) }
+        Lexer { lleno: false, d, p: p.min(d.len()) }
     }
     #[inline]
     pub fn peek(&self) -> Option<u8> {
@@ -587,13 +591,27 @@ impl<'a> Lexer<'a> {
                                 continue;
                             }
                             let o = self.object_from(t, prof + 1);
+                            if v.len() == MAX_LISTA {
+                                self.lleno = true;
+                                self.p = self.d.len();
+                                break;
+                            }
                             v.push(o);
                         }
                     }
                 }
+                v.shrink_to_fit();
                 Obj::Array(Arc::new(v))
             }
-            Tok::DictOpen => Obj::Dict(Arc::new(self.dict_rest(prof))),
+            Tok::DictOpen => {
+                let d = self.dict_rest(prof);
+                if d.iter().next().is_none() {
+                    // todos los vacíos son el mismo
+                    static NADA: std::sync::OnceLock<Arc<Dict>> = std::sync::OnceLock::new();
+                    return Obj::Dict(NADA.get_or_init(Default::default).clone());
+                }
+                Obj::Dict(Arc::new(d))
+            }
             Tok::Key(b"true") => Obj::Bool(true),
             Tok::Key(b"false") => Obj::Bool(false),
             _ => Obj::Null,

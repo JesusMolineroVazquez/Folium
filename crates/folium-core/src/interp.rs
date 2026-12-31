@@ -31,6 +31,10 @@ pub struct Comun<'a> {
     degradados: HashMap<u32, Option<Arc<Degradado>>>,
     capas: Capas,
     en_curso: Vec<u64>,
+    /// Las fuentes escritas dentro de los recursos, por la dirección de su diccionario.
+    directas: HashMap<usize, (Arc<Dict>, Arc<Fuente>)>,
+    /// Y los espacios de color.
+    espacios: HashMap<usize, (Obj, Option<Arc<Cs>>)>,
 }
 
 #[derive(Clone)]
@@ -62,7 +66,7 @@ struct Gs {
 }
 impl Gs {
     fn new() -> Gs {
-        let negro = Color { cs: Arc::new(Cs::Gris), tinta: Tinta::Color([0.0; 3]) };
+        let negro = Color { cs: Cs::gris(), tinta: Tinta::Color([0.0; 3]) };
         Gs {
             ctm: M::ID,
             clip: 0,
@@ -132,6 +136,8 @@ fn huella_tinta(t: &Tinta, h: &mut DefaultHasher) {
 /// Capas opcionales: qué está apagado.
 struct Capas {
     off: HashSet<u32>,
+    /// Lo ya consultado, por objeto o por diccionario directo.
+    sabidas: std::cell::RefCell<HashMap<(u32, usize), bool>>,
 }
 impl Capas {
     fn new(doc: &Doc) -> Capas {
@@ -172,18 +178,35 @@ impl Capas {
                 }
             }
         }
-        Capas { off }
+        Capas { off, sabidas: Default::default() }
     }
     fn visible(&self, doc: &Doc, o: &Obj) -> bool {
         if o.is_null() {
             return true;
         }
         let id = if let Obj::Ref(n, _) = o { Some(*n) } else { None };
+        if id.is_some_and(|n| self.off.contains(&n)) {
+            return false;
+        }
         let r = doc.resolve(o);
         let Some(d) = r.as_dict() else { return true };
         if !doc.at(d, "Type").is_name("OCMD") {
-            return id.is_none_or(|n| !self.off.contains(&n));
+            return true;
         }
+        let k = (id.unwrap_or(0), if id.is_some() { 0 } else { Arc::as_ptr(d) as usize });
+        self.recuerda(k, || self.condicion(doc, d))
+    }
+    /// Una consulta se hace una vez; mientras se hace, la que se pregunte a sí misma cuenta como visible.
+    fn recuerda(&self, k: (u32, usize), f: impl FnOnce() -> bool) -> bool {
+        if let Some(v) = self.sabidas.borrow().get(&k) {
+            return *v;
+        }
+        self.sabidas.borrow_mut().insert(k, true);
+        let v = f();
+        self.sabidas.borrow_mut().insert(k, v);
+        v
+    }
+    fn condicion(&self, doc: &Doc, d: &Arc<Dict>) -> bool {
         if let Some(v) = doc.at(d, "VE").as_array() {
             return self.expr(doc, v, 0);
         }
@@ -210,7 +233,10 @@ impl Capas {
             return true;
         }
         let mut r = v[1..].iter().map(|o| match doc.resolve(o) {
-            Obj::Array(a) => self.expr(doc, &a, prof + 1),
+            Obj::Array(a) => match o {
+                Obj::Ref(n, _) => self.recuerda((*n, 1), || self.expr(doc, &a, prof + 1)),
+                _ => self.expr(doc, &a, prof + 1),
+            },
             _ => self.visible(doc, o),
         });
         match op.as_name() {
@@ -257,6 +283,8 @@ pub fn pagina(doc: &Doc, p: &Pagina) -> Arc<Lista> {
         degradados: HashMap::new(),
         capas: Capas::new(doc),
         en_curso: vec![],
+        directas: HashMap::new(),
+        espacios: HashMap::new(),
     };
     let mut datos: Vec<u8> = vec![];
     match doc.at(&p.dict, "Contents") {
@@ -297,7 +325,10 @@ fn cuenta(mut l: Lista) -> Arc<Lista> {
     for i in &l.items {
         r = r.une(&de32(&i.caja));
         peso += match &i.que {
-            Que::Relleno { t, .. } | Que::Trazo { t, .. } => 1.0 + t.np as f64 * 0.05,
+            Que::Relleno { t, tinta, .. } | Que::Trazo { t, tinta, .. } => {
+                let p = if let Tinta::Mosaico(p) = &l.tintas[*tinta as usize] { p.l.peso } else { 0.0 };
+                1.0 + t.np as f64 * 0.05 + p
+            }
             Que::Glifos { de, a, .. } => (a - de) as f64,
             Que::Degradado { s, .. } => s.peso(),
             Que::Forma { l, .. } | Que::Grupo { l, .. } => {
@@ -585,7 +616,17 @@ impl<'a, 'b> Interp<'a, 'b> {
                 }
                 Clip::Rect(r)
             }
-            None => Clip::Path(p, par),
+            None => {
+                // recortar dos veces por el mismo sitio no recorta más
+                if self.gs.clip != 0 {
+                    if let Clip::Path(q, e) = &self.l.clips[self.gs.clip as usize - 1].que {
+                        if *e == par && q.ops == p.ops && q.p == p.p {
+                            return;
+                        }
+                    }
+                }
+                Clip::Path(p, par)
+            }
         };
         self.l.clips.push(Nodo { padre: self.gs.clip, que, caja: caja.corta(&padre) });
         self.gs.clip = self.l.clips.len() as u32;
@@ -810,7 +851,21 @@ impl<'a, 'b> Interp<'a, 'b> {
                         }
                         None => o,
                     };
-                    if let Some(cs) = Cs::new(self.c.doc, &o, &self.res) {
+                    let cs = match &o {
+                        Obj::Array(a) => {
+                            let k = Arc::as_ptr(a) as usize;
+                            match self.c.espacios.get(&k) {
+                                Some((_, c)) => c.clone(),
+                                None => {
+                                    let c = Cs::new(self.c.doc, &o, &self.res);
+                                    self.c.espacios.insert(k, (o.clone(), c.clone()));
+                                    c
+                                }
+                            }
+                        }
+                        o => Cs::new(self.c.doc, o, &self.res),
+                    };
+                    if let Some(cs) = cs {
                         let tinta = match &*cs {
                             Cs::Patron(_) => Tinta::Nada,
                             c if c.invisible() => Tinta::Nada,
@@ -1075,8 +1130,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                         _ => fondo,
                     }
                 }
-                // en CMYK, cero en todas las tintas es blanco, y así lo hacen todos
-                (None, Some(cs)) if matches!(*cs, Cs::Cmyk) => fondo = [1.0; 3],
+                // una máscara CMYK en la que no se pinta nada no tapa: así lo hacen todos
+                (None, Some(cs)) if matches!(*cs, Cs::Cmyk) && l.items.is_empty() => fondo = [1.0; 3],
                 (None, Some(cs)) => fondo = cs.rgb(&cs.inicial()),
                 _ => {}
             }
@@ -1167,10 +1222,18 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         let r = doc.resolve(o);
-        let vacio = Arc::new(Dict::new());
-        let f = Arc::new(Fuente::new(doc, r.as_dict().unwrap_or(&vacio)));
+        let d = r.as_dict().cloned().unwrap_or_default();
+        let dir = Arc::as_ptr(&d) as usize;
+        if id == 0 {
+            if let Some((_, f)) = self.c.directas.get(&dir) {
+                return f.clone();
+            }
+        }
+        let f = Arc::new(Fuente::new(doc, &d));
         if id != 0 {
             doc.cachés.fuentes.lock().unwrap().insert(id, f.clone());
+        } else {
+            self.c.directas.insert(dir, (d, f.clone()));
         }
         f
     }

@@ -65,6 +65,15 @@ pub fn de_imagen(n: &[u8]) -> bool {
     matches!(n, b"DCTDecode" | b"DCT" | b"JPXDecode" | b"JBIG2Decode" | b"CCITTFaxDecode" | b"CCF")
 }
 
+/// Lo común de varias imágenes JBIG2. Nunca va comprimido como imagen, y si lo dice puede ser por citarse a sí mismo.
+pub fn globales(doc: &Doc, p: &Params) -> Option<Vec<u8>> {
+    let g = p.globals.as_ref()?;
+    if doc.filtros(&g.dict).iter().any(|f| de_imagen(&f.0)) {
+        return None;
+    }
+    Some(doc.stream(g))
+}
+
 pub fn aplica(doc: &Doc, n: &[u8], p: &Params, d: &[u8], tope: usize) -> Vec<u8> {
     match n {
         b"FlateDecode" | b"Fl" => prediccion(p, flate::zlib(d, tope_pred(p, tope))),
@@ -75,10 +84,10 @@ pub fn aplica(doc: &Doc, n: &[u8], p: &Params, d: &[u8], tope: usize) -> Vec<u8>
         b"DCTDecode" | b"DCT" => dct::decode(d, p.color_transform).map(|i| i.datos).unwrap_or_default(),
         b"CCITTFaxDecode" | b"CCF" => ccitt::decode(d, p, 0),
         b"JBIG2Decode" => {
-            let g = p.globals.as_ref().map(|g| doc.stream(g));
+            let g = globales(doc, p);
             jbig2::decode(d, g.as_deref()).map(|b| b.empaquetado(true)).unwrap_or_default()
         }
-        b"JPXDecode" => jpx::decode(d, false).map(|i| i.a_bytes()).unwrap_or_default(),
+        b"JPXDecode" => jpx::decode(d, false, 0).map(|i| i.a_bytes()).unwrap_or_default(),
         _ => d.to_vec(),
     }
 }
