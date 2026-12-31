@@ -78,8 +78,11 @@ pub struct Doc {
 
 enum Paginas {
     Lista(Vec<Pagina>),
-    /// Un documento enorme: se busca cada página con los /Count.
-    Arbol(usize),
+    /// Un documento con muchas páginas: se busca cada página con los /Count y, si alguno no cuadra, se pasa a `respaldo`.
+    Arbol {
+        n: usize,
+        respaldo: std::sync::OnceLock<Vec<Pagina>>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -96,7 +99,7 @@ thread_local! {
     static EN_CURSO: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
-const MUCHAS: i64 = 20_000;
+const MUCHAS: i64 = 64;
 
 impl Doc {
     pub fn open(data: Data, pass: &[u8]) -> Result<Doc, String> {
@@ -872,24 +875,69 @@ impl Doc {
         let r = self.resolve(self.trailer.get("Root"));
         r.as_dict().map(|r| r.get("Pages").clone()).unwrap_or_default()
     }
+    fn listar_o_sueltas(&self) -> Vec<Pagina> {
+        let v = self.listar();
+        if v.is_empty() {
+            self.sueltas()
+        } else {
+            v
+        }
+    }
+    fn arbol_vale(&self, raiz: &Obj, d: &Dict, n: i64) -> bool {
+        if d.get("Type").is_name("Page") {
+            return false;
+        }
+        let kids = self.at(d, "Kids");
+        let Some(k) = kids.as_array() else { return false };
+        if k.is_empty() || k.len() > n as usize {
+            return false;
+        }
+        let root_id = if let Obj::Ref(id, _) = raiz { *id } else { 0 };
+        if k.len() <= 64 {
+            let mut suma = 0i64;
+            for x in k.iter() {
+                if root_id != 0 && matches!(x, Obj::Ref(id, _) if *id == root_id) {
+                    return false;
+                }
+                let o = self.resolve(x);
+                let Some(hd) = o.as_dict() else { return false };
+                let c = if !hd.get("Type").is_name("Page") && self.at(hd, "Kids").as_array().is_some() {
+                    let c = self.at(hd, "Count").int().unwrap_or(-1);
+                    if c <= 0 {
+                        return false;
+                    }
+                    c
+                } else if hd.get("Type").is_name("Pages") && !hd.has("Contents") && !hd.has("MediaBox") {
+                    return false;
+                } else {
+                    1
+                };
+                suma = suma.saturating_add(c);
+            }
+            return suma == n;
+        }
+        if root_id != 0 && (matches!(k.first(), Some(Obj::Ref(id, _)) if *id == root_id) || matches!(k.last(), Some(Obj::Ref(id, _)) if *id == root_id)) {
+            return false;
+        }
+        true
+    }
     fn paginas(&self) -> &Paginas {
         self.paginas.get_or_init(|| {
-            let r = self.resolve(&self.raiz_paginas());
-            let n = r.as_dict().and_then(|d| self.at(d, "Count").int()).unwrap_or(0);
-            if n > MUCHAS && (n as usize) < self.d().len() {
-                return Paginas::Arbol(n as usize);
+            let raiz = self.raiz_paginas();
+            let r = self.resolve(&raiz);
+            if let Some(d) = r.as_dict() {
+                let n = self.at(d, "Count").int().unwrap_or(0);
+                if n > MUCHAS && (n as usize) < self.d().len() && self.arbol_vale(&raiz, d, n) {
+                    return Paginas::Arbol { n: n as usize, respaldo: Default::default() };
+                }
             }
-            let mut v = self.listar();
-            if v.is_empty() {
-                v = self.sueltas();
-            }
-            Paginas::Lista(v)
+            Paginas::Lista(self.listar_o_sueltas())
         })
     }
     pub fn num_paginas(&self) -> usize {
         match self.paginas() {
             Paginas::Lista(v) => v.len(),
-            Paginas::Arbol(n) => *n,
+            Paginas::Arbol { n, respaldo } => respaldo.get().map_or(*n, |v| v.len()),
         }
     }
     fn hereda(&self, d: &Dict, de: &Pagina) -> Pagina {
@@ -972,19 +1020,34 @@ impl Doc {
     pub fn pagina(&self, i: usize) -> Option<Pagina> {
         match self.paginas() {
             Paginas::Lista(v) => v.get(i).cloned(),
-            Paginas::Arbol(n) => {
-                if i >= *n {
+            Paginas::Arbol { n, respaldo } => {
+                if let Some(v) = respaldo.get() {
+                    return v.get(i).cloned();
+                }
+                if i < *n {
+                    if let Some(p) = self.por_cuenta(i) {
+                        return Some(p);
+                    }
+                } else if *n > 20_000 {
                     return None;
                 }
-                self.por_cuenta(i)
+                respaldo.get_or_init(|| self.listar_o_sueltas()).get(i).cloned()
             }
         }
     }
     /// Pasa por todas las páginas sin volver a empezar desde la raíz con cada una, hasta que `f` diga que no.
     pub fn cada_pagina(&self, mut f: impl FnMut(usize, &Pagina) -> bool) {
-        if let Paginas::Lista(v) = self.paginas() {
-            v.iter().enumerate().all(|(i, p)| f(i, p));
-            return;
+        match self.paginas() {
+            Paginas::Lista(v) => {
+                v.iter().enumerate().all(|(i, p)| f(i, p));
+                return;
+            }
+            Paginas::Arbol { respaldo, .. } => {
+                if let Some(v) = respaldo.get() {
+                    v.iter().enumerate().all(|(i, p)| f(i, p));
+                    return;
+                }
+            }
         }
         // de cada nodo abierto, sus hijos, por cuál va y lo que heredan
         let mut pila: Vec<(Obj, usize, Pagina)> = vec![];
@@ -998,13 +1061,15 @@ impl Doc {
                 if let Some(d) = o.as_dict() {
                     let mut p = self.hereda(d, &h);
                     let kids = self.at(d, "Kids");
-                    if kids.as_array().is_none() {
-                        p.dict = d.clone();
-                        p.id = id;
-                        if !f(i, &p) {
-                            return;
+                    if kids.as_array().is_none() || d.get("Type").is_name("Page") {
+                        if !(d.get("Type").is_name("Pages") && !d.has("Contents") && !d.has("MediaBox")) {
+                            p.dict = d.clone();
+                            p.id = id;
+                            if !f(i, &p) {
+                                return;
+                            }
+                            i += 1;
                         }
-                        i += 1;
                     } else if (id == 0 || vistos.insert(id)) && pila.len() < 1000 {
                         pila.push((kids, 0, p));
                     }
@@ -1036,7 +1101,10 @@ impl Doc {
             let d = o.as_dict()?;
             let kids = self.at(d, "Kids");
             let h2 = self.hereda(d, &h);
-            let Some(k) = kids.as_array() else {
+            let Some(k) = kids.as_array().filter(|_| !d.get("Type").is_name("Page")) else {
+                if d.get("Type").is_name("Pages") && !d.has("Contents") && !d.has("MediaBox") {
+                    return None;
+                }
                 let mut p = h2;
                 p.dict = d.clone();
                 p.id = id;
@@ -1045,8 +1113,18 @@ impl Doc {
             h = h2;
             for x in k.iter() {
                 let o = self.resolve(x);
-                let Some(hd) = o.as_dict() else { continue };
-                let c = if hd.has("Kids") { self.at(hd, "Count").int().unwrap_or(0).max(0) } else { 1 };
+                let hd = o.as_dict()?;
+                let c = if !hd.get("Type").is_name("Page") && self.at(hd, "Kids").as_array().is_some() {
+                    let c = self.at(hd, "Count").int().unwrap_or(-1);
+                    if c < 0 {
+                        return None;
+                    }
+                    c
+                } else if hd.get("Type").is_name("Pages") && !hd.has("Contents") && !hd.has("MediaBox") {
+                    return None;
+                } else {
+                    1
+                };
                 if quedan < c {
                     nodo = x.clone();
                     continue 'baja;
@@ -1094,3 +1172,92 @@ fn cabecera(d: &[u8], mut p: usize) -> Option<(u32, u16, usize)> {
     }
     Some((n as u32, g.min(65535) as u16, p + 3))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arma_pdf(objs: &[(u32, String)]) -> Doc {
+        let mut out = Vec::from(&b"%PDF-1.5\n"[..]);
+        let max_id = objs.iter().map(|(id, _)| *id).max().unwrap_or(1);
+        let mut offs = vec![0usize; max_id as usize + 1];
+        for (id, body) in objs {
+            offs[*id as usize] = out.len();
+            out.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", max_id + 1).as_bytes());
+        for off in &offs[1..] {
+            if *off > 0 {
+                out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            } else {
+                out.extend_from_slice(b"0000000000 65535 f \n");
+            }
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", max_id + 1).as_bytes());
+        Doc::open(Data::Vec(out), b"").expect("abrir pdf de prueba")
+    }
+
+    fn pdf_arbol(grupos: usize, por_grupo: usize, count_raiz: Option<usize>, count_interno: Option<(usize, usize)>, ciclo: bool) -> Doc {
+        let mut objs = vec![(1, "<< /Type /Catalog /Pages 2 0 R >>".to_string())];
+        let mut nid = 3u32;
+        let mut kids_raiz = Vec::new();
+        if ciclo {
+            kids_raiz.push("2 0 R".to_string());
+        }
+        for g in 0..grupos {
+            let gid = nid;
+            nid += 1;
+            let mut kids_g = Vec::new();
+            for _ in 0..por_grupo {
+                let pid = nid;
+                nid += 1;
+                objs.push((pid, format!("<< /Type /Page /Parent {gid} 0 R >>")));
+                kids_g.push(format!("{pid} 0 R"));
+            }
+            let c = count_interno.filter(|(idx, _)| *idx == g).map_or(por_grupo, |(_, v)| v);
+            objs.push((gid, format!("<< /Type /Pages /Parent 2 0 R /Count {c} /Kids [{}] >>", kids_g.join(" "))));
+            kids_raiz.push(format!("{gid} 0 R"));
+        }
+        let cr = count_raiz.unwrap_or(grupos * por_grupo);
+        objs.push((2, format!("<< /Type /Pages /Count {cr} /MediaBox [0 0 612 792] /Kids [{}] >>", kids_raiz.join(" "))));
+        arma_pdf(&objs)
+    }
+
+    #[test]
+    fn arbol_perezoso_y_respaldos() {
+        // 1. Árbol sano de 150 páginas (> MUCHAS=64): usa Paginas::Arbol y coincide con listar()
+        let doc = pdf_arbol(15, 10, None, None, false);
+        assert!(matches!(doc.paginas(), Paginas::Arbol { n: 150, .. }));
+        assert_eq!(doc.num_paginas(), 150);
+        let todas = doc.listar();
+        for &i in &[0, 9, 10, 75, 149] {
+            let p = doc.pagina(i).unwrap();
+            assert_eq!(p.id, todas[i].id);
+            assert!(!p.mediabox.is_null());
+        }
+        assert!(doc.pagina(150).is_none());
+
+        // 2. /Count mentiroso en la raíz (dice 200 pero los hijos suman 100): cae a Lista
+        let doc = pdf_arbol(10, 10, Some(200), None, false);
+        assert!(matches!(doc.paginas(), Paginas::Lista(_)));
+        assert_eq!(doc.num_paginas(), 100);
+        assert!(doc.pagina(99).is_some());
+        assert!(doc.pagina(100).is_none());
+
+        // 3. /Count mentiroso en nodo interno (raíz=100 cuadra con suma de hijos: 50+50, pero cada hijo solo tiene 10 hojas)
+        let doc = pdf_arbol(2, 10, Some(100), Some((0, 50)), false);
+        // Al pedir página 15, por_cuenta falla en el nodo interno y respalda con listar() (20 páginas reales)
+        let p = doc.pagina(15).expect("respaldo debe encontrar página 15");
+        assert_eq!(p.id, doc.listar()[15].id);
+        assert_eq!(doc.num_paginas(), 20);
+        assert!(doc.pagina(20).is_none());
+
+        // 4. Ciclo en /Kids con /Count alto: no se cuelga y devuelve las 100 páginas reales
+        let doc = pdf_arbol(10, 10, Some(100), None, true);
+        assert_eq!(doc.num_paginas(), 100);
+        assert!(doc.pagina(0).is_some());
+        assert!(doc.pagina(99).is_some());
+    }
+}
+
