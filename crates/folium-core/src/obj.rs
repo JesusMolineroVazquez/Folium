@@ -199,7 +199,14 @@ impl<'a> Lexer<'a> {
     pub fn peek(&self) -> Option<u8> {
         self.d.get(self.p).copied()
     }
+    #[inline(always)]
     pub fn skip_ws(&mut self) {
+        if self.p < self.d.len() {
+            let c = self.d[self.p];
+            if !is_space(c) && c != b'%' {
+                return;
+            }
+        }
         while self.p < self.d.len() {
             let c = self.d[self.p];
             if is_space(c) {
@@ -218,6 +225,35 @@ impl<'a> Lexer<'a> {
     pub fn number(&mut self) -> Option<Tok<'a>> {
         let d = self.d;
         let mut p = self.p;
+        if p < d.len() && d[p].is_ascii_digit() {
+            let mut m = (d[p] - b'0') as u64;
+            p += 1;
+            let mut nd = 1usize;
+            while p < d.len() && d[p].is_ascii_digit() && nd < 12 {
+                m = m * 10 + (d[p] - b'0') as u64;
+                p += 1;
+                nd += 1;
+            }
+            if p >= d.len() || is_space(d[p]) {
+                self.p = p;
+                return Some(Tok::Int(m as i64));
+            }
+            if d[p] == b'.' && nd < 10 {
+                let mut q = p + 1;
+                let mut frac: u64 = 0;
+                let mut nf = 0usize;
+                while q < d.len() && d[q].is_ascii_digit() && nf < 6 {
+                    frac = frac * 10 + (d[q] - b'0') as u64;
+                    q += 1;
+                    nf += 1;
+                }
+                if q >= d.len() || is_space(d[q]) {
+                    self.p = q;
+                    return Some(Tok::Real((m as f64 * POT10[nf] + frac as f64) / POT10[nf]));
+                }
+            }
+            p = self.p;
+        }
         let mut neg = false;
         let mut signo = false;
         while p < d.len() && (d[p] == b'+' || d[p] == b'-') {

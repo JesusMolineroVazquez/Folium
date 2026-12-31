@@ -46,7 +46,8 @@ impl Drop for Cuenta<'_> {
 impl Pintor<'_> {
     /// Un grupo dibujado con `k` por `k` puntos por píxel; con `texturas`, los de dentro que se repiten se leen de ellas.
     pub(super) fn fino(&mut self, g: &Lista, m: &M, r: IRect, k: i32, texturas: bool) -> Capa {
-        const T: i32 = 32; // de alto, en píxeles; de ancho, el doble
+        // de alto, en píxeles; de ancho, el doble. Con muchos puntos por píxel, más pequeño, para que quepa en la caché
+        let alto: i32 = if k > 8 { 16 } else { 32 };
         let mut o = self.capa(r);
         let mk = m.por(&M::new(k as f64, 0.0, 0.0, k as f64, 0.0, 0.0));
         let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
@@ -61,12 +62,12 @@ impl Pintor<'_> {
         let w = r.w();
         let ku = k as usize;
         let f = 1.0 / (k * k) as f32;
-        for y0 in (r.y0..r.y1).step_by(T as usize) {
-            for x0 in (r.x0..r.x1).step_by(2 * T as usize) {
+        for y0 in (r.y0..r.y1).step_by(alto as usize) {
+            for x0 in (r.x0..r.x1).step_by(2 * alto as usize) {
                 if freno::para(self.cx.cancela) {
                     break;
                 }
-                let q = IRect::new(x0, y0, (x0 + 2 * T).min(r.x1), (y0 + T).min(r.y1));
+                let q = IRect::new(x0, y0, (x0 + 2 * alto).min(r.x1), (y0 + alto).min(r.y1));
                 let p = IRect::new(q.x0 * k, q.y0 * k, q.x1 * k, q.y1 * k);
                 let mut c = self.capa(p);
                 match sub_idx {

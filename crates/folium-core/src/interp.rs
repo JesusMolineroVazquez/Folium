@@ -296,6 +296,7 @@ struct Interp<'a, 'b> {
     /// Dentro de un glifo `d1` o de un mosaico sin color no se puede cambiar el color.
     sin_color: bool,
     ops: Vec<Obj>,
+    est_llano: Option<u32>,
     vistos: Vistos,
 }
 
@@ -445,6 +446,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             n_ocultas: 0,
             sin_color: false,
             ops: vec![],
+            est_llano: None,
             vistos: Vistos::default(),
         }
     }
@@ -497,6 +499,22 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
     }
     fn estado(&mut self, alfa: f32, bm: Mezcla, masc: Option<Arc<Mascara>>) -> u32 {
+        if alfa == 1.0 && bm == Mezcla::Normal && masc.is_none() {
+            if let Some(i) = self.est_llano {
+                return i;
+            }
+            let e = Estado { alfa, mezcla: bm, masc: None };
+            for (i, x) in self.l.estados.iter().enumerate().rev().take(16) {
+                if x.igual(&e) {
+                    self.est_llano = Some(i as u32);
+                    return i as u32;
+                }
+            }
+            self.l.estados.push(e);
+            let i = self.l.estados.len() as u32 - 1;
+            self.est_llano = Some(i);
+            return i;
+        }
         let e = Estado { alfa, mezcla: bm, masc };
         for (i, x) in self.l.estados.iter().enumerate().rev().take(16) {
             if x.igual(&e) {
@@ -641,7 +659,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.l.rects.push(r);
         let e = self.estado(1.0, Mezcla::Normal, None);
         let _ = par;
-        self.emite(Que::Rect { i: idx, tinta }, r, e);
+        self.l.items.push(Item { que: Que::Rect { i: idx, tinta }, clip: self.gs.clip, est: e, caja: caja32(&caja) });
         self.rects = Some((self.l.items.len() - 1, 1));
     }
     /// Acaba un objeto de texto. Si es translúcido y hay letras que se pisan, cuenta como una sola figura (ISO 32000-1, 9.3.8).
@@ -891,6 +909,10 @@ impl<'a, 'b> Interp<'a, 'b> {
                     (o0, p0) = (o, p);
                     self.ops.clear();
                 }
+                Orden::Rect { x, y, w, h, par } => {
+                    self.rect_rapido(x, y, w, h, par);
+                    self.ops.clear();
+                }
                 Orden::Op { k, n } => {
                     self.ops.extend(objs.by_ref().take(n as usize));
                     let l = k.iter().position(|c| *c == 0).unwrap_or(4);
@@ -904,6 +926,38 @@ impl<'a, 'b> Interp<'a, 'b> {
         if self.ops.len() > cinta::OPERANDOS {
             self.ops.drain(..cinta::OPERANDOS / 2);
         }
+    }
+    fn rect_rapido(&mut self, x: f64, y: f64, w: f64, h: f64, par: bool) {
+        if self.c.lector.is_some() {
+            return;
+        }
+        if self.path.vacio() && self.recorte.is_none() && self.gs.ctm.recta() && self.gs.af == 1.0 && self.gs.bm == Mezcla::Normal && self.gs.masc.is_none() {
+            self.act = (x, y);
+            self.ini = self.act;
+            if self.n_ocultas > 0 {
+                return;
+            }
+            let Some(tinta) = self.tinta(false) else { return };
+            let m = self.gs.ctm;
+            let p0 = m.ap(x, y);
+            let p1 = m.ap(x + w, y + h);
+            let r = Rect::new(p0.0.min(p1.0), p0.1.min(p1.1), p0.0.max(p1.0), p0.1.max(p1.1));
+            self.rectangulo(r, par, tinta);
+            return;
+        }
+        let m = self.gs.ctm;
+        for (i, (px, py)) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].into_iter().enumerate() {
+            let q = m.ap(px, py);
+            if i == 0 {
+                self.path.mueve(q.0, q.1);
+            } else {
+                self.path.linea(q.0, q.1);
+            }
+        }
+        self.path.cierra();
+        self.act = (x, y);
+        self.ini = self.act;
+        self.cierra_path(Some(par), false);
     }
 
     fn operador(&mut self, k: &[u8]) {
