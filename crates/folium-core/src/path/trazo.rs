@@ -82,13 +82,18 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
     };
     let fase = t.fase * esc;
     let mut n = 0;
-    p.visibles(&mu, &vis, |t| n += t.p.len());
+    if p.p.len() > MUCHAS_PIEZAS {
+        p.visibles(&mu, &vis, |t| n += t.p.len());
+    }
     if n > MUCHAS_PIEZAS {
         let v = std::mem::take(&mut s.out.hueco);
         s.out.tapado = Some(Tapado::new(s.out.r.enteros(), v));
     }
     let aros = conf && !hilo && guion.is_empty() && s.out.tapado.is_some();
     let suelto = |s: &mut Trazador, t: Tz| {
+        if guion.is_empty() && t.ops.len() >= LARGO {
+            return t.a_la_vista(&mu, &vis, |t| t.polilineas(&mu, tol, |v, cerrado, esq| s.poli(v, cerrado, esq)));
+        }
         t.polilineas(&mu, tol, |v, cerrado, esq| {
             if guion.is_empty() {
                 s.poli(v, cerrado, esq);
@@ -116,6 +121,102 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
         suelto(&mut s, t.trozo(de, a));
     });
     opac
+}
+
+/// Las órdenes de cada pedazo de un subtrazado de más de `LARGO`.
+const PEDAZO: usize = 32;
+
+impl Tz<'_> {
+    /// Los subtrazados, y de los largos, como las curvas de nivel de un plano, solo los pedazos que pueden tocar `vis`. Se cortan donde no
+    /// se ve: los remates que salen de más quedan fuera.
+    fn a_la_vista(&self, m: &M, vis: &Rect, mut f: impl FnMut(Tz)) {
+        let Some(vis) = m.inv().map(|i| vis.con(&i)).filter(|v| v.w().is_finite() && v.h().is_finite()) else { return f(*self) };
+        let (mut de, mut a) = ((0, 0), (0, 0));
+        while a.0 < self.ops.len() {
+            let b = self.sub(a.0, a.1);
+            if b.0 - a.0 >= LARGO && self.ops[a.0] == MUEVE && !self.ops[a.0..b.0 - 1].contains(&CIERRA) {
+                let t = self.trozo(a, b);
+                if let Some(v) = t.pedazos(&vis) {
+                    if de.0 < a.0 {
+                        f(self.trozo(de, a));
+                    }
+                    de = b;
+                    v.iter().for_each(|p| f(p.t()));
+                }
+            }
+            a = b;
+        }
+        if de.0 < a.0 {
+            f(self.trozo(de, a));
+        }
+    }
+    /// Lo que se ve de un solo subtrazado: cada pedazo empieza y acaba en un punto de otro que no se ve, o en los
+    /// de verdad. `vis` va en las unidades de sus puntos. Nada si se ve todo.
+    fn pedazos(&self, vis: &Rect) -> Option<Vec<Path>> {
+        let cerrado = self.ops[self.ops.len() - 1] == CIERRA;
+        let n = self.ops.len() - cerrado as usize;
+        // dónde empiezan los puntos de cada pedazo; el primero de la lista es el del `m`
+        let mut v: Vec<(usize, usize, bool)> = vec![];
+        let (mut i, mut j) = (1, 1);
+        while i < n {
+            let (i0, j0) = (i, j);
+            i = (i + PEDAZO).min(n);
+            j += self.ops[i0..i].iter().map(|o| if *o == CURVA { 3 } else { 1 }).sum::<usize>();
+            let c = self.caja(j0 - 1, j);
+            v.push((i0, j0, !(c.x1 < vis.x0 || c.x0 > vis.x1 || c.y1 < vis.y0 || c.y0 > vis.y1)));
+        }
+        let k = v.len();
+        let fin = |q: usize| v.get(q + 1).map_or((n, j), |p| (p.0, p.1));
+        // se ve todo, o hay algún número imposible: como si no se hubiera mirado
+        if v.iter().all(|p| p.2) || (0..k).any(|q| v[q].2 && self.p[v[q].1 - 1..fin(q).1].iter().any(|p| !(p.0 + p.1).is_finite())) {
+            return None;
+        }
+        let (pf, pi) = (self.p[j - 1], self.p[0]);
+        let cierre = cerrado.then(|| {
+            let r = Rect::new(menor(pf.0, pi.0), menor(pf.1, pi.1), mayor(pf.0, pi.0), mayor(pf.1, pi.1));
+            !(r.x1 < vis.x0 || r.x0 > vis.x1 || r.y1 < vis.y0 || r.y0 > vis.y1)
+        });
+        // lo que da la vuelta se empieza a mirar por donde no se ve
+        let ini = if cerrado { v.iter().position(|p| !p.2).unwrap() } else { 0 };
+        let mut o: Vec<Path> = vec![];
+        let mut sigue = false;
+        for q in ini..ini + k {
+            let q = q % k;
+            if q == 0 && ini > 0 {
+                // de la última al `m`
+                if cierre == Some(true) {
+                    if !sigue {
+                        o.push(Path { ops: vec![MUEVE], p: vec![pf] });
+                    }
+                    let p = o.last_mut().unwrap();
+                    p.linea(pi.0, pi.1);
+                    sigue = true;
+                } else {
+                    sigue = false;
+                }
+            }
+            let (i0, j0, ve) = v[q];
+            if !ve {
+                sigue = false;
+                continue;
+            }
+            let (i1, j1) = fin(q);
+            if !sigue {
+                o.push(Path { ops: vec![MUEVE], p: vec![self.p[j0 - 1]] });
+            }
+            let p = o.last_mut().unwrap();
+            p.ops.extend_from_slice(&self.ops[i0..i1]);
+            p.p.extend_from_slice(&self.p[j0..j1]);
+            sigue = true;
+        }
+        if cierre == Some(true) && ini == 0 {
+            if !sigue {
+                o.push(Path { ops: vec![MUEVE], p: vec![pf] });
+            }
+            o.last_mut().unwrap().linea(pi.0, pi.1);
+        }
+        Some(o)
+    }
 }
 
 /// ¿Puede verse algo del segmento? Devuelve los parámetros entre los que cruza la caja.

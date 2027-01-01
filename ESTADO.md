@@ -1,6 +1,6 @@
 # Estado del trabajo
 
-La última versión es la 0.3.1, que arregla el zoom lento en Android. De la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
+La última versión es la 0.3.2, la misma para Android y Windows, que amplía más deprisa los planos. De la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
 retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
@@ -43,6 +43,10 @@ retomarlo si se corta.
   dibujaban teselas con todos los demás esperándolos: ahora cada hilo solo trabaja para quien tenga su misma prisa. Además, para cada
   tesela se repasaba la página entera, elemento a elemento: `Lista::cajones` descarta de 64 en 64 lo que no se ve. Un plano de 9 millones
   de líneas, ampliado, pasa de 155 a 28 ms por tesela. El dibujo es idéntico byte a byte en 3071 PDFs, y a trozos en 720.
+- Curvas de nivel (0.3.2). De una línea de más de 128 puntos solo se dibujan los pedazos de 32 que tocan lo que se pinta
+  (`Tz::a_la_vista`), con las cajas de sus puntos ya calculadas (`path::Cajas`). En un plano A0 de topografía de verdad, con 1,8 millones
+  de tramos, las teselas más lentas pasan de 960 a unos 300 ms, y de media, de 71 a 31. Cambian 2 de 3071 PDFs, y a trozos 4 de 721, en
+  píxeles sueltos y nunca más de 10 niveles de 255. Lo que queda en esas teselas son sobre todo los símbolos repetidos (`Que::Forma`).
 - Las teselas de Android no pasan de su tope de memoria aunque se amplíe muchas veces seguidas, y solo se adelantan las que caben; en
   los documentos que cuestan, menos.
 - Índice y enlaces (0.3.0): a otro sitio del documento se va y se puede volver; a internet, solo `http`, `https` y `mailto`, y enseñando
@@ -57,7 +61,7 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.3.1 en un teléfono de verdad con los documentos más pesados.
+2. Probar la 0.3.2 en un teléfono de verdad con los documentos más pesados.
 3. Instalador de Windows.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
