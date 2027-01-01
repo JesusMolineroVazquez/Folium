@@ -6,10 +6,12 @@ mod jni;
 
 use folium_core::freno::{self, Contador};
 use folium_core::hoja::Formato;
+use folium_core::indice::Destino;
 use folium_core::texto::Texto;
 use folium_visor::busca::{Busqueda, Vez};
 use folium_visor::libro::{Fallo, Libro};
 use jni::*;
+use std::fmt::Write;
 use std::os::fd::FromRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -91,11 +93,12 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_suelta(_: Env, _: Obj,
     drop(Box::from_raw(senal as *mut AtomicBool));
 }
 
-/// Dibuja en `bitmap` los `w`×`h` píxeles que empiezan en (x, y) de la página, que entera mediría `ancho`×`alto`.
+/// Dibuja en `bitmap` los `w`×`h` píxeles que empiezan en (x, y) de la página, que entera mediría `ancho`×`alto`. De noche, el papel
+/// va oscuro y las fotos se quedan como son.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_dibuja(
-    e: Env, _: Obj, libro: i64, senal: i64, leyendo: i64, bitmap: Obj, pagina: i32, ancho: f64, alto: f64, x: i64, y: i64, w: i32, h: i32,
+    e: Env, _: Obj, libro: i64, senal: i64, leyendo: i64, bitmap: Obj, pagina: i32, ancho: f64, alto: f64, x: i64, y: i64, w: i32, h: i32, noche: u8,
 ) -> u8 {
     let (l, s, le) = (el(libro), &*(senal as *const AtomicBool), &*(leyendo as *const AtomicBool));
     let mut d = Info::default();
@@ -113,11 +116,60 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_dibuja(
     for f in sal.chunks_mut(paso) {
         f[..w * 4].fill(255);
     }
-    let m = l.medidas(pagina.max(0) as usize);
+    let pagina = pagina.max(0) as usize;
+    let m = l.medidas(pagina);
+    let (ex, ey, x, y) = (ancho / m.0, alto / m.1, x as f64, y as f64);
     // una página que no se entiende se queda en blanco, pero hecha
-    l.dibuja(pagina.max(0) as usize, ancho / m.0, alto / m.1, x as f64, y as f64, w, h, sal, paso, Formato::Rgba, Some(s), Some(le));
+    l.dibuja(pagina, ex, ey, x, y, w, h, sal, paso, Formato::Rgba, Some(s), Some(le));
+    let bien = || !(s.load(Ordering::Relaxed) || le.load(Ordering::Relaxed));
+    if noche != 0 && bien() {
+        l.anochece(pagina, ex, ey, x, y, w, h, sal, paso, Formato::Rgba, Some(s));
+    }
     AndroidBitmap_unlockPixels(e, bitmap);
-    !(s.load(Ordering::Relaxed) || le.load(Ordering::Relaxed)) as u8
+    bien() as u8
+}
+
+// ---- el índice y los enlaces ----
+
+/// La página, a lo ancho, a lo alto y la dirección, cada cosa detrás de un tabulador y vacía si no la hay. Las medidas van en anchos
+/// de la página a la que se llega.
+fn a_donde(l: &Libro, d: Option<&Destino>, sal: &mut String) {
+    let _ = match d {
+        Some(Destino::Aqui(s)) => {
+            let w = l.medidas(s.pagina).0.max(1.0) as f32;
+            let n = |v: Option<f32>| v.map_or(String::new(), |v| format!("{:.4}", v / w));
+            write!(sal, "\t{}\t{}\t{}\t", s.pagina, n(s.x), n(s.y))
+        }
+        // los espacios no valen en una dirección, y aquí separarían
+        Some(Destino::Fuera(u)) => write!(sal, "\t\t\t\t{}", u.replace(['\t', '\n', '\r'], "")),
+        None => write!(sal, "\t\t\t\t"),
+    };
+}
+/// El índice, un renglón por línea: nivel, si va desplegado, a dónde lleva y el título. Puede tardar.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_indice(e: Env, _: Obj, libro: i64) -> Obj {
+    let l = el(libro);
+    let mut t = String::new();
+    for x in l.indice() {
+        let _ = write!(t, "{}\t{}", x.nivel, x.abierta as u8);
+        a_donde(l, x.destino.as_ref(), &mut t);
+        let _ = writeln!(t, "\t{}", x.titulo.replace(|c: char| c.is_control(), " "));
+    }
+    texto(e, &t)
+}
+/// Los enlaces de una página, uno por línea: lo que ocupan, en anchos de página, y a dónde llevan.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_enlaces(e: Env, _: Obj, libro: i64, pagina: i32) -> Obj {
+    let (l, i) = (el(libro), pagina.max(0) as usize);
+    let w = l.medidas(i).0.max(1.0) as f32;
+    let mut t = String::new();
+    for x in l.enlaces(i).iter() {
+        let c = x.caja.map(|v| v / w);
+        let _ = write!(t, "{:.4}\t{:.4}\t{:.4}\t{:.4}", c[0], c[1], c[2], c[3]);
+        a_donde(l, Some(&x.destino), &mut t);
+        t.push('\n');
+    }
+    texto(e, &t)
 }
 
 // ---- las letras ----

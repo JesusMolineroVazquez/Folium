@@ -1,11 +1,13 @@
 //! La ventana principal: crearla y repartir lo que avisa Windows.
 use crate::api::*;
 use crate::app::*;
-use crate::ordenes::{menu_de_boton, menus, orden, tecla};
-use crate::{barra, portapapeles};
-use folium_visor::vista::Ajuste;
+use crate::ordenes::{menu_de_boton, menus, orden, tecla, ADELANTE, ATRAS};
+use crate::{barra, panel, portapapeles};
+use folium_core::indice::Destino;
+use folium_visor::vista::{Ajuste, Vista};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Los puntos que se calculan en cada tesela con muchísimo detalle: tres por lado de píxel. Más casi no se nota, y tarda veinte
@@ -68,8 +70,17 @@ pub fn arranca() {
     }
 }
 
+/// Se ha usado Alt con una flecha y aún no se ha soltado.
+static ALT_GASTADO: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
     let (lx, ly) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
+    // el documento empieza donde acaba el panel
+    let dx = match m {
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_SETCURSOR | WM_GESTURE => con(|a| a.izq()).unwrap_or(0),
+        _ => 0,
+    };
+    let (rx, lx) = (lx, if matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) { lx } else { lx - dx });
     match m {
         WM_PAINT => {
             let mut p: PAINTSTRUCT = std::mem::zeroed();
@@ -82,7 +93,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         WM_SIZE => {
             con(|a| {
                 if w != 1 && lx > 0 && ly > 0 {
-                    a.mueve(|v| v.medida(lx as usize, ly as usize));
+                    a.al_dia();
                 }
                 a.repinta();
             });
@@ -93,11 +104,16 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             con(|a| {
                 // las medidas de las páginas también llegan por aquí
                 a.mueve(|v| v.pon_al_dia());
+                a.haz_portada();
             });
             return 0;
         }
         HAY_LIBRO => {
             llega(v);
+            return 0;
+        }
+        panel::VE_A_ENTRADA => {
+            panel::llega(v, w);
             return 0;
         }
         HAY_COPIA => {
@@ -115,11 +131,36 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             completa(v);
             return 0;
         }
+        // volver y adelante: con las flechas o con los botones del lado del ratón
+        WM_SYSKEYDOWN if w == VK_LEFT || w == VK_RIGHT => {
+            orden(v, if w == VK_LEFT { ATRAS } else { ADELANTE });
+            ALT_GASTADO.store(true, Ordering::Relaxed);
+            return 0;
+        }
+        // soltar Alt después de eso no es pedir el menú
+        WM_SYSKEYUP | WM_KEYUP if w == VK_MENU && ALT_GASTADO.swap(false, Ordering::Relaxed) => return 0,
+        WM_NOTIFY if l != 0 => {
+            let n = &*(l as *const NMHDR);
+            if n.codigo == NM_CLICK {
+                panel::tocado(n.ventana);
+            } else if n.codigo == NM_CUSTOMDRAW {
+                return panel::pinta_fila(l as *mut NMTVCUSTOMDRAW);
+            }
+        }
+        WM_XBUTTONUP => {
+            orden(v, if w >> 16 & 0xffff == 1 { ATRAS } else { ADELANTE });
+            return 1;
+        }
+        WM_ENDSESSION if w != 0 => {
+            con(|a| a.guarda());
+            return 0;
+        }
         WM_VSCROLL => {
             let mut s = SCROLLINFO { tam: 28, que: 0x17, min: 0, max: 0, pagina: 0, pos: 0, pista: 0 };
             GetScrollInfo(v, 1, &mut s);
             con(|a| {
                 let alto = a.alto();
+                a.pista = w & 0xffff == 5;
                 match w & 0xffff {
                     0 => a.rueda(-40.0 * a.normal),
                     1 => a.rueda(40.0 * a.normal),
@@ -132,7 +173,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     }),
                     6 => a.mueve(|v| v.ve_a(0)),
                     7 => a.mueve(|v| v.ve_a(usize::MAX)),
-                    _ => {}
+                    _ => a.repinta(),
                 }
             });
             return 0;
@@ -141,6 +182,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             let d = (w >> 16) as u16 as i16 as f64 / 120.0;
             let mut p = POINT { x: lx, y: ly };
             ScreenToClient(v, &mut p);
+            p.x -= dx;
             let lado = m == WM_MOUSEHWHEEL || w & 4 != 0;
             let ctrl = w & 8 != 0 || GetKeyState(VK_CONTROL as i32) < 0;
             con(|a| {
@@ -164,15 +206,29 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_RBUTTONUP => {
-            menu_de_boton(v, lx, ly);
+            menu_de_boton(v, rx, ly);
             return 0;
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
             SetFocus(v);
             SetCapture(v);
+            // sin documento, las fichas de los últimos
+            let ficha = con(|a| {
+                a.apunta_a(Some((lx, ly)));
+                a.inicio.encima.and_then(|i| a.recientes.v.get(i)).map(|u| u.ruta.clone())
+            });
+            if let Some(Some(r)) = ficha {
+                ReleaseCapture();
+                if m == WM_LBUTTONDOWN {
+                    abre(v, r, String::new());
+                }
+                return 0;
+            }
             con(|a| {
                 a.falta = 0.0;
                 let (x, y) = (lx as f64, ly as f64);
+                // si se suelta sin haberse movido, se sigue; si no, era para seleccionar o arrastrar
+                a.pulsado = a.vista.as_ref().filter(|_| m == WM_LBUTTONDOWN).and_then(|v| v.enlace(x, y)).map(|d| (d, lx, ly));
                 if m == WM_LBUTTONDOWN && a.vista.as_ref().is_some_and(|v| v.hay_letra(x, y)) {
                     let mayus = GetKeyState(VK_SHIFT as i32) < 0;
                     let triple = a.doble.take().is_some_and(|d| d.0.elapsed() < Duration::from_millis(GetDoubleClickTime() as u64) && (d.1 - lx).abs() + (d.2 - ly).abs() < 8);
@@ -204,11 +260,29 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     a.arrastra = Some(POINT { x: lx, y: ly });
                     a.mueve(|v| v.desplaza((p.x - lx) as f64, (p.y - ly) as f64));
                 }
+                a.apunta_a(Some((lx, ly)));
             });
             return 0;
         }
+        WM_MOUSELEAVE => {
+            con(|a| a.apunta_a(None));
+            return 0;
+        }
         WM_LBUTTONUP | WM_MBUTTONUP => {
+            let d = con(|a| {
+                let (d, x, y) = a.pulsado.take()?;
+                let quieto = ((x - lx).abs() + (y - ly).abs()) as f64 <= 4.0 * a.normal * 0.75;
+                quieto.then(|| {
+                    a.seguido = Some(Instant::now());
+                    a.mueve(|v| v.suelta());
+                    d
+                })
+            });
             ReleaseCapture();
+            if let Some(Some(d)) = d {
+                sigue(v, &d);
+                con(|a| a.apunta_a(matches!(d, Destino::Fuera(_)).then_some((lx, ly))));
+            }
             return 0;
         }
         WM_CAPTURECHANGED => {
@@ -216,6 +290,9 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_LBUTTONDBLCLK => {
+            if con(|a| a.seguido.take().is_some_and(|t| t.elapsed() < Duration::from_millis(GetDoubleClickTime() as u64))) == Some(true) {
+                return 0;
+            }
             // doble clic: coge la palabra; fuera de las letras, de ajustado al ancho a el doble, y vuelta
             SetCapture(v);
             con(|a| {
@@ -236,13 +313,18 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             });
             return 0;
         }
-        WM_SETCURSOR if l & 0xffff == 1 => {
+        WM_SETCURSOR if l & 0xffff == 1 && w as H == v => {
             // sobre las letras, la raya de escribir
             let mut p = POINT::default();
             GetCursorPos(&mut p);
             ScreenToClient(v, &mut p);
+            p.x -= dx;
             let c = con(|a| {
-                a.vista.as_ref().map(|v| if a.arrastra.is_some() { 32646 } else if a.coge || v.hay_letra(p.x as f64, p.y as f64) { 32513 } else { 32512 })
+                if a.inicio.encima.is_some() {
+                    return Some(32649);
+                }
+                let enlace = |v: &Vista| !a.coge && v.enlace(p.x as f64, p.y as f64).is_some();
+                a.vista.as_ref().map(|v| if a.arrastra.is_some() { 32646 } else if enlace(v) { 32649 } else if a.coge || v.hay_letra(p.x as f64, p.y as f64) { 32513 } else { 32512 })
             });
             if let Some(Some(c)) = c {
                 SetCursor(LoadCursorW(null_mut(), c));
@@ -272,6 +354,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                 if lee(l, &mut g) != 0 && g.id == 3 {
                     let mut p = POINT { x: g.x as i32, y: g.y as i32 };
                     ScreenToClient(v, &mut p);
+                    p.x -= dx;
                     con(|a| {
                         if g.op & 1 == 0 && a.pellizco > 0.0 {
                             let k = g.arg as f64 / a.pellizco;
@@ -300,7 +383,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     v.normal = a.normal;
                 }
             });
-            if let Some((k, n)) = con(|a| (a.normal * 0.75, a.noche)) {
+            if let Some((k, n)) = con(|a| (a.normal * 0.75, a.ajustes.noche)) {
                 barra::pon(k, n);
             }
             SetWindowPos(v, null_mut(), r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 0x14);

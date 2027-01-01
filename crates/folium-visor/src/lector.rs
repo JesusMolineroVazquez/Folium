@@ -1,4 +1,4 @@
-//! Lee en segundo plano las letras de las páginas que se ven, para que el ratón no tenga que esperar.
+//! Lee en segundo plano las letras y los enlaces de las páginas que se ven, para que el ratón no tenga que esperar.
 use crate::libro::Libro;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -25,6 +25,7 @@ impl Lector {
                 }
                 e.pedidos.remove(0)
             };
+            l.enlaces(i);
             l.texto(i);
             f.0.lock().unwrap().leidos.push(i);
             avisa();
@@ -36,7 +37,7 @@ impl Lector {
         let v: Vec<usize> = v.collect();
         let mut e = self.e.0.lock().unwrap();
         e.leidos.retain(|i| v.contains(i));
-        let faltan = v.into_iter().filter(|i| !e.leidos.contains(i) && self.libro.texto_hecho(*i).is_none()).collect();
+        let faltan = v.into_iter().filter(|i| !e.leidos.contains(i) && (self.libro.enlaces_hechos(*i).is_none() || self.libro.texto_hecho(*i).is_none())).collect();
         e.pedidos = faltan;
         self.e.1.notify_one();
     }

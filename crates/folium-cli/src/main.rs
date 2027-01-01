@@ -30,6 +30,39 @@ fn a_salvo<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|e| Err(e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or("error interno".into())))
 }
 
+/// `folium indice FICHERO.pdf` y `folium enlaces FICHERO.pdf [PAGINA...]`: a dónde se puede ir.
+fn sitios(f: &str, enlaces: bool, paginas: &[String]) {
+    use folium_core::indice::{self, Destino};
+    let doc = a_salvo(|| {
+        let d = folium_core::data::abrir(std::path::Path::new(f)).map_err(|e| e.to_string())?;
+        folium_core::hoja::con_pila(|| Doc::open(d, b"")).map_err(|e| e.to_string())
+    });
+    let doc = match doc {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    let va = |d: Option<&Destino>| match d {
+        None => "-".to_string(),
+        Some(Destino::Fuera(u)) => u.clone(),
+        Some(Destino::Aqui(s)) => format!("p{} {:?} {:?}", s.pagina + 1, s.x, s.y),
+    };
+    if !enlaces {
+        for e in indice::indice(&doc) {
+            di(format!("{}{} [{}]", "  ".repeat(e.nivel), e.titulo, va(e.destino.as_ref())));
+        }
+        return;
+    }
+    let v: Vec<usize> = if paginas.is_empty() { (1..=doc.num_paginas()).collect() } else { paginas.iter().filter_map(|p| p.parse().ok()).collect() };
+    for p in v {
+        for e in indice::enlaces(&doc, p.max(1) - 1) {
+            di(format!("p{p} {:?} [{}]", e.caja, va(Some(&e.destino))));
+        }
+    }
+}
+
 /// `folium texto FICHERO.pdf [PAGINA...]`: las letras de esas páginas, o de todas, con un salto de página detrás de cada una.
 fn texto(f: &str, paginas: &[String]) {
     let doc = a_salvo(|| {
@@ -62,6 +95,9 @@ fn main() {
     if a.len() > 2 && a[1] == "texto" {
         return texto(&a[2], &a[3..]);
     }
+    if a.len() > 2 && (a[1] == "indice" || a[1] == "enlaces") {
+        return sitios(&a[2], a[1] == "enlaces", &a[3..]);
+    }
     if a.len() < 5 {
         eprintln!("uso: folium FICHERO.pdf LADO_PX PREFIJO PAGINA [PAGINA...]");
         std::process::exit(2);
@@ -70,6 +106,8 @@ fn main() {
         std::panic::set_hook(Box::new(|_| {}));
     }
     di(format!("{{\"paso\":\"motor\",\"nombre\":\"Folium\",\"version\":{}}}", txt(env!("CARGO_PKG_VERSION"))));
+    // para probar el modo noche de las aplicaciones
+    let noche = std::env::var_os("FOLIUM_NOCHE").is_some();
     let lado: usize = a[2].parse().unwrap_or(800).clamp(1, 32768);
     let t = Instant::now();
     let doc = a_salvo(|| {
@@ -96,6 +134,9 @@ fn main() {
             let (w, a) = (w.max(1), a.max(1));
             let mut b = vec![0u8; w * a * 3];
             h.dibuja(&doc, w as f64 / h.ancho, a as f64 / h.alto, 0.0, 0.0, w, a, &mut b, w * 3, Formato::Rgb, None);
+            if noche {
+                h.anochece(&doc, w as f64 / h.ancho, a as f64 / h.alto, 0.0, 0.0, w, a, &mut b, w * 3, Formato::Rgb, None);
+            }
             Ok((h.ancho, h.alto, w, a, b, leer))
         });
         let s = t.elapsed().as_secs_f64();

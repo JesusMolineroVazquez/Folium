@@ -174,6 +174,21 @@ impl Doc {
             }
         }
     }
+    /// Qué página es un objeto, desde 0.
+    pub(crate) fn numero_de(&self, id: u32) -> Option<usize> {
+        let m = self.numeros.get_or_init(|| {
+            let mut m = HashMap::new();
+            self.cada_pagina(|i, p| {
+                if p.id != 0 {
+                    // si una página sale dos veces, se va a la primera
+                    m.entry(p.id).or_insert(i as u32);
+                }
+                true
+            });
+            m
+        });
+        m.get(&id).map(|i| *i as usize)
+    }
     fn por_cuenta(&self, i: usize) -> Option<Pagina> {
         let mut quedan = i as i64;
         let mut nodo = self.raiz_paginas();

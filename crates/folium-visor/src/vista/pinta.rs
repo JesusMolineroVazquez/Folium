@@ -1,13 +1,14 @@
 //! Componer la ventana con las teselas hechas.
 use super::*;
 use crate::taller::{en_pixeles, Clave, Tesela, LADO};
+use folium_core::hoja::{de_golpe, PAPEL_NOCHE};
 
 /// De qué va marcado cada píxel.
 const SELECCION: u8 = 1;
 const HALLADO: u8 = 2;
 const ACTUAL: u8 = 3;
 const FONDO: u32 = 0xFFE4E5E8;
-const FONDO_NOCHE: u32 = 0xFF17181A;
+const FONDO_NOCHE: u32 = 0xFF0A0A0B;
 
 /// Rellena un cuadrilátero convexo.
 fn rellena(m: &mut [u8], w: usize, h: usize, q: &[(f64, f64); 4], c: u8) {
@@ -59,7 +60,7 @@ impl Vista {
         let (y0, y1) = ((-y - margen).max(0) / l, (self.h as i64 + margen - y).min(h as i64));
         for ty in y0..(y1.max(0) + l - 1) / l {
             for tx in x0..(x1.max(0) + l - 1) / l {
-                v.push(Clave { pagina: i as u32, escala: self.escala.to_bits(), x: tx as u16, y: ty as u16 });
+                v.push(Clave { pagina: i as u32, escala: self.escala.to_bits(), x: tx as u16, y: ty as u16, noche: self.noche });
             }
         }
     }
@@ -82,7 +83,7 @@ impl Vista {
             if hechas.iter().any(|t| t.is_none()) {
                 entero = false;
                 self.papel(sal, q);
-                for (k, t) in self.taller.otras(q.0 as u32, self.escala.to_bits()) {
+                for (k, t) in self.taller.otras(q.0 as u32, self.escala.to_bits(), self.noche) {
                     self.estira(sal, q, &k, &t);
                 }
             }
@@ -165,7 +166,7 @@ impl Vista {
     }
     /// La página en blanco.
     fn papel(&self, sal: &mut [u32], &(_, x, y, w, h): &(usize, i64, i64, usize, usize)) {
-        let c = if self.noche { 0xFF000000 } else { 0xFFFFFFFF };
+        let c = if self.noche { 0xFF000000 | PAPEL_NOCHE as u32 * 0x10101 } else { 0xFFFFFFFF };
         let (x0, x1) = (x.max(0), (x + w as i64).min(self.w as i64));
         if x0 < x1 {
             for y in y.max(0)..(y + h as i64).min(self.h as i64) {
@@ -178,15 +179,14 @@ impl Vista {
         if x0 >= x1 {
             return;
         }
-        let gira = if self.noche { 0x00FFFFFF } else { 0 };
         for yy in y.max(0)..(y + t.h as i64).min(self.h as i64) {
             let f = &t.px[((yy - y) as usize * t.w + (x0 - x) as usize) * 4..];
             for (o, p) in sal[yy as usize * self.w..][x0 as usize..x1 as usize].iter_mut().zip(f.as_chunks::<4>().0) {
-                *o = u32::from_le_bytes(*p) ^ gira;
+                *o = u32::from_le_bytes(*p);
             }
         }
     }
-    /// Una tesela de otra escala, estirada a la de ahora.
+    /// Una tesela de otra escala, estirada a la de ahora. Si es del día y es de noche, o al revés, se le da la vuelta entera.
     fn estira(&self, sal: &mut [u32], &(i, x, y, w, h): &(usize, i64, i64, usize, usize), k: &Clave, t: &Tesela) {
         let (ow, oh) = en_pixeles(self.plano.medidas(i), f64::from_bits(k.escala));
         let (kx, ky) = (w as f64 / ow as f64, h as f64 / oh as f64);
@@ -196,13 +196,13 @@ impl Vista {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let gira = if self.noche { 0x00FFFFFF } else { 0 };
         let cols: Vec<u32> = (x0..x1).map(|x| (((x as f64 + 0.5 - tx) / kx) as usize).min(t.w - 1) as u32).collect();
         let px = t.px.as_chunks::<4>().0;
         for yy in y0..y1 {
             let f = &px[(((yy as f64 + 0.5 - ty) / ky) as usize).min(t.h - 1) * t.w..][..t.w];
             for (o, c) in sal[yy as usize * self.w..][x0 as usize..x1 as usize].iter_mut().zip(&cols) {
-                *o = u32::from_le_bytes(f[*c as usize]) ^ gira;
+                let p = u32::from_le_bytes(f[*c as usize]);
+                *o = if k.noche == self.noche { p } else { de_golpe(p, self.noche) };
             }
         }
     }

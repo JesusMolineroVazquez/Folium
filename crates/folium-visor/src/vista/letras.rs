@@ -4,7 +4,7 @@ use crate::busca::Marcha;
 
 impl Vista {
     /// La página que hay en un punto de la ventana, o la más cercana, y qué punto de ella es.
-    fn punto(&self, x: f64, y: f64) -> (usize, f64, f64) {
+    pub(super) fn punto(&self, x: f64, y: f64) -> (usize, f64, f64) {
         let (x, y) = ((self.x + x) / self.escala, (self.y + y) / self.escala);
         let i = self.plano.en(y);
         let e = self.plano.esquina(i);

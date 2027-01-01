@@ -3,6 +3,8 @@ use crate::api::*;
 use crate::app::*;
 use crate::barra;
 use crate::pregunta::pregunta;
+use crate::portapapeles;
+use folium_core::indice::Destino;
 use folium_visor::vista::Ajuste;
 use std::path::PathBuf;
 use std::ptr::null;
@@ -18,17 +20,23 @@ pub const ANCHO: usize = 203;
 pub const PAGINA: usize = 204;
 pub const NOCHE: usize = 205;
 const COMPLETA: usize = 206;
+pub const INDICE: usize = 207;
 const IR: usize = 300;
 const SIGUIENTE: usize = 301;
 const ANTERIOR: usize = 302;
 const PRIMERA: usize = 303;
 const ULTIMA: usize = 304;
+pub const ATRAS: usize = 305;
+pub const ADELANTE: usize = 306;
 const ACERCA: usize = 400;
 const COPIAR: usize = 500;
 const TODO: usize = 501;
 const BUSCAR: usize = 502;
 const OTRA: usize = 503;
 const LA_DE_ANTES: usize = 504;
+const ABRE_FICHA: usize = 600;
+const QUITA_FICHA: usize = 601;
+const COPIA_ENLACE: usize = 602;
 
 /// La barra de menús y, dentro, el de los recientes.
 pub unsafe fn menus() -> (H, H) {
@@ -63,10 +71,14 @@ pub unsafe fn menus() -> (H, H) {
     pon(m, ANCHO, "Ajustar al a&ncho\tCtrl+0");
     pon(m, PAGINA, "Ajustar a la &página\tCtrl+2");
     pon(m, 0, "");
+    pon(m, INDICE, "&Índice\tF4");
     pon(m, NOCHE, "Modo n&oche\tCtrl+N");
     pon(m, COMPLETA, "Pantalla &completa\tF11");
     let m = sub("&Ir");
     pon(m, IR, "&Ir a la página…\tCtrl+G");
+    pon(m, 0, "");
+    pon(m, ATRAS, "&Volver a donde estaba\tAlt+←");
+    pon(m, ADELANTE, "A&delante\tAlt+→");
     pon(m, 0, "");
     pon(m, SIGUIENTE, "&Siguiente\tAv Pág");
     pon(m, ANTERIOR, "&Anterior\tRe Pág");
@@ -79,6 +91,30 @@ pub unsafe fn menus() -> (H, H) {
 
 /// El menú del botón derecho.
 pub fn menu_de_boton(v: H, x: i32, y: i32) {
+    // sin documento, el de la ficha que hay debajo
+    if let Some(Some(r)) = con(|a| a.inicio.encima.and_then(|i| a.recientes.v.get(i)).map(|u| u.ruta.clone())) {
+        match elige_de(v, x, y, &[(ABRE_FICHA, "&Abrir"), (QUITA_FICHA, "&Quitar de la lista")]) {
+            ABRE_FICHA => abre(v, r, String::new()),
+            QUITA_FICHA => {
+                con(|a| a.olvida(&r));
+            }
+            _ => {}
+        }
+        return;
+    }
+    let fuera = con(|a| {
+        let x = (x - a.izq()) as f64;
+        match a.vista.as_ref()?.enlace(x, y as f64)? {
+            Destino::Fuera(u) => Some(u),
+            _ => None,
+        }
+    });
+    if let Some(Some(u)) = fuera {
+        if elige_de(v, x, y, &[(COPIA_ENLACE, "Copiar la &dirección")]) == COPIA_ENLACE {
+            portapapeles::pon(v, u.strip_prefix("mailto:").unwrap_or(&u));
+        }
+        return;
+    }
     let Some(Some(hay)) = con(|a| a.vista.as_ref().map(|v| v.seleccion().is_some())) else { return };
     unsafe {
         let m = CreatePopupMenu();
@@ -89,6 +125,21 @@ pub fn menu_de_boton(v: H, x: i32, y: i32) {
         ClientToScreen(v, &mut p);
         TrackPopupMenu(m, 0, p.x, p.y, 0, v, null());
         DestroyMenu(m);
+    }
+}
+
+/// Saca un menú y dice qué se ha elegido; cero, nada.
+fn elige_de(v: H, x: i32, y: i32, que: &[(usize, &str)]) -> usize {
+    unsafe {
+        let m = CreatePopupMenu();
+        for (id, t) in que {
+            AppendMenuW(m, 0, *id, ancho(t).as_ptr());
+        }
+        let mut p = POINT { x, y };
+        ClientToScreen(v, &mut p);
+        let r = TrackPopupMenu(m, 0x100, p.x, p.y, 0, v, null());
+        DestroyMenu(m);
+        r as usize
     }
 }
 
@@ -126,7 +177,7 @@ pub fn orden(v: H, id: usize) {
             PostMessageW(v, WM_CLOSE, 0, 0);
         },
         RECIENTE..=119 => {
-            if let Some(Some(r)) = con(|a| a.recientes.v.get(id - RECIENTE).map(|x| x.0.clone())) {
+            if let Some(Some(r)) = con(|a| a.recientes.v.get(id - RECIENTE).map(|x| x.ruta.clone())) {
                 abre(v, r, String::new());
             }
         }
@@ -150,15 +201,38 @@ pub fn orden(v: H, id: usize) {
         }
         NOCHE => {
             con(|a| {
-                a.noche = !a.noche;
+                a.ajustes.noche = !a.ajustes.noche;
+                a.ajustes.guarda();
                 if let Some(v) = &mut a.vista {
-                    v.noche = a.noche;
+                    v.noche = a.ajustes.noche;
                 }
                 a.al_dia();
             });
-            if let Some((k, n)) = con(|a| (a.normal * 0.75, a.noche)) {
+            if let Some((k, n)) = con(|a| (a.normal * 0.75, a.ajustes.noche)) {
                 barra::pon(k, n);
             }
+        }
+        INDICE => {
+            let arbol = con(|a| {
+                if a.vista.as_ref().and_then(|v| v.indice()).is_none_or(|i| i.is_empty()) {
+                    return None;
+                }
+                a.ajustes.indice = !a.ajustes.indice;
+                a.ajustes.guarda();
+                a.al_dia();
+                Some(if a.panel.abierto { a.panel.ventana() } else { v })
+            });
+            // con el índice recién abierto, las flechas son suyas
+            if let Some(Some(f)) = arbol {
+                unsafe { SetFocus(f) };
+            }
+            barra::coloca();
+        }
+        ATRAS => {
+            con(|a| a.mueve(|v| v.atras()));
+        }
+        ADELANTE => {
+            con(|a| a.mueve(|v| v.adelante()));
         }
         COPIAR => copia(v),
         TODO => {
@@ -177,7 +251,7 @@ pub fn orden(v: H, id: usize) {
             let Some(Some((p, n, k))) = con(|a| a.vista.as_ref().map(|v| (v.pagina() + 1, v.paginas(), a.normal * 0.75))) else { return };
             if let Some(t) = pregunta(v, "Ir a la página", &format!("Número de página, de 1 a {n}:"), &p.to_string(), false, true, k) {
                 if let Ok(i) = t.trim().parse::<usize>() {
-                    con(|a| a.mueve(|v| v.ve_a(i.max(1) - 1)));
+                    con(|a| a.mueve(|v| v.salta_a(i.max(1) - 1)));
                 }
             }
         }
@@ -188,10 +262,10 @@ pub fn orden(v: H, id: usize) {
             con(|a| a.mueve(|v| v.ve_a(v.pagina().saturating_sub(1))));
         }
         PRIMERA => {
-            con(|a| a.mueve(|v| v.ve_a(0)));
+            con(|a| a.mueve(|v| v.salta_a(0)));
         }
         ULTIMA => {
-            con(|a| a.mueve(|v| v.ve_a(usize::MAX)));
+            con(|a| a.mueve(|v| v.salta_a(usize::MAX)));
         }
         ACERCA => avisa(v, concat!("Folium ", env!("CARGO_PKG_VERSION"), "\n\nLector de PDF con motor propio."), 0x40),
         _ => {}
@@ -225,6 +299,8 @@ pub fn tecla(v: H, k: usize) -> bool {
         (_, VK_HOME) => PRIMERA,
         (_, VK_END) => ULTIMA,
         (false, VK_F11) => COMPLETA,
+        (false, VK_F4) => INDICE,
+        (false, VK_BACK) => ATRAS,
         (false, VK_ESCAPE) => {
             if barra::abierta() {
                 cierra_barra();

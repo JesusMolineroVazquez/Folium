@@ -47,6 +47,10 @@ class Recientes(private val c: Context) {
 
     fun de(u: Uri) = lee().firstOrNull { it.uri == u }
 
+    /** El mismo documento llega con otra dirección si lo da otra aplicación: se reconoce por el nombre y las páginas. */
+    fun parecido(nombre: String, paginas: Int) =
+        if (nombre == "PDF" || paginas < 2) null else lee().firstOrNull { it.nombre == nombre && it.paginas == paginas }
+
     fun apunta(u: Uno) {
         val v = listOf(u) + lee().filter { it.uri != u.uri }
         for (x in v.drop(CUANTOS)) tira(x)

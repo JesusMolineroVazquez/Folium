@@ -5,15 +5,19 @@ import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.Bundle
 import android.util.AttributeSet
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EdgeEffect
@@ -61,6 +65,13 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Lo seleccionado y lo encontrado. */
     private var marcas: Marcas? = null
 
+    /** Se ha tocado un enlace. */
+    private var enlaces: Enlaces? = null
+    var alSeguir: ((Destino) -> Unit)? = null
+
+    /** Se empieza o se acaba de llevar el asa de la derecha. */
+    var alRecorrer: ((Boolean) -> Unit)? = null
+
     /** Hay algo seleccionado, o ha dejado de haberlo. */
     var alSeleccionar: ((Boolean) -> Unit)? = null
     var alMoverSeleccion: ((Boolean) -> Unit)? = null
@@ -79,7 +90,6 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     var noche = false
         set(v) {
             field = v
-            pincel.colorFilter = if (v) NOCHE else null
             papel.color = if (v) PAPEL_NOCHE else PAPEL
             invalidate()
         }
@@ -99,6 +109,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         quita()
         doc = d
         marcas = Marcas(this, d)
+        enlaces = Enlaces(d) { invalidate() }
         plano = Plano.iguales(d.paginas, d.primera)
         pendiente = marca ?: Marca(0, 0f)
         ajustado = true
@@ -114,6 +125,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         teselas = null
         marcas?.cierra()
         marcas = null
+        enlaces?.cierra()
+        enlaces = null
+        llevando = false
+        asoma.salta(0.0)
         doc = null
         plano = null
         invalidate()
@@ -137,7 +152,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     }
 
     /** Algo que hacer cuando el motor esté libre. */
-    fun luego(f: (libro: Long, senal: Long) -> Unit) {
+    fun luego(f: (libro: Long, senal: Long) -> Boolean) {
         teselas?.luego(f)
     }
 
@@ -246,14 +261,50 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         invalidate()
     }
 
+    /** Vuelve a donde se estaba. */
+    fun vuelveA(m: Marca) {
+        rueda.abortAnimation()
+        ve(m)
+        cambia(false)
+        invalidate()
+    }
+
+    /** Va a un sitio del documento, que queda justo debajo de los mandos. */
+    fun sigue(d: Destino) {
+        val p = plano ?: return
+        rueda.abortAnimation()
+        val aire = 12.0 * densidad
+        y = p.arriba(d.pagina.coerceIn(0, p.paginas - 1)) * ancho - margen.top - cabecera
+        if (d.y != null) y += maxOf(0.0, d.y * ancho - aire)
+        // de lado, solo si no se ve
+        if (d.x != null && (d.x * ancho - x < margen.left || d.x * ancho - x > width * 0.9)) x = d.x * ancho - margen.left - aire
+        acota()
+        cambia(false)
+        invalidate()
+    }
+
+    /** Lo que se está leyendo, un poco por debajo de los mandos: la página y cuánto de ella queda por encima, en anchos. */
+    fun cabeza(): Pair<Int, Float> {
+        val p = plano ?: return 0 to 0f
+        val v = (y + margen.top + cabecera + 0.15 * libreH) / ancho
+        val i = p.en(v)
+        return i to (v - p.arriba(i)).toFloat()
+    }
+
+    /** Hasta dónde se puede subir y bajar. */
+    private fun topes(): Pair<Double, Double> {
+        val y0 = -(margen.top + cabecera).toDouble()
+        return y0 to maxOf(y0, (plano?.total ?: 0.0) * ancho + margen.bottom + pie - height)
+    }
+
     private fun acota() {
         val p = plano ?: return
         x = if (ancho <= libreW) -margen.left - (libreW - ancho) / 2
         else x.coerceIn(-margen.left - hueco.toDouble(), ancho + margen.right + hueco - width)
         val h = p.total * ancho
-        val (y0, y1) = -(margen.top + cabecera).toDouble() to h + margen.bottom + pie - height
+        val (y0, y1) = topes()
         // lo que cabe entero se centra
-        y = if (h <= libreH - cabecera - pie) y0 - (libreH - cabecera - pie - h) / 2 else y.coerceIn(y0, maxOf(y0, y1))
+        y = if (h <= libreH - cabecera - pie) y0 - (libreH - cabecera - pie - h) / 2 else y.coerceIn(y0, y1)
     }
 
     private fun coloca() {
@@ -318,7 +369,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             a.set(px.toFloat(), arriba.toFloat(), (px + w).toFloat(), (arriba + h).toFloat())
             if (ampliando) {
                 c.drawRect(a, papel)
-                val v = t.otras(i, 0)
+                val v = t.otras(i, 0, noche)
                 for (q in v) pega(c, q, w, h, px, arriba)
                 // si se aleja aparecen páginas nuevas: se dibujan a su tamaño normal, que siempre viene bien
                 if (v.isEmpty()) ventana(i, base, h.toLong(), w, px, arriba, 0, pide)
@@ -330,11 +381,12 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 if (falta) {
                     entero = false
                     c.drawRect(a, papel)
-                    for (q in t.otras(i, w)) pega(c, q, w, h, px, arriba)
+                    for (q in t.otras(i, w, noche)) pega(c, q, w, h, px, arriba)
                 }
                 for (k in antes until pide.size) t.toma(pide[k])?.let { pega(c, it, w, h, px, arriba) }
             }
             m?.pinta(c, i, w, px.toFloat(), arriba.toFloat())
+            if (!ampliando) enlaces?.toma(i)
             i++
         }
         if (!ampliando) {
@@ -347,6 +399,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             trabajando = !entero
             alTrabajar?.invoke(trabajando)
         }
+        pintaAsa(c)
         m?.pintaTiradores(c)
         bordes(c)
     }
@@ -367,7 +420,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val y0 = ((-arriba - mas).coerceAtLeast(0) / alto).toInt()
         val y1 = ((height + mas - arriba).coerceAtMost(h) - 1) / alto
         if (x1 < 0 || y1 < 0) return
-        for (ty in y0..y1.toInt()) for (tx in x0..x1.toInt()) v.add(Clave(i, k, tx, ty))
+        for (ty in y0..y1.toInt()) for (tx in x0..x1.toInt()) v.add(Clave(i, k, tx, ty, noche))
     }
 
     /** Pone una tesela de la página que ocupa [w]×[h] en ([px], [py]), estirada si es de otro tamaño. */
@@ -388,7 +441,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 (px + (x0 + q.w) * f).toFloat(), (py + (y0 + q.h) * g).toFloat(),
             )
         }
-        if (!c.quickReject(a, Canvas.EdgeType.BW)) c.drawBitmap(q.mapa, de, a, pincel)
+        if (c.quickReject(a, Canvas.EdgeType.BW)) return
+        // recién cambiado el papel, mientras no está la buena se le cambia a la que hay
+        pincel.colorFilter = if (k.noche == noche) null else if (noche) NOCHE else DIA
+        c.drawBitmap(q.mapa, de, a, pincel)
     }
 
     // ---- moverse ----
@@ -430,6 +486,134 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         removeCallbacks(quieta)
         alMover?.invoke(pagina, moviendose)
         if (moviendose) postDelayed(quieta, 900)
+        removeCallbacks(escondeAsa)
+        val hay = hayAsa
+        if (hay && moviendose && !asomada) {
+            asomada = true
+            asoma.ve(1.0)
+        }
+        if (hay) postDelayed(escondeAsa, 1600) else if (asomada) escondeAsa.run()
+    }
+
+    // ---- el asa para recorrer el documento ----
+
+    private val asa = RectF()
+    private val deAsa = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val flechas = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2 * densidad
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val punta = Path()
+    private var asomada = false
+    private var llevando = false
+    private var agarre = 0f
+
+    /** De 0, el asa escondida, a 1. */
+    private var saliente = 0f
+    private val asoma = Muelle(0.0) { v ->
+        saliente = v.toFloat().coerceIn(0f, 1f)
+        gestoDeAsa()
+        invalidate()
+    }
+    private val escondeAsa = Runnable {
+        if (!llevando) {
+            asomada = false
+            asoma.ve(0.0)
+        }
+    }
+
+    /** En documentos de un par de páginas solo estorbaría. */
+    private val hayAsa: Boolean
+        get() {
+            val (y0, y1) = topes()
+            return paginas >= 4 && y1 - y0 > 3.0 * height
+        }
+
+    /** El tramo por el que se mueve el asa: entre los mandos de arriba y los de abajo. */
+    private fun carril(): Pair<Float, Float> {
+        val a = margen.top + cabecera + 8 * densidad
+        return a to (height - margen.bottom - pie - 8 * densidad - ALTO_ASA * densidad).coerceAtLeast(a)
+    }
+
+    private fun ponAsa() {
+        val (y0, y1) = topes()
+        val (a, b) = carril()
+        val t = a + ((y - y0) / (y1 - y0).coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f) * (b - a)
+        // algo más ancha de lo que se ve, para que por la derecha no asome la curva
+        val l = width - margen.right - ANCHO_ASA * densidad * saliente
+        asa.set(l, t, l + ANCHO_ASA * 2 * densidad, t + ALTO_ASA * densidad)
+    }
+
+    private val zonaAsa = Rect()
+
+    /** Al tirar del asa desde el borde no se quiere volver atrás. */
+    private fun gestoDeAsa() {
+        if (Build.VERSION.SDK_INT < 29) return
+        ponAsa()
+        val r = if (saliente > 0.5f) Rect(asa.left.toInt() - 1, asa.top.toInt(), width, asa.bottom.toInt()) else Rect()
+        if (r.isEmpty == zonaAsa.isEmpty && abs(r.top - zonaAsa.top) < 8 * densidad) return
+        zonaAsa.set(r)
+        systemGestureExclusionRects = if (r.isEmpty) emptyList() else listOf(r)
+    }
+
+    private fun pintaAsa(c: Canvas) {
+        if (saliente <= 0f || !hayAsa) return
+        ponAsa()
+        if (!llevando) gestoDeAsa()
+        val r = 14 * densidad
+        deAsa.color = context.getColor(if (noche) R.color.pildora_noche else R.color.primario)
+        flechas.color = context.getColor(if (noche) R.color.sobre_noche else R.color.sobre_primario)
+        c.save()
+        c.clipRect(0, 0, width - margen.right, height)
+        c.drawRoundRect(asa, r, r, deAsa)
+        val m = 4.5f * densidad
+        val x = asa.left + ANCHO_ASA * densidad / 2
+        punta.rewind()
+        for (s in intArrayOf(-1, 1)) {
+            val y = asa.centerY() + s * 7 * densidad
+            punta.moveTo(x - m, y)
+            punta.lineTo(x, y + s * m)
+            punta.lineTo(x + m, y)
+        }
+        c.drawPath(punta, flechas)
+        c.restore()
+    }
+
+    /** Los toques en el asa mueven el documento entero. */
+    private fun tocaAsa(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (saliente < 0.5f || !hayAsa) return false
+                ponAsa()
+                val m = 12 * densidad
+                if (e.x < asa.left - m || e.y < asa.top - m || e.y > asa.bottom + m) return false
+                rueda.abortAnimation()
+                llevando = true
+                agarre = e.y - asa.top
+                parent?.requestDisallowInterceptTouchEvent(true)
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                alRecorrer?.invoke(true)
+            }
+            MotionEvent.ACTION_MOVE -> if (llevando) {
+                val (a, b) = carril()
+                val (y0, y1) = topes()
+                val f = ((e.y - agarre - a) / (b - a).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                y = y0 + f * (y1 - y0)
+                acota()
+                cambia(true)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (llevando) {
+                llevando = false
+                cambia(true)
+                alRecorrer?.invoke(false)
+                return true
+            }
+        }
+        return llevando
     }
 
     override fun computeScroll() {
@@ -562,7 +746,15 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             // tocar fuera suelta lo seleccionado
-            if (seleccion != null) suelta() else performClick()
+            if (seleccion != null) {
+                suelta()
+                return true
+            }
+            val d = enlace(e.x, e.y)
+            if (d != null) {
+                playSoundEffect(SoundEffectConstants.CLICK)
+                alSeguir?.invoke(d)
+            } else performClick()
             return true
         }
 
@@ -574,6 +766,13 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         }
     })
 
+    /** A dónde lleva lo que hay en un punto de la pantalla, si es un enlace. */
+    private fun enlace(cx: Float, cy: Float): Destino? {
+        val q = punto(cx, cy) ?: return null
+        val v = enlaces?.toma(q.pagina) ?: return null
+        return Enlace.en(v, q.x, q.y, 6 * densidad / q.ancho)?.destino
+    }
+
     override fun performClick(): Boolean {
         super.performClick()
         alTocar?.invoke()
@@ -583,7 +782,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (plano == null) return false
         tocando = e.actionMasked != MotionEvent.ACTION_UP && e.actionMasked != MotionEvent.ACTION_CANCEL
-        if (marcas?.toca(e) == true) return true
+        if (marcas?.toca(e) == true || tocaAsa(e)) return true
         dedos.onTouchEvent(e)
         gestos.onTouchEvent(e)
         if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -647,22 +846,36 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         private const val PAPEL = 0xFFFFFFFF.toInt()
         private const val PAPEL_NOCHE = 0xFF141414.toInt()
 
-        /**
-         * Da la vuelta a la claridad sin cambiar el tono: el papel queda oscuro, la letra clara y un rojo sigue siendo rojo. Ni negro
-         * ni blanco del todo, que de noche cansan.
-         */
-        private val NOCHE = ColorMatrixColorFilter(ColorMatrix().apply {
-            val (r, g, b) = floatArrayOf(0.299f, 0.587f, 0.114f)
-            val k = 0.84f
-            val s = 20f + 255f * k
-            set(
-                floatArrayOf(
-                    k * (1 - 2 * r), -2 * k * g, -2 * k * b, 0f, s,
-                    -2 * k * r, k * (1 - 2 * g), -2 * k * b, 0f, s,
-                    -2 * k * r, -2 * k * g, k * (1 - 2 * b), 0f, s,
-                    0f, 0f, 0f, 1f, 0f,
+        /** Lo que se ve del asa, sin escalar. */
+        private const val ANCHO_ASA = 28f
+        private const val ALTO_ASA = 52f
+
+        /** La claridad de una letra blanca, y lo que queda de la diferencia entre el negro y el blanco. */
+        private const val K = 0.84f
+        private const val S = 20f + 255f * K
+
+        /** Un color nuevo es [k] veces el de antes, menos [l] veces su claridad, más [s]. */
+        private fun claridad(k: Float, l: Float, s: Float): ColorMatrixColorFilter {
+            val (r, g, b) = floatArrayOf(0.299f * l, 0.587f * l, 0.114f * l)
+            return ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        k - r, -g, -b, 0f, s,
+                        -r, k - g, -b, 0f, s,
+                        -r, -g, k - b, 0f, s,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
                 ),
             )
-        })
+        }
+
+        /**
+         * Da la vuelta a la claridad sin cambiar el tono: el papel queda oscuro, la letra clara y un rojo sigue siendo rojo. Ni negro
+         * ni blanco del todo, que de noche cansan. El motor lo hace mejor, porque sabe qué es una foto; esto es para mientras tanto.
+         */
+        private val NOCHE = claridad(K, 2 * K, S)
+
+        /** Lo contrario. */
+        private val DIA = claridad(1 / K, 2 / K, S / K)
     }
 }

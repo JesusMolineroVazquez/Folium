@@ -3,7 +3,7 @@ use super::*;
 use crate::path::{RECTANGULO, caja_trazo};
 
 /// Los datos de la lista ya acabada.
-pub(super) fn cuenta(mut l: Lista) -> Arc<Lista> {
+pub(crate) fn cuenta(mut l: Lista) -> Arc<Lista> {
     let mut r = Rect::NADA;
     let mut peso = 0.0;
     let mut llana = l.estados.iter().all(|e| e.mezcla == Mezcla::Normal);

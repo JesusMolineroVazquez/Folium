@@ -132,6 +132,72 @@ pub struct TRACKMOUSEEVENT {
     pub ms: u32,
 }
 
+#[repr(C)]
+pub struct INITCOMMONCONTROLSEX {
+    pub tam: u32,
+    pub que: u32,
+}
+/// Lo que se pone en un árbol: dónde y cómo es.
+#[repr(C)]
+pub struct TVINSERTSTRUCTW {
+    pub padre: isize,
+    pub tras: isize,
+    pub que: u32,
+    pub fila: H,
+    pub estado: u32,
+    pub cuales: u32,
+    pub texto: *mut u16,
+    pub max: i32,
+    pub imagen: i32,
+    pub marcada: i32,
+    pub hijos: i32,
+    pub dato: isize,
+}
+#[repr(C)]
+pub struct TVITEMW {
+    pub que: u32,
+    pub fila: H,
+    pub estado: u32,
+    pub cuales: u32,
+    pub texto: *mut u16,
+    pub max: i32,
+    pub imagen: i32,
+    pub marcada: i32,
+    pub hijos: i32,
+    pub dato: isize,
+}
+/// La cabeza de los avisos de los controles.
+#[repr(C)]
+pub struct NMHDR {
+    pub ventana: H,
+    pub id: usize,
+    pub codigo: u32,
+}
+/// Lo que pregunta el árbol al pintar cada fila.
+#[repr(C)]
+pub struct NMTVCUSTOMDRAW {
+    pub cabeza: NMHDR,
+    pub momento: u32,
+    pub dc: H,
+    pub caja: RECT,
+    pub fila: usize,
+    pub estado: u32,
+    pub dato: isize,
+    pub letra: u32,
+    pub fondo: u32,
+    pub nivel: i32,
+}
+#[repr(C)]
+pub struct TVHITTESTINFO {
+    pub p: POINT,
+    pub que: u32,
+    pub fila: H,
+}
+
+#[link(name = "comctl32")]
+extern "system" {
+    pub fn InitCommonControlsEx(i: *const INITCOMMONCONTROLSEX) -> i32;
+}
 #[link(name = "user32")]
 extern "system" {
     pub fn RegisterClassExW(c: *const WNDCLASSEXW) -> u16;
@@ -169,6 +235,7 @@ extern "system" {
     pub fn AppendMenuW(m: H, f: u32, id: usize, t: *const u16) -> i32;
     pub fn RemoveMenu(m: H, i: u32, f: u32) -> i32;
     pub fn GetMenuItemCount(m: H) -> i32;
+    pub fn EnableMenuItem(m: H, id: u32, f: u32) -> i32;
     pub fn CheckMenuItem(m: H, id: u32, f: u32) -> u32;
     pub fn SetMenu(v: H, m: H) -> i32;
     pub fn MessageBoxW(v: H, t: *const u16, c: *const u16, f: u32) -> i32;
@@ -227,6 +294,7 @@ extern "system" {
     pub fn DragAcceptFiles(v: H, s: i32);
     pub fn DragQueryFileW(d: H, i: u32, b: *mut u16, n: u32) -> u32;
     pub fn DragFinish(d: H);
+    pub fn ShellExecuteW(v: H, que: *const u16, f: *const u16, p: *const u16, d: *const u16, m: i32) -> isize;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -255,16 +323,24 @@ pub const WM_SIZE: u32 = 0x0005;
 pub const WM_PAINT: u32 = 0x000F;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_QUIT: u32 = 0x0012;
+/// Windows se apaga o se cierra la sesión.
+pub const WM_ENDSESSION: u32 = 0x0016;
+pub const WM_SETREDRAW: u32 = 0x000B;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_SETCURSOR: u32 = 0x0020;
 pub const WM_SETFONT: u32 = 0x0030;
 pub const EM_SETSEL: u32 = 0x00B1;
 pub const EM_LIMITTEXT: u32 = 0x00C5;
 pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_KEYUP: u32 = 0x0101;
 /// Ha cambiado lo escrito en un campo: viene en un `WM_COMMAND`.
 pub const EN_CHANGE: usize = 0x0300;
 pub const WM_CHAR: u32 = 0x0102;
 pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_SYSKEYUP: u32 = 0x0105;
+pub const WM_NOTIFY: u32 = 0x004E;
+pub const NM_CLICK: u32 = -2i32 as u32;
+pub const NM_CUSTOMDRAW: u32 = -12i32 as u32;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_VSCROLL: u32 = 0x0115;
@@ -279,12 +355,32 @@ pub const WM_MBUTTONDOWN: u32 = 0x0207;
 pub const WM_MBUTTONUP: u32 = 0x0208;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_MOUSEHWHEEL: u32 = 0x020E;
+pub const WM_XBUTTONUP: u32 = 0x020C;
 pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_DROPFILES: u32 = 0x0233;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 
+// del árbol
+pub const TVI_ROOT: isize = -0x10000;
+pub const TVI_LAST: isize = -0x0FFFE;
+pub const TVM_DELETEITEM: u32 = 0x1101;
+pub const TVM_EXPAND: u32 = 0x1102;
+pub const TVM_GETNEXTITEM: u32 = 0x110A;
+pub const TVM_SELECTITEM: u32 = 0x110B;
+pub const TVM_HITTEST: u32 = 0x1111;
+pub const TVM_ENSUREVISIBLE: u32 = 0x1114;
+pub const TVM_SETITEMHEIGHT: u32 = 0x111B;
+pub const TVM_SETBKCOLOR: u32 = 0x111D;
+pub const TVM_SETTEXTCOLOR: u32 = 0x111E;
+pub const TVM_GETITEMSTATE: u32 = 0x1127;
+pub const TVM_INSERTITEMW: u32 = 0x1132;
+pub const TVM_GETITEMW: u32 = 0x113E;
+
 // ---- teclas ----
+
+pub const VK_BACK: usize = 0x08;
+pub const VK_MENU: usize = 0x12;
 
 pub const VK_RETURN: usize = 0x0D;
 pub const VK_SHIFT: usize = 0x10;
@@ -305,6 +401,7 @@ pub const VK_ADD: usize = 0x6B;
 pub const VK_SUBTRACT: usize = 0x6D;
 pub const VK_F1: usize = 0x70;
 pub const VK_F3: usize = 0x72;
+pub const VK_F4: usize = 0x73;
 pub const VK_F11: usize = 0x7A;
 pub const VK_F12: usize = 0x7B;
 pub const VK_OEM_PLUS: usize = 0xBB;

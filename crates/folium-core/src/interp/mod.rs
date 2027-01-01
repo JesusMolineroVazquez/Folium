@@ -24,7 +24,7 @@ mod salida;
 
 use estado::{Color, Gs, huella_m};
 use letras::{Lector, de_texto};
-use salida::cuenta;
+pub(crate) use salida::cuenta;
 
 static N: AtomicUsize = AtomicUsize::new(1);
 fn nuevo_id() -> usize {

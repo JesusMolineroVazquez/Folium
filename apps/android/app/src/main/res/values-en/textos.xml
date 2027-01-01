@@ -41,4 +41,13 @@
     <string name="copiado">Copied</string>
     <string name="copiado_parte">It is very long: only the beginning was copied.</string>
     <string name="sin_letras">This page has no text to select: it is an image.</string>
+    <string name="indice">Contents</string>
+    <string name="cerrar_indice">Close the contents</string>
+    <string name="desplegar">Show what’s inside</string>
+    <string name="plegar">Collapse</string>
+    <string name="volver_a">Back to page %1$d</string>
+    <string name="fuera">This link leaves the document</string>
+    <string name="abrir">Open</string>
+    <string name="copiar_direccion">Copy</string>
+    <string name="sin_navegador">This device has no app that can open it.</string>
 </resources>

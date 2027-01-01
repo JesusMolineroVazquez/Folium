@@ -16,6 +16,7 @@ pub struct Clave {
     pub escala: u64,
     pub x: u16,
     pub y: u16,
+    pub noche: bool,
 }
 
 pub struct Tesela {
@@ -88,11 +89,13 @@ impl Taller {
             x.0.clone()
         })
     }
-    /// Las teselas de una página a cualquier otra escala, para enseñar algo mientras se dibuja la buena.
-    pub fn otras(&self, pagina: u32, escala: u64) -> Vec<(Clave, Arc<Tesela>)> {
+    /// Las teselas de una página a otra escala, o del día si es de noche, para enseñar algo mientras se dibuja la buena. Las últimas son
+    /// las que más se le parecen.
+    pub fn otras(&self, pagina: u32, escala: u64, noche: bool) -> Vec<(Clave, Arc<Tesela>)> {
         let e = self.c.e.lock().unwrap();
-        let mut v: Vec<_> = e.hechas.iter().filter(|(k, _)| k.pagina == pagina && k.escala != escala).map(|(k, t)| (*k, t.0.clone())).collect();
-        v.sort_by(|a, b| f64::from_bits(a.0.escala).total_cmp(&f64::from_bits(b.0.escala)));
+        let mut v: Vec<_> = e.hechas.iter().filter(|(k, _)| k.pagina == pagina && (k.escala, k.noche) != (escala, noche)).map(|(k, t)| (*k, t.0.clone())).collect();
+        let igual = |k: &Clave| k.escala == escala;
+        v.sort_by(|a, b| igual(&a.0).cmp(&igual(&b.0)).then(f64::from_bits(a.0.escala).total_cmp(&f64::from_bits(b.0.escala))));
         v
     }
     /// ¿Queda algo por dibujar?
@@ -125,9 +128,12 @@ fn trabaja(c: &Comun) {
             let k = e.pedidos.remove(0);
             e.haciendo = Some(k);
             c.cancela.store(false, Ordering::Relaxed);
-            k
+            // de noche vale lo ya dibujado de día: solo hay que oscurecerlo
+            let dia = e.hechas.get(&Clave { noche: false, ..k }).filter(|_| k.noche).map(|t| t.0.clone());
+            (k, dia)
         };
-        let t = dibuja(&c.libro, &k, &c.cancela);
+        let (k, dia) = k;
+        let t = dibuja(&c.libro, &k, dia, &c.cancela);
         let mut e = c.e.lock().unwrap();
         e.haciendo = None;
         if c.cancela.load(Ordering::Relaxed) {
@@ -148,12 +154,22 @@ fn trabaja(c: &Comun) {
     }
 }
 
-fn dibuja(l: &Libro, k: &Clave, cancela: &AtomicBool) -> Tesela {
+fn dibuja(l: &Libro, k: &Clave, dia: Option<Arc<Tesela>>, cancela: &AtomicBool) -> Tesela {
     let m = l.medidas(k.pagina as usize);
     let (w, h) = en_pixeles(m, f64::from_bits(k.escala));
     let (x, y) = (k.x as usize * LADO, k.y as usize * LADO);
     let (tw, th) = (w.saturating_sub(x).min(LADO).max(1), h.saturating_sub(y).min(LADO).max(1));
-    let mut px = vec![255u8; tw * th * 4];
-    l.dibuja(k.pagina as usize, w as f64 / m.0, h as f64 / m.1, x as f64, y as f64, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela), None);
+    let (i, ex, ey, x, y) = (k.pagina as usize, w as f64 / m.0, h as f64 / m.1, x as f64, y as f64);
+    let mut px = match dia {
+        Some(t) => t.px.clone(),
+        None => {
+            let mut px = vec![255u8; tw * th * 4];
+            l.dibuja(i, ex, ey, x, y, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela), None);
+            px
+        }
+    };
+    if k.noche && !cancela.load(Ordering::Relaxed) {
+        l.anochece(i, ex, ey, x, y, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela));
+    }
     Tesela { w: tw, h: th, px }
 }

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:descendantFocusability="blocksDescendants"
+    android:gravity="center_vertical"
+    android:minHeight="48dp">
+
+    <ImageButton
+        android:id="@+id/desplegar"
+        style="@style/Boton"
+        android:focusable="false"
+        android:src="@drawable/siguiente" />
+
+    <TextView
+        android:id="@+id/titulo"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="3"
+        android:paddingVertical="10dp"
+        android:textSize="16sp" />
+
+    <TextView
+        android:id="@+id/en_pagina"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:fontFeatureSettings="tnum"
+        android:textSize="14sp" />
+</LinearLayout>

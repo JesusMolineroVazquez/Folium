@@ -1,6 +1,7 @@
 //! Un documento abierto, para usarlo desde varios hilos.
 use folium_core::doc::Doc;
 pub use folium_core::doc::Fallo;
+use folium_core::indice::{self, Enlace, Entrada};
 use folium_core::hoja::{con_pila, medidas, medidas_todas, Formato, Hoja};
 use folium_core::texto::Texto;
 use std::collections::VecDeque;
@@ -16,6 +17,8 @@ pub struct Libro {
     hojas: Mutex<VecDeque<(usize, Option<Arc<Hoja>>, usize)>>,
     /// Y los últimos textos.
     textos: Mutex<VecDeque<(usize, Arc<Texto>)>>,
+    /// Y los enlaces de las últimas.
+    enlaces: Mutex<VecDeque<(usize, Arc<Vec<Enlace>>)>>,
 }
 
 /// Un sitio entre dos letras del documento: la página y cuántas letras quedan antes.
@@ -26,6 +29,8 @@ const HOJAS: usize = 12;
 const BYTES_HOJAS: usize = if cfg!(target_os = "android") { 64 << 20 } else { 512 << 20 };
 /// Lo que pueden ocupar los textos que se recuerdan.
 const TEXTOS: usize = 32 << 20;
+/// De cuántas páginas se recuerdan los enlaces.
+const ENLACES: usize = 64;
 
 fn a_salvo<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
@@ -43,7 +48,7 @@ impl Libro {
         if paginas == 0 {
             return Err(Fallo::Otro("el documento no tiene páginas".into()));
         }
-        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default() })
+        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default(), enlaces: Default::default() })
     }
     pub fn paginas(&self) -> usize {
         self.paginas
@@ -89,6 +94,29 @@ impl Libro {
         self.hojas.lock().unwrap().clear();
         self.textos.lock().unwrap().clear();
         self.doc.aligera();
+    }
+    /// El índice. Vacío si no lo trae. Puede tardar.
+    pub fn indice(&self) -> Vec<Entrada> {
+        a_salvo(|| indice::indice(&self.doc)).unwrap_or_default()
+    }
+    /// Los enlaces de una página, si ya se han leído.
+    pub fn enlaces_hechos(&self, i: usize) -> Option<Arc<Vec<Enlace>>> {
+        self.enlaces.lock().unwrap().iter().find(|e| e.0 == i).map(|e| e.1.clone())
+    }
+    /// Los enlaces de una página. Con documentos enormes, los primeros pueden tardar.
+    pub fn enlaces(&self, i: usize) -> Arc<Vec<Enlace>> {
+        if let Some(e) = self.enlaces_hechos(i) {
+            return e;
+        }
+        let e = Arc::new(a_salvo(|| indice::enlaces(&self.doc, i)).unwrap_or_default());
+        let mut v = self.enlaces.lock().unwrap();
+        if v.iter().all(|x| x.0 != i) {
+            v.push_back((i, e.clone()));
+        }
+        if v.len() > ENLACES {
+            v.pop_front();
+        }
+        e
     }
     /// Las letras de una página, si ya se han leído.
     pub fn texto_hecho(&self, i: usize) -> Option<Arc<Texto>> {
@@ -141,5 +169,19 @@ impl Libro {
     pub fn dibuja(&self, i: usize, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>, leyendo: Option<&AtomicBool>) -> bool {
         let Some(hoja) = self.hoja(i, leyendo) else { return false };
         a_salvo(|| hoja.dibuja(&self.doc, ex, ey, x, y, w, h, sal, paso, f, cancela)).is_some()
+    }
+    /// Hace de noche lo que `dibuja` ha dejado en `sal`, con las mismas medidas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn anochece(&self, i: usize, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) -> bool {
+        match self.hoja(i, None) {
+            Some(hoja) => a_salvo(|| hoja.anochece(&self.doc, ex, ey, x, y, w, h, sal, paso, f, cancela)).is_some(),
+            None => {
+                // una página que no se entiende sigue siendo papel
+                for f in sal.chunks_mut(paso).take(h) {
+                    f[..w * 4].chunks_exact_mut(4).for_each(|p| p[..3].fill(folium_core::hoja::PAPEL_NOCHE));
+                }
+                true
+            }
+        }
     }
 }
