@@ -182,3 +182,25 @@ pub fn en_paralelo<F: Fn() + Sync>(n: usize, f: &F) {
         resume_unwind(e);
     }
 }
+
+/// Hace `f` con cada uno de los trozos, entre `n` hilos contando este: cada uno coge el siguiente según acaba. Los que se crean son
+/// de pila corriente, que no es para recorrer objetos sino muestras.
+pub fn reparte<T: Send, F: Fn(T) + Sync>(n: usize, trozos: Vec<T>, f: F) {
+    let n = n.min(trozos.len());
+    let cola = Mutex::new(trozos.into_iter());
+    let trabaja = || {
+        loop {
+            let Some(t) = cola.lock().unwrap_or_else(|e| e.into_inner()).next() else { return };
+            f(t);
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..n {
+            // si no se puede crear, el trabajo se reparte entre los que haya
+            if std::thread::Builder::new().spawn_scoped(s, trabaja).is_err() {
+                break;
+            }
+        }
+        trabaja();
+    });
+}

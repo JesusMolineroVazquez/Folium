@@ -1,5 +1,6 @@
 //! Las imágenes: cada píxel de la página, la media de los que le tocan.
 use super::*;
+use crate::procesador::con_avx2;
 
 /// Para qué `i` de `0..n` cae `p + i*d` entre 0 y `tope`: desde cuál y hasta cuál.
 pub(super) fn tramo_dentro(p: f64, d: f64, tope: f64, n: usize) -> (usize, usize) {
@@ -111,8 +112,12 @@ fn pesos(a: i32, b: i32, x0: f64, x1: f64, n: usize, lado: f64, inv: bool) -> Ej
     e
 }
 
-/// Las filas de la imagen que tocan a una de la página, ya sumadas: solo las columnas que harán falta.
-fn columnas(px: &[u8], paso: usize, n: usize, ex: &Eje, de: u32, wy: &[f32], t: &mut Vec<f32>) {
+con_avx2!(
+    /// Las filas de la imagen que tocan a una de la página, ya sumadas: solo las columnas que harán falta.
+    fn columnas(px: &[u8], paso: usize, n: usize, ex: &Eje, de: u32, wy: &[f32], t: &mut Vec<f32>) = columnas_
+);
+#[inline(always)]
+fn columnas_(px: &[u8], paso: usize, n: usize, ex: &Eje, de: u32, wy: &[f32], t: &mut Vec<f32>) {
     let l = (ex.a1 - ex.a0) * n;
     let fila = |b: usize| &px[((de as usize + b) * paso + ex.a0) * n..][..l];
     t.clear();

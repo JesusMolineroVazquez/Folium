@@ -4,6 +4,10 @@ use crate::function::{Funcion, MAX_SAL};
 use crate::obj::*;
 use std::sync::Arc;
 
+mod bytes;
+
+pub use bytes::{Bytes, byte};
+
 pub type Rgb = [f32; 3];
 
 #[derive(Debug)]
@@ -32,7 +36,8 @@ pub enum Perfil {
 pub struct TablaIcc {
     ent: Vec<Vec<f32>>,
     rej: usize,
-    clut: Vec<[f32; 3]>,
+    /// El cuarto no se usa: así se suman de una vez.
+    clut: Vec<[f32; 4]>,
 }
 
 fn fix(d: &[u8], p: usize) -> f32 {
@@ -253,20 +258,25 @@ fn tabla_icc(t: &[u8], n: usize, lab: bool) -> Option<Perfil> {
                 v.map(|x| x * (1.0 + 32767.0 / 32768.0))
             };
             // compensación del punto negro, como hacen los visores
-            std::array::from_fn(|i| a_srgb(D50[i * 3] * xyz[0] + D50[i * 3 + 1] * xyz[1] + D50[i * 3 + 2] * xyz[2]))
+            let c = |i: usize| a_srgb(D50[i * 3] * xyz[0] + D50[i * 3 + 1] * xyz[1] + D50[i * 3 + 2] * xyz[2]);
+            [c(0), c(1), c(2), 0.0]
         })
         .collect();
     Some(Perfil::Tabla(Box::new(TablaIcc { ent, rej, clut })))
 }
 impl TablaIcc {
+    /// En qué casilla cae un valor de un componente, y cuánto pasa de donde empieza.
+    fn nudo(&self, i: usize, x: f32) -> (usize, f32) {
+        let y = mira(&self.ent[i], x).clamp(0.0, 1.0) * (self.rej - 1) as f32;
+        let e = (y as usize).min(self.rej - 2);
+        (e, y - e as f32)
+    }
     fn rgb(&self, c: &[f32]) -> Rgb {
         let n = self.ent.len();
         let mut i0 = [0usize; 4];
         let mut f = [0f32; 4];
         for i in 0..n {
-            let y = mira(&self.ent[i], c[i]).clamp(0.0, 1.0) * (self.rej - 1) as f32;
-            i0[i] = (y as usize).min(self.rej - 2);
-            f[i] = y - i0[i] as f32;
+            (i0[i], f[i]) = self.nudo(i, c[i]);
         }
         let mut o = [0f32; 3];
         for m in 0..1 << n {
@@ -287,41 +297,63 @@ impl TablaIcc {
     }
 }
 
-/// CMYK sin perfil: 9 niveles de cada tinta (tabla tomada de PDFium, la de imprenta de siempre) y lo de en medio, interpolado.
-pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgb {
-    static T: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
-    let t = T.get_or_init(|| {
+/// Cuántos colores de la tabla hay entre dos niveles seguidos de cada tinta.
+const PASOS: [usize; 4] = [729, 81, 9, 1];
+/// Lo que mide la tabla: los 6561 colores y un relleno, para no tener que mirar si se sale.
+const TABLA: usize = 8192;
+
+/// 9 niveles de cada tinta, tomados de PDFium: la de imprenta de siempre. El cuarto número no se usa.
+fn tabla_cmyk() -> &'static [[f32; 4]; TABLA] {
+    static T: std::sync::OnceLock<Box<[[f32; 4]; TABLA]>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
         let b = crate::filters::flate::zlib(include_bytes!("../datos/cmyk.bin.z"), 1 << 16);
-        b.chunks_exact(3).map(|p| [p[0], p[1], p[2]].map(|x| x as f32 / 255.0)).collect()
-    });
-    if k >= 1.0 && c <= 0.0 && m <= 0.0 && y <= 0.0 {
-        return t[8];
+        let mut t = Box::new([[0.0; 4]; TABLA]);
+        for (t, p) in t.iter_mut().zip(b.chunks_exact(3)) {
+            *t = [p[0], p[1], p[2], 0].map(|x| x as f32 / 255.0);
+        }
+        t
+    })
+}
+/// El nivel de una tinta y lo que pasa de él.
+fn nudo_cmyk(x: f32) -> (usize, f32) {
+    let x = x.clamp(0.0, 1.0) * 8.0;
+    let e = (x as usize).min(7);
+    (e, x - e as f32)
+}
+/// Lo que hay entre los niveles de la tabla, a partir del color `i`. De cada tinta, los bits de lo que pasa y su paso, juntos en un
+/// número (los 32 altos y los 16 bajos) para ordenarlos sin saltos: de mayor a menor bastan cinco puntos en vez de dieciséis.
+#[inline(always)]
+fn entre_nudos(t: &[[f32; 4]; TABLA], mut i: usize, mut f: [u64; 4]) -> [f32; 4] {
+    for (a, b) in [(0, 1), (2, 3), (0, 2), (1, 3), (1, 2)] {
+        (f[a], f[b]) = (f[a].max(f[b]), f[a].min(f[b]));
     }
-    let mut i = 0;
-    let mut f = [(0.0f32, 0usize); 4];
-    for (x, (f, paso)) in [c, m, y, k].into_iter().zip(f.iter_mut().zip([729, 81, 9, 1])) {
-        let x = x.clamp(0.0, 1.0) * 8.0;
-        let e = (x as usize).min(7);
-        i += e * paso;
-        *f = (x - e as f32, paso);
-    }
-    // de mayor a menor parte: así bastan cinco puntos en vez de dieciséis
-    f.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-    let mut o = [0.0; 3];
+    let mut o = [0.0; 4];
     let mut ant = 1.0;
-    for (x, paso) in f {
-        let p = t[i];
-        for j in 0..3 {
+    for f in f {
+        let (x, p) = (f32::from_bits((f >> 32) as u32), &t[i % TABLA]);
+        for j in 0..4 {
             o[j] += (ant - x) * p[j];
         }
         ant = x;
-        i += paso;
+        i += f as u16 as usize;
     }
-    let p = t[i];
-    for j in 0..3 {
+    let p = &t[i % TABLA];
+    for j in 0..4 {
         o[j] += ant * p[j];
     }
     o
+}
+/// CMYK sin perfil.
+pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgb {
+    let mut i = 0;
+    let mut f = [0; 4];
+    for (x, (f, paso)) in [c, m, y, k].into_iter().zip(f.iter_mut().zip(PASOS)) {
+        let (e, pasa) = nudo_cmyk(x);
+        i += e * paso;
+        *f = (pasa.to_bits() as u64) << 32 | paso as u64;
+    }
+    let o = entre_nudos(tabla_cmyk(), i, f);
+    [o[0], o[1], o[2]]
 }
 
 /// Los espacios sin datos son siempre el mismo, para que dos estados iguales se reconozcan.

@@ -38,6 +38,7 @@ tocarlas.
 | `path/`, `raster` | De curvas y líneas a la cobertura de cada píxel |
 | `render/` | Pintar: `tinta` (figuras), `glifos` (letras), `imagen`, `mosaico` (y degradados), `recorte`, `cadena` (muchos recortes seguidos), `mezcla` (transparencias), `fino` (grupos muy anidados), `repetido` (lo que no se dibuja dos veces) |
 | `freno`, `pool`, `cache` | Cuánta memoria y cuántos hilos se pueden gastar, los hilos, y lo que se guarda |
+| `procesador` | Compilar dos veces una función para aprovechar las instrucciones que tenga cada procesador |
 
 ## El visor: `crates/folium-visor`
 

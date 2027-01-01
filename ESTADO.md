@@ -16,7 +16,10 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
   abismo, 3 (la 0.1.1, 8).
 - El oráculo no da más de sí: lo que queda son puntos caóticos, que cambian de color con el último decimal de la cuenta. Hacer la
   misma cuenta en otro orden ya los mueve 0,98, más que los 0,15 que se aleja Folium en esa franja.
-- Fluidez: pasar página 4,7 ms de mediana, abrir 10,4 ms, ampliar a 4000 px 26,8 ms.
+- Fluidez (páginas de internet): pasar página 3,5 ms de mediana, abrir 9 ms, ampliar a 4000 px 24 ms. De 576 páginas, 544 se
+  dibujan en menos de 16 ms. Las que quedan por encima: fotos CMYK grandes, una página con muchas transparencias (3949713, la 22),
+  JPEG 2000 y trazos a 4000 px (6152984).
+- Las fotos cortadas a medias o estropeadas se acaban en gris, como hace libjpeg, en vez de rellenarse con restos.
 - Buscar, seleccionar y copiar texto en las dos aplicaciones. El texto se ha comparado con el de Chrome en 2105 PDFs: coincide en
   el 94 % de las palabras de media, y en muchas de las diferencias acierta Folium (capas escondidas, negritas repetidas, letras con
   la anchura mal puesta). Añadirlo no cambia ni un píxel de los 2133 PDFs de prueba, ni la nota ni el tiempo de la 0.1.2.
