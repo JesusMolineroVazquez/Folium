@@ -28,6 +28,7 @@ const NUEVO_BYTES: usize = 176; // NewByteArray
 const NUEVO_ENTEROS: usize = 179; // NewIntArray
 const NUEVO_REALES: usize = 181; // NewFloatArray
 const LEE_BYTES: usize = 200; // GetByteArrayRegion
+const LEE_REALES: usize = 205; // GetFloatArrayRegion
 const PON_BYTES: usize = 208; // SetByteArrayRegion
 const PON_ENTEROS: usize = 211; // SetIntArrayRegion
 const PON_REALES: usize = 213; // SetFloatArrayRegion
@@ -42,6 +43,19 @@ pub unsafe fn bytes(e: Env, a: Obj) -> Vec<u8> {
     let lee: extern "system" fn(Env, Obj, i32, i32, *mut u8) = std::mem::transmute(t[LEE_BYTES]);
     let n = largo(e, a).max(0);
     let mut v = vec![0; n as usize];
+    lee(e, a, 0, n, v.as_mut_ptr());
+    v
+}
+/// Un `float[]` de Java, copiado; vacío si es nulo.
+pub unsafe fn lee_reales(e: Env, a: Obj) -> Vec<f32> {
+    if a.is_null() {
+        return vec![];
+    }
+    let t = &**e;
+    let largo: extern "system" fn(Env, Obj) -> i32 = std::mem::transmute(t[LARGO]);
+    let lee: extern "system" fn(Env, Obj, i32, i32, *mut f32) = std::mem::transmute(t[LEE_REALES]);
+    let n = largo(e, a).max(0);
+    let mut v = vec![0.0; n as usize];
     lee(e, a, 0, n, v.as_mut_ptr());
     v
 }

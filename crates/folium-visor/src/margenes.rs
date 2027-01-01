@@ -171,6 +171,8 @@ struct Estado {
     suyas: HashMap<usize, Option<Caja>>,
     /// Ha cambiado algo desde la última vez que se preguntó.
     nuevo: bool,
+    /// Está mirando una página.
+    mira: bool,
     fin: bool,
 }
 /// Mira en segundo plano por dónde se recorta cada página.
@@ -197,6 +199,7 @@ impl Recortes {
                     if e.fin {
                         return;
                     }
+                    e.mira = true;
                     e.pedidos.remove(0)
                 };
                 let Some(s) = escrito(&libro, i, true, &c) else { return };
@@ -205,6 +208,7 @@ impl Recortes {
                 let cambia = s != k.caja(i, m);
                 let mut e = f.0.lock().unwrap();
                 e.suyas.insert(i, s);
+                e.mira = false;
                 e.nuevo |= cambia;
                 drop(e);
                 if cambia {
@@ -224,6 +228,11 @@ impl Recortes {
     /// ¿Hay algo nuevo? Solo lo dice una vez.
     pub fn nuevo(&self) -> bool {
         std::mem::take(&mut self.e.0.lock().unwrap().nuevo)
+    }
+    /// ¿Puede que haya algo nuevo dentro de poco?
+    pub fn ocupado(&self) -> bool {
+        let e = self.e.0.lock().unwrap();
+        e.comunes.is_none() || e.mira || !e.pedidos.is_empty()
     }
     /// Por dónde se recorta cada página, con sus medidas.
     pub fn cajas<'a>(&self, medidas: impl Iterator<Item = (f64, f64)> + 'a) -> Vec<Option<Caja>> {

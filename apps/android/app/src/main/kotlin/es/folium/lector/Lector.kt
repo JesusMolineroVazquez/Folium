@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.print.PrintManager
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
@@ -36,6 +37,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.PopupMenu
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
@@ -61,7 +63,9 @@ class Lector : Activity() {
     private lateinit var cuenta: TextView
     private lateinit var regreso: TextView
     private lateinit var rotulo: View
-    private lateinit var indice: PanelIndice
+    private lateinit var indice: Panel
+    private lateinit var formas: View
+    private lateinit var apuntes: Apuntes
     private val aqui = Handler(Looper.getMainLooper())
 
     private var uri: Uri? = null
@@ -100,6 +104,7 @@ class Lector : Activity() {
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         recientes = Recientes(this)
+        apuntes = Apuntes(this)
         val memoria = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
         Motor.limita((memoria.totalMem / 4).coerceIn(512L shl 20, if (Process.is64Bit()) 2L shl 30 else 512L shl 20))
         Barras.deBordeABorde(window)
@@ -116,10 +121,16 @@ class Lector : Activity() {
         cuenta = findViewById(R.id.cuenta)
         regreso = findViewById(R.id.regreso)
         rotulo = findViewById(R.id.rotulo)
-        indice = PanelIndice(findViewById(R.id.indice)) {
+        formas = findViewById(R.id.formas)
+        val alIndice = { d: Destino ->
             cierraIndice()
-            sigue(it)
+            sigue(d)
         }
+        val aPagina = { i: Int ->
+            cierraIndice()
+            vaA(i)
+        }
+        indice = Panel(findViewById(R.id.indice), vista, alIndice, aPagina, ::nombraMarca) { q -> pon(marcas - q) }
         barra.max = 0
         abajo.visibility = View.INVISIBLE
 
@@ -134,6 +145,9 @@ class Lector : Activity() {
             margen(ficha, 0, 0, 0, q.bottom + aire)
             // por encima de los mandos de abajo, estén o no
             for (v in listOf(regreso, rotulo)) margen(v, q.left + aire, 0, q.right + aire, q.bottom + 2 * aire + mandos)
+            // en pantallas grandes, la ficha no se estira
+            val lado = (resources.displayMetrics.widthPixels - q.left - q.right - resources.getDimensionPixelSize(R.dimen.ficha)).coerceAtLeast(2 * aire) / 2
+            margen(formas, q.left + lado, q.top + aire, q.right + lado, q.bottom + aire)
             val cabe = resources.displayMetrics.widthPixels > 2 * resources.getDimensionPixelSize(R.dimen.indice)
             findViewById<View>(R.id.indice).apply {
                 setPadding(q.left, q.top, if (cabe) 0 else q.right, 0)
@@ -142,15 +156,19 @@ class Lector : Activity() {
                 }
             }
             findViewById<View>(R.id.renglones).setPadding(0, 0, 0, q.bottom + aire)
+            findViewById<View>(R.id.marcadores).setPadding(0, 0, 0, q.bottom + aire)
+            findViewById<View>(R.id.paginas).apply { setPadding(paddingLeft, 0, paddingRight, q.bottom + aire) }
         }
 
-        vista.alTocar = { if (indice.abierto) cierraIndice() else if (buscando) teclado(false) else mandos(mandosFuera) }
+        vista.alTocar = { if (enFormas) cierraFormas() else if (indice.abierto) cierraIndice() else if (buscando) teclado(false) else mandos(mandosFuera) }
         vista.alSeguir = ::sigue
         vista.alRecorrer = ::recorre
         regreso.setOnClickListener { regresa() }
         findViewById<View>(R.id.ver_indice).setOnClickListener { if (indice.abierto) cierraIndice() else abreIndice() }
         findViewById<View>(R.id.cerrar_indice).setOnClickListener { cierraIndice() }
         vista.alMover = ::seMueve
+        findViewById<View>(R.id.marcar).setOnClickListener { marca() }
+        preparaFormas()
         preparaSeleccion()
         preparaBusqueda()
         vista.alTrabajar = { si ->
@@ -231,7 +249,8 @@ class Lector : Activity() {
         olvidaSaltos()
         indice.pon(emptyList())
         cierraIndice()
-        findViewById<View>(R.id.ver_indice).visibility = View.GONE
+        cierraFormas()
+        marcas = emptyList()
         uri = u
         nombre = u.lastPathSegment?.substringAfterLast('/')?.takeIf { it.endsWith(".pdf", true) } ?: "PDF"
         titulo()
@@ -258,7 +277,7 @@ class Lector : Activity() {
                         d.cierra()
                     } else {
                         if (n != null) nombre = n
-                        abierto(u, d, clave != null)
+                        abierto(u, d, clave)
                     }
                 }.onFailure { if (!isDestroyed && uri == u) noAbre(u, it, clave) }
             }
@@ -293,12 +312,17 @@ class Lector : Activity() {
         }
     }
 
-    private fun abierto(u: Uri, d: Documento, conClave: Boolean) {
+    private fun abierto(u: Uri, d: Documento, clave: String?) {
+        val conClave = clave != null
+        this.conClave = conClave
         doc = d
         titulo()
         val antes = recientes.de(u) ?: recientes.parecido(nombre, d.paginas)
         barra.max = d.paginas - 1
-        vista.pon(d, antes?.takeIf { it.pagina < d.paginas }?.let { VistaPdf.Marca(it.pagina, it.parte) })
+        val suyo = apuntes.de(u, nombre, d.paginas)
+        vista.pon(d, antes?.takeIf { it.pagina < d.paginas }?.let { VistaPdf.Marca(it.pagina, it.parte) }, recientes.forma.copy(recorta = suyo.recorta, giro = suyo.giro))
+        marcas = suyo.marcas.filter { it.pagina < d.paginas }
+        ponMarcas()
         asoma.salta(1.0)
         mandosFuera = false
         seMueve(vista.pagina, false)
@@ -313,14 +337,12 @@ class Lector : Activity() {
                     Motor.suelta(s)
                 }
             } ?: return@thread
-            val p = Plano.de(m)
-            aqui.post { if (doc === d) vista.mide(p) }
+            aqui.post { if (doc === d) vista.mide(m) }
             val v = d.con { Motor.indice(it) }?.let { Entrada.lee(String(it, Charsets.UTF_8)) } ?: return@thread
             aqui.post {
                 if (doc === d && v.isNotEmpty()) {
                     indice.pon(v)
                     apartados = v
-                    findViewById<View>(R.id.ver_indice).visibility = View.VISIBLE
                 }
             }
         }
@@ -335,7 +357,7 @@ class Lector : Activity() {
         val w = 288
         val h = (w * m[1] / m[0]).toInt().coerceIn(1, 4 * w)
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        if (!Motor.dibuja(l, s, s, b, 0, w.toDouble(), h.toDouble(), 0, 0, w, h, false)) return false
+        if (!Motor.dibuja(l, s, s, b, 0, w.toDouble(), h.toDouble(), 0, 0, w, h, false, 0, 0, 0, 0, 0)) return false
         try {
             @Suppress("DEPRECATION")
             FileOutputStream(donde).use { b.compress(Bitmap.CompressFormat.WEBP, 85, it) }
@@ -542,14 +564,21 @@ class Lector : Activity() {
     /** Dónde se estaba al empezar a recorrer el documento. */
     private var antesDeRecorrer: Salto? = null
 
+    private fun vaA(i: Int) {
+        val de = aqui()
+        vista.veA(i)
+        saltado(de)
+    }
+
     private fun aqui() = Salto(vista.marca(), vista.pagina)
 
-    private fun abreIndice() {
-        if (!indice.hay) return
+    private fun abreIndice(cual: Int? = null) {
+        if (doc == null) return
         teclado(false)
+        cierraFormas()
         vista.suelta()
         val (i, y) = vista.cabeza()
-        indice.abre(i, y)
+        indice.abre(i, y, cual)
         vuelve()
     }
 
@@ -654,7 +683,7 @@ class Lector : Activity() {
 
     /** Volver cierra primero el índice, suelta lo seleccionado, deja la búsqueda y deshace el último salto. */
     private fun recoge(): Boolean {
-        if (indice.abierto) cierraIndice() else if (vista.seleccion != null) vista.suelta() else if (buscando) dejaDeBuscar()
+        if (enFormas) cierraFormas() else if (indice.abierto) cierraIndice() else if (vista.seleccion != null) vista.suelta() else if (buscando) dejaDeBuscar()
         else if (regresable) regresa() else return false
         return true
     }
@@ -664,7 +693,7 @@ class Lector : Activity() {
     /** Android 13 pregunta antes de volver: hay que decirle si aquí hay algo que recoger. */
     private fun vuelve() {
         if (Build.VERSION.SDK_INT < 33) return
-        val hay = indice.abierto || buscando || vista.seleccion != null || regresable
+        val hay = enFormas || indice.abierto || buscando || vista.seleccion != null || regresable
         if (hay == (alVolver != null)) return
         if (hay) {
             val f = OnBackInvokedCallback { recoge() }
@@ -688,11 +717,140 @@ class Lector : Activity() {
             e.isCtrlPressed && k == KeyEvent.KEYCODE_A && doc != null -> vista.seleccionaTodo()
             e.isCtrlPressed && k == KeyEvent.KEYCODE_C && vista.seleccion != null -> copia()
             e.isAltPressed && k == KeyEvent.KEYCODE_DPAD_LEFT && saltos.isNotEmpty() -> regresa()
+            e.isCtrlPressed && k == KeyEvent.KEYCODE_D && doc != null -> marca()
+            e.isCtrlPressed && k == KeyEvent.KEYCODE_P && doc != null -> imprime()
+            e.isCtrlPressed && k == KeyEvent.KEYCODE_R && doc != null -> gira(if (e.isShiftPressed) 3 else 1)
             k == KeyEvent.KEYCODE_F3 && buscando -> salta(!e.isShiftPressed)
             k == KeyEvent.KEYCODE_ESCAPE && recoge() -> Unit
             else -> return super.onKeyDown(k, e)
         }
         return true
+    }
+
+    // ---- marcadores ----
+
+    private var marcas = emptyList<Marcador>()
+
+    private fun ponMarcas() {
+        vista.marcadas = marcas.mapTo(HashSet()) { it.pagina }
+        indice.marcadores(marcas)
+        ponCinta()
+    }
+
+    private fun pon(v: List<Marcador>) {
+        marcas = v.sortedBy { it.pagina }
+        ponMarcas()
+        apunta()
+    }
+
+    private fun apunta() {
+        val u = uri ?: return
+        val d = doc ?: return
+        apuntes.apunta(u, nombre, d.paginas, Apuntes.Apunte(vista.forma.giro, vista.forma.recorta, marcas))
+    }
+
+    /** Marca la página que se lee o, si ya lo está, la deja como estaba. Se llama como el apartado en que está. */
+    private fun marca() {
+        if (doc == null) return
+        val i = vista.pagina
+        val t = apartados.getOrNull(Entrada.en(apartados, i, 0.5f))?.titulo?.trim().orEmpty()
+        pon(marcas.filter { it.pagina !in vista.juntas }.takeIf { it.size < marcas.size } ?: (marcas + Marcador(i, t)))
+        vista.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+    }
+
+    private fun nombraMarca(m: Marcador) =
+        pregunta(R.string.nombre_marcador, null, false, null, getString(R.string.pagina_n, m.pagina + 1), m.nombre) { t ->
+            pon(marcas.map { if (it.pagina == m.pagina) it.copy(nombre = t.trim()) else it })
+        }
+
+    /** La cinta de los mandos, llena si la página está marcada. */
+    private fun ponCinta() {
+        val si = marcas.any { it.pagina in vista.juntas }
+        findViewById<ImageButton>(R.id.marcar).apply {
+            if (tag == si) return
+            tag = si
+            setImageResource(if (si) R.drawable.marcador_si else R.drawable.marcador)
+            contentDescription = getString(if (si) R.string.desmarcar else R.string.marcar)
+        }
+    }
+
+    // ---- cómo se ve ----
+
+    private val enFormas get() = formas.visibility == View.VISIBLE && formas.tag != null
+    private val segmentos = intArrayOf(R.id.seguidas, R.id.de_una, R.id.al_ancho, R.id.entera)
+
+    private fun preparaFormas() {
+        fun toca(v: Int, f: (Forma) -> Forma) = findViewById<View>(v).setOnClickListener { cambia(f(vista.forma)) }
+        toca(R.id.seguidas) { it.copy(deUna = false) }
+        toca(R.id.de_una) { it.copy(deUna = true) }
+        toca(R.id.al_ancho) { it.copy(entera = false) }
+        toca(R.id.entera) { it.copy(entera = true) }
+        toca(R.id.doble) { it.copy(doble = !it.doble) }
+        toca(R.id.portada_aparte) { it.copy(portada = !it.portada) }
+        toca(R.id.recortar) { it.copy(recorta = !it.recorta) }
+        findViewById<View>(R.id.girar_izquierda).setOnClickListener { gira(3) }
+        findViewById<View>(R.id.girar_derecha).setOnClickListener { gira(1) }
+        findViewById<View>(R.id.completa).setOnClickListener {
+            cierraFormas()
+            if (buscando) dejaDeBuscar()
+            mandos(false)
+        }
+    }
+
+    private fun gira(n: Int) = cambia(vista.forma.copy(giro = (vista.forma.giro + n) % 4))
+
+    private fun cambia(f: Forma) {
+        vista.pon(f)
+        recientes.forma = f
+        apunta()
+        ponFormas()
+        seMueve(vista.pagina, false)
+    }
+
+    /** Pone la ficha como está lo que se ve. */
+    private fun ponFormas() {
+        val f = vista.forma
+        val si = vista.noche
+        val sobre = getColor(if (si) R.color.sobre_noche else R.color.sobre)
+        val acento = getColor(if (si) R.color.tirador_noche else R.color.primario)
+        segmentos.zip(listOf(!f.deUna, f.deUna, !f.entera, f.entera)).forEach { (i, puesto) ->
+            findViewById<TextView>(i).apply {
+                isSelected = puesto
+                backgroundTintList = ColorStateList.valueOf(if (puesto) acento else 0)
+                setTextColor(if (!puesto) sobre else getColor(if (si) R.color.indice_noche else R.color.sobre_primario))
+            }
+        }
+        for ((i, puesto) in listOf(R.id.doble to f.doble, R.id.portada_aparte to f.portada, R.id.recortar to f.recorta)) {
+            findViewById<Switch>(i).apply {
+                isChecked = puesto
+                setTextColor(sobre)
+                thumbTintList = ColorStateList.valueOf(if (puesto) acento else if (si) 0xFF8A908D.toInt() else 0xFFFAFAFA.toInt())
+                trackTintList = ColorStateList.valueOf(if (puesto) acento else if (si) 0xFF8A908D.toInt() else 0xFF6F7975.toInt())
+            }
+        }
+        findViewById<View>(R.id.portada_aparte).visibility = if (f.doble) View.VISIBLE else View.GONE
+        for (i in intArrayOf(R.id.titulo_formas, R.id.titulo_girar, R.id.completa)) findViewById<TextView>(i).setTextColor(sobre)
+        for (i in intArrayOf(R.id.girar_izquierda, R.id.girar_derecha)) findViewById<ImageButton>(i).imageTintList = ColorStateList.valueOf(sobre)
+        formas.backgroundTintList = ColorStateList.valueOf(getColor(if (si) R.color.pildora_noche else R.color.superficie_alta))
+    }
+
+    private fun abreFormas() {
+        if (doc == null) return
+        teclado(false)
+        ponFormas()
+        formas.tag = true
+        formas.visibility = View.VISIBLE
+        formas.alpha = 0f
+        formas.translationY = 24 * resources.displayMetrics.density
+        formas.animate().alpha(1f).translationY(0f).setDuration(180).withEndAction(null)
+        vuelve()
+    }
+
+    private fun cierraFormas() {
+        if (!enFormas) return
+        formas.tag = null
+        formas.animate().alpha(0f).translationY(24 * resources.displayMetrics.density).setDuration(130).withEndAction { formas.visibility = View.GONE }
+        vuelve()
     }
 
     // ---- mandos ----
@@ -712,12 +870,15 @@ class Lector : Activity() {
         val n = doc?.paginas ?: return
         if (moviendose) modo?.hide(ActionMode.DEFAULT_HIDE_DURATION.toLong())
         modo?.invalidateContentRect()
-        val t = String.format(Locale.getDefault(), "%d / %d", i + 1, n)
+        val j = vista.juntas
+        val t = if (j.first == j.last) String.format(Locale.getDefault(), "%d / %d", i + 1, n)
+        else String.format(Locale.getDefault(), "%d-%d / %d", j.first + 1, j.last + 1, n)
         if (numero.text != t) {
             numero.text = t
             ficha.text = t
             vista.contentDescription = getString(R.string.pagina_de, i + 1, n)
         }
+        ponCinta()
         if (!tocandoBarra) barra.progress = i
         if (recorriendo) rotula()
         else if (regresable && kotlin.math.abs(i - llegada) > LEJOS) {
@@ -749,8 +910,9 @@ class Lector : Activity() {
         val letras = listOf(findViewById(R.id.nombre), numero, ficha, campo, cuenta, regreso, findViewById(R.id.rotulo_pagina), findViewById(R.id.rotulo_apartado))
         for (v in letras) v.setTextColor(sobre)
         indice.viste(si)
+        ponFormas()
         campo.setHintTextColor(sobre and 0xFFFFFF or (0xB0 shl 24))
-        val botones = intArrayOf(R.id.atras, R.id.ver_indice, R.id.buscar, R.id.mas, R.id.noche, R.id.no_buscar, R.id.anterior, R.id.siguiente)
+        val botones = intArrayOf(R.id.atras, R.id.ver_indice, R.id.buscar, R.id.mas, R.id.marcar, R.id.noche, R.id.no_buscar, R.id.anterior, R.id.siguiente)
         for (v in botones) findViewById<ImageButton>(v).imageTintList = ColorStateList.valueOf(sobre)
         barra.progressTintList = acento
         barra.thumbTintList = acento
@@ -760,18 +922,25 @@ class Lector : Activity() {
 
     private fun menu(v: View) {
         PopupMenu(this, v).apply {
-            menu.add(0, 1, 0, R.string.ir_a_pagina).isEnabled = doc != null
-            if (indice.hay) menu.add(0, 4, 0, R.string.indice)
+            val hay = doc != null
+            menu.add(0, 6, 0, R.string.como_se_ve).isEnabled = hay
+            menu.add(0, 1, 0, R.string.ir_a_pagina).isEnabled = hay
+            menu.add(0, 4, 0, R.string.marcadores).isEnabled = hay
             saltos.lastOrNull()?.let { menu.add(0, 5, 0, getString(R.string.volver_a, it.pagina + 1)) }
-            menu.add(0, 2, 0, R.string.compartir)
+            menu.add(0, 2, 0, R.string.compartir_pdf)
+            menu.add(0, 7, 0, R.string.compartir_pagina).isEnabled = hay
+            menu.add(0, 8, 0, R.string.imprimir).isEnabled = hay
             menu.add(0, 3, 0, R.string.acerca)
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> preguntaPagina()
                     2 -> comparte()
                     3 -> acerca()
-                    4 -> abreIndice()
+                    4 -> abreIndice(2)
                     5 -> regresa()
+                    6 -> abreFormas()
+                    7 -> compartePagina()
+                    8 -> imprime()
                 }
                 true
             }
@@ -789,18 +958,84 @@ class Lector : Activity() {
         AlertDialog.Builder(this).setTitle(R.string.licencias).setMessage(t).setPositiveButton(R.string.cerrar, null).show()
     }
 
-    private fun comparte() {
-        val u = uri?.takeIf { it.scheme == "content" } ?: return
-        val i = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, u)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        i.clipData = android.content.ClipData.newRawUri(nombre, u)
+    private fun envia(u: Uri, tipo: String) {
+        val i = Intent(Intent.ACTION_SEND).setType(tipo).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        i.clipData = ClipData.newRawUri(nombre, u)
         try {
             startActivity(Intent.createChooser(i, null))
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, R.string.no_se_puede, Toast.LENGTH_SHORT).show()
-        } catch (e: SecurityException) {
-            // lo que nos prestó otra aplicación puede que no se deje volver a prestar
-            Toast.makeText(this, R.string.no_se_comparte, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun comparte() {
+        val u = uri ?: return
+        if (u.scheme == "content") {
+            try {
+                return envia(u, "application/pdf")
+            } catch (_: SecurityException) {
+                // lo que nos prestó otra aplicación puede que no se deje volver a prestar: entonces, una copia
+            }
+        }
+        prepara("application/pdf") {
+            val n = if (nombre.endsWith(".pdf", true)) nombre else "$nombre.pdf"
+            val f = Prestamos.nuevo(this, n)
+            ParcelFileDescriptor.AutoCloseInputStream(fichero(u)).use { e ->
+                // se lee de otro sitio que el documento abierto, así que empieza por el principio
+                FileOutputStream(f).use { e.copyTo(it) }
+            }
+            f
+        }
+    }
+
+    /** La página que se está leyendo, entera y como se ve de girada. */
+    private fun compartePagina() {
+        val d = doc ?: return
+        val i = vista.pagina
+        val giro = vista.forma.giro
+        prepara("image/png") {
+            val s = Motor.senal()
+            val b = try {
+                d.con { Impresion.foto(it, s, i, giro).first } ?: throw IOException()
+            } finally {
+                Motor.suelta(s)
+            }
+            Prestamos.nuevo(this, "${nombre.removeSuffix(".pdf")} - ${i + 1}.png").also { f ->
+                FileOutputStream(f).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+    }
+
+    /** Hace un fichero en segundo plano y, cuando está, lo comparte. */
+    private fun prepara(tipo: String, haz: () -> File) {
+        aqui.postDelayed(avisaTrabajo, 300)
+        thread {
+            val f = try {
+                haz()
+            } catch (e: Exception) {
+                null
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+            aqui.post {
+                aqui.removeCallbacks(avisaTrabajo)
+                trabajo.visibility = View.GONE
+                if (isDestroyed) return@post
+                if (f == null) Toast.makeText(this, R.string.no_se_comparte, Toast.LENGTH_SHORT).show() else envia(Prestamos.uri(f), tipo)
+            }
+        }
+    }
+
+    private var conClave = false
+
+    private fun imprime() {
+        val d = doc ?: return
+        val u = uri ?: return
+        val n = if (nombre.endsWith(".pdf", true)) nombre else "$nombre.pdf"
+        try {
+            getSystemService(PrintManager::class.java).print(n, Impresion(n, d, conClave, getString(R.string.no_se_imprime)) { fichero(u) }, null)
+        } catch (e: RuntimeException) {
+            Toast.makeText(this, R.string.no_se_imprime, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -808,20 +1043,23 @@ class Lector : Activity() {
         val n = doc?.paginas ?: return
         pregunta(R.string.ir_a_pagina, null, false, null, getString(R.string.de_una_a, n)) { t ->
             t.toLongOrNull()?.let {
-                val de = aqui()
-                vista.veA((it - 1).coerceIn(0, n - 1L).toInt())
-                saltado(de)
+                vaA((it - 1).coerceIn(0, n - 1L).toInt())
             }
         }
     }
 
-    /** Pide un texto: una contraseña o un número. */
-    private fun pregunta(titulo: Int, texto: Int?, clave: Boolean, no: (() -> Unit)?, pista: String? = null, si: (String) -> Unit) {
+    /** Pide un texto: una contraseña, un número o, si se da lo que hay ya escrito, lo que sea. */
+    private fun pregunta(titulo: Int, texto: Int?, clave: Boolean, no: (() -> Unit)?, pista: String? = null, ini: String? = null, si: (String) -> Unit) {
         val campo = EditText(this).apply {
-            inputType = if (clave) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_NUMBER
+            inputType = if (clave) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else if (ini != null) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES else InputType.TYPE_CLASS_NUMBER
             imeOptions = EditorInfo.IME_ACTION_GO
             hint = pista
             isSingleLine = true
+            if (ini != null) {
+                setText(ini)
+                selectAll()
+            }
         }
         val aire = resources.getDimensionPixelSize(R.dimen.dialogo)
         val caja = FrameLayout(this).apply {

@@ -1,6 +1,7 @@
 package es.folium.lector
 
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -314,21 +315,23 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
         tiradores.forEach { it.vale = false }
     }
 
-    /** Colorea lo de la página [i], que ocupa [w] píxeles de ancho desde ([px], [py]). */
-    fun pinta(c: Canvas, i: Int, w: Int, px: Float, py: Float) {
+    /** ¿Puede que haya algo que colorear en esa página? */
+    fun hay(i: Int) = busqueda != 0L || seleccion?.let { i in it.first.pagina..it.second.pagina } == true
+
+    /** Colorea lo de la página [i]. Con [m] se pasa de sus puntos a la pantalla. */
+    fun pinta(c: Canvas, i: Int, m: Matrix) {
         val s = seleccion?.takeIf { i in it.first.pagina..it.second.pagina }
         val h = if (busqueda != 0L) las(i).takeIf { it.cuantas > 0 } else null
         if (s == null && h == null) return
         val l = lecturas.toma(i) ?: return
-        val k = w / l.ancho
         rotulador.xfermode = PorterDuffXfermode(if (vista.noche) PorterDuff.Mode.SCREEN else PorterDuff.Mode.MULTIPLY)
         if (h != null) {
             val n = actual?.takeIf { it[0] == i }?.get(1) ?: -1
             fun de(j: Int) = h.cajas[j] ?: l.cajas(h.letras[2 * j], h.letras[2 * j + 1]).also { h.cajas[j] = it }
-            for (j in 0 until h.cuantas) if (j != n) junta(de(j), k, px, py, null)
+            for (j in 0 until h.cuantas) if (j != n) junta(de(j), m, null)
             raya(c, if (vista.noche) 0xFF5C4C00 else 0xFFFFE466)
             if (n in 0 until h.cuantas) {
-                junta(de(n), k, px, py, null)
+                junta(de(n), m, null)
                 raya(c, if (vista.noche) 0xFFA05500 else 0xFFFFA63D)
             }
         }
@@ -339,30 +342,28 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
                 if (trozos.size > 32) trozos.clear()
                 trozos[i] = it
             }
-            junta(t.cajas, k, px, py, caja)
+            junta(t.cajas, m, caja)
             raya(c, if (vista.noche) 0xFF1D5A4E else 0xFFA9E3D4)
             for ((t, si) in tiradores.zip(listOf(s.first.pagina == i, s.second.pagina == i))) {
                 val p = if (si) l.punta(a, b, t === tiradores[1]) else null
                 if (p != null) {
                     t.vale = true
-                    t.x = px + p[0] * k
-                    t.y = py + p[1] * k
+                    m.mapPoints(p)
+                    t.x = p[0]
+                    t.y = p[1]
                 }
             }
         }
     }
 
-    private fun junta(q: FloatArray, k: Float, px: Float, py: Float, caja: RectF?) {
+    private fun junta(q: FloatArray, m: Matrix, caja: RectF?) {
         for (j in 0 until q.size / 8) {
-            for (m in 0 until 4) {
-                esquina[2 * m] = px + q[8 * j + 2 * m] * k
-                esquina[2 * m + 1] = py + q[8 * j + 2 * m + 1] * k
-            }
+            m.mapPoints(esquina, 0, q, 8 * j, 4)
             val y0 = minOf(esquina[1], esquina[3], minOf(esquina[5], esquina[7]))
             val y1 = maxOf(esquina[1], esquina[3], maxOf(esquina[5], esquina[7]))
             if (y1 < 0 || y0 > vista.height) continue
             senda.moveTo(esquina[0], esquina[1])
-            for (m in 1 until 4) senda.lineTo(esquina[2 * m], esquina[2 * m + 1])
+            for (n in 1 until 4) senda.lineTo(esquina[2 * n], esquina[2 * n + 1])
             senda.close()
             val x0 = minOf(esquina[0], esquina[2], minOf(esquina[4], esquina[6]))
             val x1 = maxOf(esquina[0], esquina[2], maxOf(esquina[4], esquina[6]))

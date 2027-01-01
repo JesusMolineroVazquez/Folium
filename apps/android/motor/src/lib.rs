@@ -10,6 +10,8 @@ use folium_core::indice::Destino;
 use folium_core::texto::Texto;
 use folium_visor::busca::{Busqueda, Vez};
 use folium_visor::libro::{Fallo, Libro};
+use folium_visor::margenes::Recortes;
+use folium_visor::mira::Mira;
 use jni::*;
 use std::fmt::Write;
 use std::os::fd::FromRawFd;
@@ -94,40 +96,97 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_suelta(_: Env, _: Obj,
     drop(Box::from_raw(senal as *mut AtomicBool));
 }
 
-/// Dibuja en `bitmap` los `w`×`h` píxeles que empiezan en (x, y) de la página, que entera mediría `ancho`×`alto`. De noche, el papel
-/// va oscuro y las fotos se quedan como son.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "system" fn Java_es_folium_lector_Motor_dibuja(
-    e: Env, _: Obj, libro: i64, senal: i64, leyendo: i64, bitmap: Obj, pagina: i32, ancho: f64, alto: f64, x: i64, y: i64, w: i32, h: i32, noche: u8,
-) -> u8 {
-    let (l, s, le) = (el(libro), &*(senal as *const AtomicBool), &*(leyendo as *const AtomicBool));
+/// Los píxeles de un bitmap de 8 bits por canal: se los da a `f`, en blanco, con su ancho, su alto y lo que hay de una fila a otra.
+unsafe fn en_bitmap(e: Env, bitmap: Obj, w: i32, h: i32, f: impl FnOnce(&mut [u8], usize, usize, usize)) -> bool {
     let mut d = Info::default();
-    // solo bitmaps de 8 bits por canal
     if AndroidBitmap_getInfo(e, bitmap, &mut d) != 0 || d.formato != 1 {
-        return 0;
+        return false;
     }
     let (w, h) = ((w.max(0) as u32).min(d.ancho) as usize, (h.max(0) as u32).min(d.alto) as usize);
     let mut p = std::ptr::null_mut();
     if w == 0 || h == 0 || AndroidBitmap_lockPixels(e, bitmap, &mut p) != 0 {
-        return 0;
+        return false;
     }
     let paso = d.paso as usize;
     let sal = std::slice::from_raw_parts_mut(p as *mut u8, paso * (h - 1) + w * 4);
     for f in sal.chunks_mut(paso) {
         f[..w * 4].fill(255);
     }
-    let pagina = pagina.max(0) as usize;
-    let m = l.medidas(pagina);
-    let (ex, ey, x, y) = (ancho / m.0, alto / m.1, x as f64, y as f64);
-    // una página que no se entiende se queda en blanco, pero hecha
-    l.dibuja(pagina, ex, ey, x, y, w, h, sal, paso, Formato::Rgba, Some(s), Some(le));
-    let bien = || !(s.load(Ordering::Relaxed) || le.load(Ordering::Relaxed));
-    if noche != 0 && bien() {
-        l.anochece(pagina, ex, ey, x, y, w, h, sal, paso, Formato::Rgba, Some(s));
-    }
+    f(sal, w, h, paso);
     AndroidBitmap_unlockPixels(e, bitmap);
-    bien() as u8
+    true
+}
+fn mira(giro: i32, caja: [i32; 4]) -> Mira {
+    Mira { giro: giro.rem_euclid(4) as u8, caja }
+}
+
+/// Dibuja en `bitmap` los `w`×`h` píxeles que empiezan en (x, y) de la página, que mediría `ancho`×`alto`, girada y recortada como se
+/// dice. De noche, el papel va oscuro y las fotos se quedan como son.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_dibuja(
+    e: Env, _: Obj, libro: i64, senal: i64, leyendo: i64, bitmap: Obj, pagina: i32, ancho: f64, alto: f64, x: i64, y: i64, w: i32, h: i32, noche: u8,
+    giro: i32, c0: i32, c1: i32, c2: i32, c3: i32,
+) -> u8 {
+    let (l, s, le) = (el(libro), &*(senal as *const AtomicBool), &*(leyendo as *const AtomicBool));
+    let pagina = pagina.max(0) as usize;
+    let mira = mira(giro, [c0, c1, c2, c3]);
+    let m = mira.medidas(l.medidas(pagina));
+    let (ex, ey, x, y) = (ancho / m.0, alto / m.1, x as f64, y as f64);
+    let bien = || !(s.load(Ordering::Relaxed) || le.load(Ordering::Relaxed));
+    let hecha = en_bitmap(e, bitmap, w, h, |sal, w, h, paso| {
+        // una página que no se entiende se queda en blanco, pero hecha
+        l.dibuja(pagina, &mira, ex, ey, x, y, w, h, sal, paso, Formato::Rgba, Some(s), Some(le));
+        if noche != 0 && bien() {
+            l.anochece(pagina, &mira, ex, ey, x, y, w, h, sal, paso, Formato::Rgba, Some(s));
+        }
+    });
+    (hecha && bien()) as u8
+}
+/// Dibuja la página entera en `bitmap`, en pequeño y sin recordarla. Falso si se ha dejado a medias.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_miniatura(e: Env, _: Obj, libro: i64, senal: i64, bitmap: Obj, pagina: i32, giro: i32, w: i32, h: i32, noche: u8) -> u8 {
+    let (l, s) = (el(libro), &*(senal as *const AtomicBool));
+    let hecha = en_bitmap(e, bitmap, w, h, |sal, w, h, paso| {
+        l.miniatura(pagina.max(0) as usize, &mira(giro, [0; 4]), w, h, noche != 0, sal, paso, Formato::Rgba, Some(s));
+    });
+    (hecha && !s.load(Ordering::Relaxed)) as u8
+}
+
+// ---- recortar los márgenes ----
+
+/// Empieza a mirar en segundo plano por dónde se recorta cada página. Hay que devolverlo con `sueltaRecortes`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_recortes(_: Env, _: Obj, libro: i64) -> i64 {
+    Arc::increment_strong_count(libro as *const Libro);
+    let l = Arc::from_raw(libro as *const Libro);
+    sin_prisa(|| Recortes::nuevos(l, Arc::new(|| {}))).map_or(0, |b| Box::into_raw(Box::new(b)) as i64)
+}
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_sueltaRecortes(_: Env, _: Obj, recortes: i64) {
+    drop(Box::from_raw(recortes as *mut Recortes));
+}
+/// Que mire las páginas de `a` a `b`, y luego las `n` que hay a cada lado.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_pideRecortes(_: Env, _: Obj, recortes: i64, a: i32, b: i32, n: i32, paginas: i32) {
+    let p = (a..=b).chain(b + 1..=b + n).chain((a - n..a).rev()).filter(|i| (0..paginas).contains(i));
+    (*(recortes as *const Recortes)).pide(p.map(|i| i as usize));
+}
+/// 1 si hay algo nuevo desde la última vez, más 2 si puede haberlo pronto.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_hayRecortes(_: Env, _: Obj, recortes: i64) -> i32 {
+    let r = &*(recortes as *const Recortes);
+    let sigue = r.ocupado() as i32 * 2;
+    sigue + r.nuevo() as i32
+}
+/// Por dónde va cada página, cuatro números por cada una en 64avos de punto; a cero si se ve entera. `medidas` son las de todas.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_cajasRecortes(e: Env, _: Obj, recortes: i64, medidas: Obj) -> Obj {
+    let m = lee_reales(e, medidas);
+    let v = (*(recortes as *const Recortes)).cajas(m.as_chunks::<2>().0.iter().map(|m| (m[0] as f64, m[1] as f64)));
+    let v: Vec<i32> = v.into_iter().flat_map(|c| Mira::nueva(0, c).caja).collect();
+    enteros(e, &v)
 }
 
 // ---- el índice y los enlaces ----
@@ -234,20 +293,23 @@ extern "C" {
     fn setpriority(que: i32, quien: u32, prisa: i32) -> i32;
 }
 
+/// Hace algo que crea hilos, y que no tengan prisa: la heredan de quien los crea, y la interfaz tiene más que nadie.
+fn sin_prisa<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    let hilo = || {
+        // SAFETY: solo cambia la prisa de este hilo
+        unsafe { setpriority(0, 0, 5) };
+        f()
+    };
+    std::thread::scope(|s| s.spawn(hilo).join()).ok()
+}
+
 /// Empieza a buscar en segundo plano desde una página. Hay que devolverlo con `dejaDeBuscar`.
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_busca(e: Env, _: Obj, libro: i64, que: Obj, desde: i32) -> i64 {
     let que = bytes(e, que);
     Arc::increment_strong_count(libro as *const Libro);
     let l = Arc::from_raw(libro as *const Libro);
-    // los hilos heredan la prisa de quien los crea, y la interfaz tiene más que nadie
-    let b = std::thread::scope(|s| {
-        s.spawn(|| {
-            setpriority(0, 0, 5);
-            Busqueda::nueva(l, &String::from_utf8_lossy(&que), desde.max(0) as usize, Arc::new(|| {}))
-        })
-        .join()
-    });
+    let b = sin_prisa(|| Busqueda::nueva(l, &String::from_utf8_lossy(&que), desde.max(0) as usize, Arc::new(|| {})));
     b.map_or(0, |b| Box::into_raw(Box::new(b)) as i64)
 }
 unsafe fn la<'a>(busqueda: i64) -> &'a Busqueda {

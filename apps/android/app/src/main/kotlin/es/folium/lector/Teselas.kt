@@ -7,8 +7,11 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.ln
 
-/** Un trozo de página a un tamaño: la página, su ancho en píxeles, la columna y la fila, y si tiene el papel oscuro. */
-data class Clave(val pagina: Int, val ancho: Int, val x: Int, val y: Int, val noche: Boolean)
+/** Un trozo de página a un tamaño: la página, su ancho en píxeles, la columna y la fila, si tiene el papel oscuro y cómo se mira. */
+data class Clave(val pagina: Int, val ancho: Int, val x: Int, val y: Int, val noche: Boolean, val mira: Mira = Mira())
+
+/** Una página entera en pequeño: lo que mide, en píxeles, si tiene el papel oscuro y cuántos cuartos de vuelta lleva. */
+data class Mini(val pagina: Int, val ancho: Int, val alto: Int, val noche: Boolean, val giro: Int)
 
 class Tesela(val clave: Clave, val mapa: Bitmap, val w: Int, val h: Int) {
     /** El último fotograma en que se ha visto. */
@@ -19,9 +22,12 @@ class Tesela(val clave: Clave, val mapa: Bitmap, val w: Int, val h: Int) {
  * Dibuja teselas en su propio hilo, primero las que se ven, y las guarda. El motor escribe en la memoria de cada bitmap y la tarjeta
  * gráfica la lee de ahí; los bitmaps que ya no hacen falta se vuelven a usar.
  *
- * [tope] son los bytes que pueden ocupar; [avisa] se llama desde el hilo de trabajo cada vez que acaba una.
+ * [tope] son los bytes que pueden ocupar; [avisa] se llama desde el hilo de trabajo cada vez que acaba una, y [hayMini], cada vez que
+ * acaba una página en pequeño.
  */
-class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private val tope: Long, private val avisa: () -> Unit) {
+class Teselas(
+    private val doc: Documento, val lado: Int, val alto: Int, private val tope: Long, private val hayMini: () -> Unit, private val avisa: () -> Unit,
+) {
     private val cerrojo = Object()
     private val senal = Motor.senal()
     private val leyendo = Motor.senal()
@@ -39,10 +45,13 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     private val libres = ArrayList<Bitmap>()
     private var bytes = 0L
     private var fotograma = 10L
-    private var luego: ((Long, Long) -> Boolean)? = null
+    private val luego = ArrayDeque<(Long, Long) -> Boolean>()
+    private val minis = ArrayList<Mini>()
+    private val enPequeno = LinkedHashMap<Mini, Bitmap>(16, 0.75f, true)
+    private var bytesMini = 0L
     private var fin = false
 
-    /** Se está haciendo lo de [luego]: si hace falta una tesela, que espere. */
+    /** Se está haciendo lo de [luego] o una página en pequeño: si hace falta una tesela, que espere. */
     private var entretenido = false
 
     init {
@@ -111,9 +120,18 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
 
     /** Algo que hacer cuando no haya teselas que dibujar. Si da falso porque se le ha interrumpido, se vuelve a intentar. */
     fun luego(f: (libro: Long, senal: Long) -> Boolean) = synchronized(cerrojo) {
-        luego = f
+        luego.addLast(f)
         cerrojo.notifyAll()
     }
+
+    /** Cambia las páginas en pequeño que hay que dibujar, que esperan a todo lo demás. */
+    fun pideMinis(v: List<Mini>) = synchronized(cerrojo) {
+        minis.clear()
+        v.filterTo(minis) { it !in enPequeno }
+        cerrojo.notifyAll()
+    }
+
+    fun mini(k: Mini): Bitmap? = synchronized(cerrojo) { enPequeno[k] }
 
     /** Hay que llamarlo antes de pintar cada fotograma: lo que se ha visto en los últimos no se toca. */
     fun empieza() = synchronized(cerrojo) { fotograma++ }
@@ -124,10 +142,10 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
 
     /**
      * Las teselas de una página que no son de ese ancho o de ese papel, para enseñar algo mientras se dibuja la buena: de menor a mayor,
-     * y a igual tamaño encima las del papel que toca.
+     * y a igual tamaño encima las del papel que toca. Solo las que se miran igual.
      */
-    fun otras(pagina: Int, ancho: Int, noche: Boolean): List<Tesela> = synchronized(cerrojo) {
-        hechas.values.filter { it.clave.pagina == pagina && (it.clave.ancho != ancho || it.clave.noche != noche) }
+    fun otras(pagina: Int, ancho: Int, noche: Boolean, mira: Mira): List<Tesela> = synchronized(cerrojo) {
+        hechas.values.filter { it.clave.pagina == pagina && (it.clave.ancho != ancho || it.clave.noche != noche) && it.clave.mira == mira }
             .onEach { it.visto = fotograma }.sortedWith(compareBy({ it.clave.ancho }, { it.clave.noche == noche }))
     }
 
@@ -135,7 +153,8 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     fun descansa() = synchronized(cerrojo) {
         if (fin) return@synchronized
         pedidos.clear()
-        luego = null
+        luego.clear()
+        minis.clear()
         Motor.pon(senal, true)
         Motor.pon(leyendo, true)
         for (m in libres) bytes -= m.allocationByteCount
@@ -188,15 +207,17 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
         while (true) {
             var tarea: ((Long, Long) -> Boolean)? = null
             var k: Clave? = null
+            var mini: Mini? = null
             var total = 0
             var mapa: Bitmap? = null
             var w = 0
             var h = 0
             synchronized(cerrojo) {
-                while (!fin && pedidos.isEmpty() && luego == null) cerrojo.wait()
+                while (!fin && pedidos.isEmpty() && luego.isEmpty() && minis.isEmpty()) cerrojo.wait()
                 if (fin) {
                     hechas.clear()
                     libres.clear()
+                    enPequeno.clear()
                     Motor.suelta(senal)
                     Motor.suelta(leyendo)
                     return
@@ -204,9 +225,9 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
                 Motor.pon(senal, false)
                 Motor.pon(leyendo, false)
                 if (pedidos.isEmpty()) {
-                    tarea = luego
+                    tarea = luego.removeFirstOrNull()
+                    if (tarea == null) mini = minis.removeAt(0)
                     entretenido = true
-                    luego = null
                 } else {
                     val c = pedidos.removeAt(0)
                     k = c
@@ -221,19 +242,23 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
                     }
                 }
             }
+            mini?.let {
+                hazMini(it)
+                continue
+            }
             val hecha = tarea?.let { t -> doc.con { t(it, senal) } } ?: true
             val c = k
             if (c == null) {
                 synchronized(cerrojo) {
                     entretenido = false
-                    if (!hecha && luego == null && pedidos.isNotEmpty()) luego = tarea
+                    if (!hecha && pedidos.isNotEmpty()) tarea?.let(luego::addFirst)
                 }
                 continue
             }
             val m = mapa
             val t0 = SystemClock.elapsedRealtime()
             val bien = m != null && doc.con {
-                Motor.dibuja(it, senal, leyendo, m, c.pagina, c.ancho.toDouble(), total.toDouble(), c.x.toLong() * lado, c.y.toLong() * alto, w, h, c.noche)
+                Motor.dibuja(it, senal, leyendo, m, c.pagina, c.ancho.toDouble(), total.toDouble(), c.x.toLong() * lado, c.y.toLong() * alto, w, h, c.noche, c.mira.giro, c.mira.x0, c.mira.y0, c.mira.x1, c.mira.y1)
             } == true
             if (m == null) Thread.sleep(200)
             // que la tarjeta gráfica la vaya cogiendo ya, y no al pintar
@@ -256,7 +281,35 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
         }
     }
 
+    private fun hazMini(k: Mini) {
+        val b = try {
+            Bitmap.createBitmap(k.ancho, k.alto, Bitmap.Config.ARGB_8888).also { it.setHasAlpha(false) }
+        } catch (e: OutOfMemoryError) {
+            null
+        }
+        val bien = b != null && doc.con { Motor.miniatura(it, senal, b, k.pagina, k.giro, k.ancho, k.alto, k.noche) } == true
+        synchronized(cerrojo) {
+            entretenido = false
+            if (bien) {
+                enPequeno.put(k, b!!)?.let { bytesMini -= it.allocationByteCount }
+                bytesMini += b.allocationByteCount
+                val v = enPequeno.values.iterator()
+                while (bytesMini > TOPE_MINIS && enPequeno.size > 1) {
+                    bytesMini -= v.next().allocationByteCount
+                    v.remove()
+                }
+            } else if (b != null && !fin && pedidos.isNotEmpty()) {
+                // se ha dejado por algo con más prisa
+                minis.add(0, k)
+            }
+        }
+        if (bien) hayMini()
+    }
+
     companion object {
+        /** Lo que pueden ocupar las páginas en pequeño. */
+        private const val TOPE_MINIS = 32L shl 20
+
         /** Cuántas teselas caben en [tope] bytes, dejando sitio para alguna de otro tamaño. */
         fun caben(tope: Long, lado: Int, alto: Int) = (tope / (lado * alto * 4L) - 4).coerceAtLeast(1).toInt()
     }

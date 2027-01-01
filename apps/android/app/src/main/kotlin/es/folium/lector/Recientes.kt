@@ -18,6 +18,14 @@ class Recientes(private val c: Context) {
         get() = ajustes.getBoolean("noche", false)
         set(v) = ajustes.edit().putBoolean("noche", v).apply()
 
+    /** Cómo se colocan las páginas de todos los documentos. */
+    var forma: Forma
+        get() = ajustes.run {
+            Forma(getBoolean("de_una", false), getBoolean("doble", false), getBoolean("portada", false), getBoolean("entera", false))
+        }
+        set(f) = ajustes.edit().putBoolean("de_una", f.deUna).putBoolean("doble", f.doble).putBoolean("portada", f.portada)
+            .putBoolean("entera", f.entera).apply()
+
     private fun lee(): List<Uno> = try {
         val a = JSONArray(ajustes.getString("recientes", "[]"))
         (0 until a.length()).map { i ->

@@ -19,6 +19,25 @@ class PlanoTest {
     }
 
     @Test
+    fun deDosEnDos() {
+        val m = floatArrayOf(100f, 100f, 100f, 200f, 100f, 100f, 100f, 100f)
+        val p = Plano.de(m, doble = true)
+        assertEquals(listOf(0..1, 2..3), (0 until p.filas).map(p::deFila))
+        // la fila es tan alta como la más alta
+        assertEquals(2 + Plano.HUECO, p.arriba(2), 1e-9)
+        assertEquals(p.arriba(2), p.arriba(3), 0.0)
+        assertEquals(1, p.alLado(0, 1.5))
+        assertEquals(0, p.alLado(0, 0.5))
+        val q = Plano.de(m, doble = true, portada = true)
+        assertEquals(listOf(0..0, 1..2, 3..3), (0 until q.filas).map(q::deFila))
+        // la portada va a la derecha, y la de después a la izquierda
+        assertEquals(1 + Plano.LOMO, q.izquierda(0), 0.0)
+        assertEquals(0.0, q.izquierda(1), 0.0)
+        assertEquals(3 + 2 * Plano.HUECO + 1, q.total, 1e-6)
+        assertEquals(1, q.en(1.5))
+    }
+
+    @Test
     fun medidasImposibles() {
         val p = Plano.de(floatArrayOf(0f, 0f, 100f, 100f))
         assertEquals(1.4142 + Plano.HUECO + 1, p.total, 1e-4)

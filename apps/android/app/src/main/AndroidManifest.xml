@@ -39,5 +39,12 @@
                 <data android:mimeType="application/x-pdf" />
             </intent-filter>
         </activity>
+
+        <!-- lo que se comparte y no se puede prestar tal cual: una copia, que solo lee quien la recibe -->
+        <provider
+            android:name=".Prestamos"
+            android:authorities="es.folium.lector.prestado"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
