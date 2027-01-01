@@ -1,20 +1,8 @@
 //! Imágenes que dependen de dónde se dibujan, en documentos hechos aquí mismo.
-use folium_core::data::abrir;
-use folium_core::doc::Doc;
+mod comun;
+use comun::{abre, flujo};
 use folium_core::hoja::{Formato, Hoja};
 
-fn abre(nombre: &str, objetos: &[&str]) -> Doc {
-    let mut d = String::from("%PDF-1.4\n");
-    for (i, o) in objetos.iter().enumerate() {
-        d += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
-    }
-    d += "trailer<</Root 1 0 R>>\n";
-    let f = std::env::temp_dir().join(format!("folium-{nombre}-{}.pdf", std::process::id()));
-    std::fs::write(&f, d).unwrap();
-    let doc = Doc::open(abrir(&f).unwrap(), b"").unwrap();
-    let _ = std::fs::remove_file(&f);
-    doc
-}
 /// El color del centro de cada página de un documento con estos objetos (desde el 1).
 fn centros(nombre: &str, objetos: &[&str]) -> Vec<[u8; 3]> {
     let doc = abre(nombre, objetos);
@@ -26,9 +14,6 @@ fn centros(nombre: &str, objetos: &[&str]) -> Vec<[u8; 3]> {
             [b[p], b[p + 1], b[p + 2]]
         })
         .collect()
-}
-fn flujo(dic: &str, s: &str) -> String {
-    format!("<<{dic}/Length {}>>stream\n{s}\nendstream", s.len())
 }
 const ROJO: &str = "/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/ASCIIHexDecode";
 

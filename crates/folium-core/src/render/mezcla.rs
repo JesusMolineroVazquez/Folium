@@ -7,8 +7,9 @@ pub(super) enum Fuente<'a> {
     Capa(&'a Capa),
 }
 
-/// Pone `src` sobre `capa` en la fila `y`, desde `x`, con la cobertura `cov`.
-pub(super) fn compon(capa: &mut Capa, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32, bm: Mezcla) {
+/// Pone `src` sobre `capa` en la fila `y`, desde `x`, con la cobertura `cov`, que ya lleva el recorte `rec`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32, bm: Mezcla) {
     let i = (y - capa.r.y0) as usize * capa.r.w() + (x - capa.r.x0) as usize;
     let n = cov.len();
     if capa.ko {
@@ -26,6 +27,11 @@ pub(super) fn compon(capa: &mut Capa, y: i32, x: i32, cov: &[f32], src: &Fuente,
             *f += s * (1.0 - *f);
         }
     }
+    if let (Fuente::Solido(c), Mezcla::Normal, false, Some(v)) = (src, bm, rec.suave, &mut capa.juntas) {
+        junta(&mut capa.px[i..i + n], &mut v[i..i + n], cov, c, alfa);
+        return;
+    }
+    capa.olvida(i, n);
     let px = &mut capa.px[i..i + n];
     if bm == Mezcla::Normal {
         match src {
@@ -82,6 +88,41 @@ pub(super) fn compon(capa: &mut Capa, y: i32, x: i32, cov: &[f32], src: &Fuente,
             p[t] += (c[t] - p[t]) * a;
         }
         p[3] += (1.0 - p[3]) * a;
+    }
+}
+
+/// Un color liso sobre lo que haya. Si en un punto cabe al lado de lo último que se pintó y es del mismo color, va a su lado y no
+/// encima: así, entre dos formas pegadas no se ve lo de debajo.
+fn junta(px: &mut [Px], v: &mut [Junta], cov: &[f32], c: &Rgb, alfa: f32) {
+    let s = [c[0], c[1], c[2], 1.0];
+    for ((p, v), k) in px.chunks_mut(8).zip(v.chunks_mut(8)).zip(cov.chunks(8)) {
+        // casi todo es de dentro o de fuera del todo
+        if k.iter().fold(true, |b, k| b & (*k == 0.0)) {
+            continue;
+        }
+        if k.iter().fold(true, |b, k| b & (*k == 1.0)) {
+            v.fill(Junta { antes: s, color: *c, parte: 1.0 });
+            for p in p {
+                for t in 0..4 {
+                    p[t] += (s[t] - p[t]) * alfa;
+                }
+            }
+            continue;
+        }
+        for ((p, j), &k) in p.iter_mut().zip(v).zip(k) {
+            if k <= 0.0 {
+                continue;
+            }
+            if j.parte > 0.0 && j.parte + k <= 1.001 && j.color == *c {
+                j.parte += k;
+            } else {
+                *j = Junta { antes: *p, color: *c, parte: k };
+            }
+            let a = k * alfa;
+            for t in 0..4 {
+                p[t] += (s[t] - j.antes[t]) * a;
+            }
+        }
     }
 }
 

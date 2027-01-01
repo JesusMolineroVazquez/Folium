@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod cadena;
 mod capa;
 mod fino;
 mod glifos;
@@ -22,7 +23,7 @@ mod recorte;
 mod repetido;
 mod tinta;
 
-use capa::{Capa, Px, a_bytes, copia};
+use capa::{Capa, Junta, Px, a_bytes, copia};
 use glifos::{ClaveGlifo, CobGlifo};
 use imagen::{aislada, enorme, tramo_dentro};
 use mezcla::{Fuente, compon};
@@ -210,6 +211,8 @@ struct Pintor<'a> {
     segs: Vec<crate::path::Seg>,
     bits: Vec<u64>,
     libres: Vec<Vec<Px>>,
+    /// La memoria para las de `Capa`.
+    juntas: Vec<Junta>,
     /// Los últimos glifos que ha puesto este hilo.
     mios: Vec<Option<(ClaveGlifo, Arc<CobGlifo>)>>,
     fila: Vec<f32>,
@@ -231,13 +234,13 @@ struct Pintor<'a> {
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], juntas: vec![], mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
     }
     fn capa(&mut self, r: IRect) -> Capa {
         let mut px = self.libres.pop().unwrap_or_default();
         px.clear();
         px.resize(r.area(), [0.0; 4]);
-        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![], medios: 0 }
+        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![], juntas: None, medios: 0 }
     }
     fn suelta(&mut self, c: Capa) {
         self.medios += c.medios;
@@ -252,30 +255,35 @@ impl<'a> Pintor<'a> {
     fn lista(&mut self, l: &Lista, m: &M, base: &Recorte, capa: &mut Capa) {
         if self.baldosa != usize::MAX && l.items.len() > 2048 {
             if let Some(v) = self.cx.indices.get(&(l.id, clave_m(m))) {
-                self.lista_indices(l, &v[self.baldosa], m, base, capa);
+                self.elementos(l, v[self.baldosa].iter().copied(), m, base, capa);
                 return;
             }
         }
-        let cx = self.cx;
-        let mut clips: Vec<(u32, Recorte)> = vec![];
-        let de = l.items.iter().rposition(|i| tapa(l, i, m, base)).unwrap_or(0);
-        for n in 0..l.items.len() - de {
-            if freno::para(cx.cancela) {
-                return;
-            }
-            self.item(l, (de + n) as u32, m, base, capa, &mut clips);
-        }
-        capa.vuelca();
+        self.elementos(l, 0..l.items.len() as u32, m, base, capa);
     }
-    fn lista_indices(&mut self, l: &Lista, v: &[u32], m: &M, base: &Recorte, capa: &mut Capa) {
+    /// Pinta los elementos de `v`, que van en orden.
+    fn elementos(&mut self, l: &Lista, v: impl ExactSizeIterator<Item = u32> + DoubleEndedIterator + Clone, m: &M, base: &Recorte, capa: &mut Capa) {
         let cx = self.cx;
         let mut clips: Vec<(u32, Recorte)> = vec![];
-        let de = v.iter().rposition(|i| tapa(l, &l.items[*i as usize], m, base)).unwrap_or(0);
-        for &i in &v[de..] {
+        let de = v.clone().rposition(|i| tapa(l, &l.items[i as usize], m, base)).unwrap_or(0);
+        let mut v = v.skip(de);
+        // hasta aquí ya se ha mirado si hay una cadena de recortes
+        let mut mirado = 0;
+        while let Some(i) = v.clone().next() {
             if freno::para(cx.cancela) {
                 return;
             }
+            if mirado == 0 && l.items[i as usize].clip != 0 {
+                let (n, hecha) = self.cadena(l, v.clone(), m, base, capa, &mut clips);
+                if hecha {
+                    v.nth(n - 1);
+                    continue;
+                }
+                mirado = n;
+            }
+            mirado = mirado.saturating_sub(1);
             self.item(l, i, m, base, capa, &mut clips);
+            v.next();
         }
         capa.vuelca();
     }
@@ -317,7 +325,7 @@ impl<'a> Pintor<'a> {
                     }
                     let q = q.corta(&rec.r);
                     if !q.vacio() {
-                        let rec = Recorte { r: q, ir: rec.ir, m: rec.m };
+                        let rec = Recorte { r: q, ..rec };
                         self.pinta_rect(&rec, r, &l.tintas[*tinta as usize], m, est, capa);
                     }
                     return;
@@ -340,7 +348,7 @@ impl<'a> Pintor<'a> {
                         }
                         let q = q.corta(&rec.r);
                         if !q.vacio() {
-                            let rec = Recorte { r: q, ir: rec.ir, m: rec.m };
+                            let rec = Recorte { r: q, ..rec };
                             self.pinta_rect(&rec, r, &l.tintas[*tinta as usize], m, est, capa);
                         }
                         return;
@@ -377,7 +385,7 @@ impl<'a> Pintor<'a> {
                     return;
                 }
                 let entera = rec.m.is_none() && rec.r.x0 <= r.x0 as f64 && rec.r.y0 <= r.y0 as f64 && rec.r.x1 >= r.x1 as f64 && rec.r.y1 >= r.y1 as f64;
-                if entera && est.llano() && !capa.ko && capa.forma.is_none() && im.alfa.is_none() && self.directa(&im, &mt, lados, r, capa) {
+                if entera && est.llano() && !capa.ko && capa.forma.is_none() && capa.juntas.is_none() && im.alfa.is_none() && self.directa(&im, &mt, lados, r, capa) {
                     return;
                 }
                 let mut tmp = self.capa(r);

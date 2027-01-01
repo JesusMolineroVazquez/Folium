@@ -8,6 +8,8 @@ pub(super) struct Recorte {
     pub(super) r: Rect,
     pub(super) ir: IRect,
     pub(super) m: Option<Rc<Masc>>,
+    /// Lleva dentro una máscara blanda: lo que deja pasar ya no es la parte del píxel que se ocupa.
+    pub(super) suave: bool,
 }
 
 #[derive(Clone)]
@@ -18,9 +20,21 @@ pub(super) struct Masc {
     pub(super) f: Vec<[i32; 4]>,
 }
 
+impl Masc {
+    pub(super) fn de(r: IRect, d: Vec<f32>) -> Masc {
+        let f = d.chunks_exact(r.w().max(1)).map(|c| {
+            let Some(a) = c.iter().position(|v| *v > 0.0) else { return [0; 4] };
+            let b = c.iter().rposition(|v| *v > 0.0).unwrap() + 1;
+            let (p, q) = llena(&c[a..b]);
+            [a, b, a + p, a + q].map(|x| x as i32)
+        });
+        Masc { r, f: f.collect(), d }
+    }
+}
+
 impl Recorte {
     pub(super) fn de(r: IRect) -> Recorte {
-        Recorte { r: r.f(), ir: r, m: None }
+        Recorte { r: r.f(), ir: r, m: None, suave: false }
     }
     /// Multiplica `c`, que empieza en (x, y), por el recorte.
     #[inline]
@@ -112,7 +126,7 @@ impl<'a> Pintor<'a> {
         r
     }
     pub(super) fn recorta(&mut self, a: Recorte, n: &Nodo, m: &M) -> Recorte {
-        let vacio = Recorte { r: Rect::NADA, ir: IRect::NADA, m: None };
+        let vacio = Recorte { r: Rect::NADA, ir: IRect::NADA, m: None, suave: false };
         let c = n.caja.con(m);
         if c.vacio() {
             return vacio;
@@ -125,7 +139,7 @@ impl<'a> Pintor<'a> {
                 if q.vacio() || q.w() <= 0.0 || q.h() <= 0.0 {
                     return vacio;
                 }
-                return Recorte { ir: a.ir.corta(&q.enteros()), r: q, m: a.m };
+                return Recorte { ir: a.ir.corta(&q.enteros()), r: q, ..a };
             }
             Clip::Rect(r) => {
                 tmp = Path::rect(r);
@@ -152,7 +166,7 @@ impl<'a> Pintor<'a> {
                     f.push([0; 4]);
                 }
             }
-            return Recorte { r: a.r, ir, m: Some(Rc::new(Masc { r: ir, d, f })) };
+            return Recorte { ir, m: Some(Rc::new(Masc { r: ir, d, f })), ..a };
         };
         // sobre la que había: solo cambia lo que el trazado nuevo no cubre entero
         let mut k = Rc::try_unwrap(rc).unwrap_or_else(|rc| (*rc).clone());
@@ -187,7 +201,7 @@ impl<'a> Pintor<'a> {
             let (la, lb) = (la.max(ola), lb.min(olb));
             k.f[j] = [a, b, la.min(lb.max(la)), lb.max(la)];
         }
-        Recorte { r: a.r, ir, m: Some(Rc::new(k)) }
+        Recorte { ir, m: Some(Rc::new(k)), r: a.r, suave: a.suave }
     }
     /// Multiplica el recorte por una máscara blanda.
     pub(super) fn con_mascara(&mut self, rec: &Recorte, ms: &Mascara, m: &M, r: IRect) -> Recorte {
@@ -240,6 +254,6 @@ impl<'a> Pintor<'a> {
                 None => d.extend_from_slice(f),
             }
         }
-        Recorte { r: rec.r, ir: r, m: Some(Rc::new(Masc { r, d, f: vec![] })) }
+        Recorte { r: rec.r, ir: r, m: Some(Rc::new(Masc { r, d, f: vec![] })), suave: true }
     }
 }

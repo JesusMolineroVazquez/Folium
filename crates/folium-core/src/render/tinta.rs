@@ -54,7 +54,7 @@ impl<'a> Pintor<'a> {
             _ => return false,
         };
         let Tinta::Color(c) = &l.tintas[tinta as usize] else { return false };
-        if k.f.is_empty() || !est.llano() || capa.ko || capa.forma.is_some() || !m.recta() {
+        if k.f.is_empty() || !est.llano() || capa.ko || capa.forma.is_some() || capa.juntas.is_some() || !m.recta() {
             return false;
         }
         let Some(q) = qr else { return false };
@@ -117,7 +117,7 @@ impl<'a> Pintor<'a> {
                 fila.clear();
                 fila.extend_from_slice(c);
                 rec.aplica(y, x, &mut fila);
-                compon(capa, y, x, &fila, src, est.alfa * opac, est.mezcla);
+                compon(capa, rec, y, x, &fila, src, est.alfa * opac, est.mezcla);
             }
             s.fila = fila;
         };
@@ -150,7 +150,7 @@ impl<'a> Pintor<'a> {
             return;
         }
         if let Tinta::Color(c) = t {
-            if rec.m.is_none() && est.llano() && !capa.ko && capa.forma.is_none() {
+            if rec.m.is_none() && est.llano() && !capa.ko && capa.forma.is_none() && capa.juntas.is_none() {
                 let s = [c[0], c[1], c[2], 1.0];
                 let w = capa.r.w();
                 let ix0 = (rec.r.x0.ceil() as i32).clamp(r.x0, r.x1);
@@ -227,7 +227,7 @@ impl<'a> Pintor<'a> {
             fila.clear();
             fila.resize(r.w(), 1.0);
             rec.aplica(y, r.x0, &mut fila);
-            compon(capa, y, r.x0, &fila, &src, est.alfa, est.mezcla);
+            compon(capa, rec, y, r.x0, &fila, &src, est.alfa, est.mezcla);
         }
         self.fila = fila;
         if let Some(c) = tmp {
@@ -246,7 +246,7 @@ impl<'a> Pintor<'a> {
             fila.clear();
             fila.resize(r.w(), 1.0);
             rec.aplica(y, r.x0, &mut fila);
-            compon(capa, y, r.x0, &fila, &src, alfa, bm);
+            compon(capa, rec, y, r.x0, &fila, &src, alfa, bm);
         }
         self.fila = fila;
     }

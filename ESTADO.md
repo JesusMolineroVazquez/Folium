@@ -12,7 +12,7 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
 - Documentos de internet, la lista fija de PDF Arena: 2421 de 2425 páginas (la 0.1.1, 2383). Las otras cuatro: bordes
   de rectángulos que tapan un píxel a medias (0760925, 1861254) y un «1» de una fuente de repuesto (7032068, dos páginas).
 - «Monstruos», diferencia a 1008 px (0 es idéntico): firmamento 0,05, enigma 0,06, helipuerto 0,25, infinito 0,34, ovillo 0,39,
-  fractal 0,73, guiones 0,64, babel 0,9 y 1,5, oráculo 1,3, gigapixel 0,18, cebolla 2,0. Tardan entre 0,05 y 30 s; el
+  fractal 0,73, guiones 0,03, babel 0,9 y 1,5, oráculo 1,3, gigapixel 0,18, cebolla 0,12. Tardan entre 0,05 y 30 s; el
   abismo, 3 (la 0.1.1, 8).
 - Fluidez: pasar página 4,7 ms de mediana, abrir 10,4 ms, ampliar a 4000 px 26,8 ms.
 - Buscar, seleccionar y copiar texto en las dos aplicaciones. El texto se ha comparado con el de Chrome en 2105 PDFs: coincide en
@@ -34,7 +34,7 @@ faltan los documentos que PDF Arena no enseña.
 1. Índice y enlaces, en las dos aplicaciones.
 2. Probar la 0.2.0 en un teléfono de verdad con los documentos más pesados.
 3. Instalador de Windows.
-4. Si se quiere apurar: los bordes de cebolla (piden muchos puntos por píxel y es lenta) y el tiempo del abismo: 1,7 s de
+4. Si se quiere apurar: babel y oráculo, los dos «monstruos» que más se alejan, y el tiempo del abismo: 1,7 s de
    lectura (casi todo, poner en la lista 15 millones de letras y 20 de puntos) y 1,3 de dibujo (los rectángulos del último nivel).
 5. En Android, al llegar a la fase de interfaz: los hilos de dibujo ahora se reutilizan (`pool.rs`) y se quedan con la prioridad de
    quien los creó, así que los de la búsqueda (más baja) y los de las teselas se pueden mezclar. Comprobarlo en el teléfono.
