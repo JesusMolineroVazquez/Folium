@@ -10,6 +10,7 @@ pub mod freno;
 mod geom;
 mod path;
 mod pool;
+mod procesador;
 mod rapido;
 mod raster;
 

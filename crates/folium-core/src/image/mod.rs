@@ -394,7 +394,7 @@ impl Ref {
         if copia {
             // en paralelo, por bloques de filas
             let sal = Salida::new(w, h, red, self, &cs, nc, bpc);
-            let mut r = sal.todo(&datos, paso);
+            let mut r = sal.todo(datos, paso);
             if alfa_dentro.is_some() {
                 r.1 = alfa_dentro;
             }
@@ -415,19 +415,24 @@ impl Ref {
     }
 }
 
+/// Deshace la mezcla con el color `m` con la que venía ya la imagen (11.6.5.3).
 fn quita_matte(im: &mut Imagen, a: &Plano, m: [f32; 3]) {
     if a.w != im.w || a.h != im.h {
         return;
     }
-    let n = im.n;
-    for (p, a) in im.px.chunks_exact_mut(n).zip(&a.px) {
-        if *a == 0 {
+    let (n, bloque) = (im.n, a.px.len().div_ceil(4 * crate::freno::hilos()).max(1 << 14));
+    let hilos = if a.px.len() > 100_000 { crate::freno::hilos() } else { 1 };
+    crate::pool::reparte(hilos, im.px.chunks_mut(bloque * n).zip(a.px.chunks(bloque)).collect(), |(p, a)| if n == 1 { sin_matte::<1>(p, a, &m) } else { sin_matte::<3>(p, a, &m) });
+}
+fn sin_matte<const N: usize>(px: &mut [u8], a: &[u8], m: &[f32; 3]) {
+    for (p, a) in px.as_chunks_mut::<N>().0.iter_mut().zip(a) {
+        if *a == 0 || *a == 255 {
             continue;
         }
         let k = 255.0 / *a as f32;
-        for i in 0..n {
+        for i in 0..N {
             let m = m[i] * 255.0;
-            p[i] = (m + (p[i] as f32 - m) * k).round().clamp(0.0, 255.0) as u8;
+            p[i] = crate::color::byte(m + (p[i] as f32 - m) * k);
         }
     }
 }
