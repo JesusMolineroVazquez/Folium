@@ -170,7 +170,7 @@ fn umbrales() -> &'static Umbrales {
             u.desde[i] = f32::from_bits(b);
         }
         for (k, c) in u.cerca.iter_mut().enumerate() {
-            *c = u.desde[..256].partition_point(|d| *d <= k as f32 / 4096.0) as u8 - 1;
+            *c = (u.desde[..256].partition_point(|d| *d <= k as f32 / 4096.0) - 1) as u8;
         }
         u
     })
