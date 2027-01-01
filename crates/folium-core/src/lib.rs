@@ -1,5 +1,6 @@
 //! Folium: motor de PDF propio, sin dependencias.
 pub mod cache;
+mod capas;
 pub mod color;
 pub mod crypt;
 pub mod data;
