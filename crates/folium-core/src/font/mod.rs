@@ -12,6 +12,7 @@ mod cmap;
 mod compuesta;
 mod encoding;
 pub(crate) mod formas;
+mod programa;
 mod repuesto;
 mod simple;
 mod sistema;
@@ -21,7 +22,7 @@ mod type1;
 use cff::Cff;
 use cmap::CMap;
 use encoding as cod;
-use repuesto::{Familia, NO_SIMBOLICA, SIMBOLICA, de_casa, descriptor, familia, por_nombre, sin_prefijo};
+use repuesto::{Familia, NO_SIMBOLICA, SIMBOLICA, de_casa, descriptor, familia, pelado, por_nombre, sin_prefijo, suplente};
 use truetype::TrueType;
 use type1::Type1;
 
@@ -59,7 +60,11 @@ pub enum Prog {
     Tt(TrueType),
     Cff(Cff),
     T1(Type1),
+    /// Una de la norma y, para las letras que no tiene, una de casa: sus glifos van a partir de `OTRA`.
+    Dos(Box<(Cff, TrueType)>),
 }
+/// Más glifos de los que caben en una fuente.
+const OTRA: u32 = 1 << 20;
 impl Prog {
     /// Reconoce el formato por lo que hay dentro, no por la clave con que venía.
     pub fn new(d: Vec<u8>, indice: usize) -> Option<Prog> {
@@ -91,6 +96,11 @@ impl Prog {
         match self {
             Prog::Nada => (Path::default(), None),
             Prog::Tt(t) => (t.contorno(g), t.ancho(g)),
+            Prog::Dos(d) if g >= OTRA => (d.1.contorno(g - OTRA), d.1.ancho(g - OTRA)),
+            Prog::Dos(d) => {
+                let (p, a) = d.0.contorno(g);
+                (p, Some(a))
+            }
             Prog::Cff(c) => {
                 let (p, a) = c.contorno(g);
                 (p, Some(a))

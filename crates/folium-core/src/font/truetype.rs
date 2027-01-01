@@ -1,4 +1,5 @@
 //! Fuentes TrueType y el envoltorio de OpenType: tablas, `cmap`, `post` y contornos de `glyf`.
+use super::programa::{self, Programa, Zona};
 use crate::path::Path;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -30,6 +31,24 @@ pub struct TrueType {
     /// Subtablas de `cmap`: plataforma, codificación y dónde empieza.
     pub cmaps: Vec<(u16, u16, usize)>,
     nombres: std::sync::OnceLock<HashMap<Vec<u8>, u32>>,
+    /// Solo en las que sin sus programas salen con los trazos descolocados.
+    programa: std::sync::OnceLock<Option<Programa>>,
+}
+/// Un glifo sin componer, tal como viene.
+struct Suelto<'a> {
+    marcas: Vec<u8>,
+    xs: Vec<i32>,
+    ys: Vec<i32>,
+    fines: Vec<usize>,
+    prog: &'a [u8],
+}
+/// Un componente de un glifo: cuál es, cómo se coloca y con qué marcas.
+struct Pieza {
+    glifo: usize,
+    marcas: usize,
+    /// El desplazamiento, o los dos puntos que hay que juntar.
+    a: (i32, i32),
+    m: [f64; 4],
 }
 
 /// ¿Es un fichero sfnt? Devuelve dónde empieza la fuente pedida (las colecciones llevan varias).
@@ -76,7 +95,7 @@ impl TrueType {
             d.truncate(util);
             d.shrink_to_fit();
         }
-        let mut f = TrueType { d, tablas, upem: 1000.0, n: 0, loca_largo: false, n_hm: 0, cmaps: vec![], nombres: Default::default() };
+        let mut f = TrueType { d, tablas, upem: 1000.0, n: 0, loca_largo: false, n_hm: 0, cmaps: vec![], nombres: Default::default(), programa: Default::default() };
         let head = f.t(b"head").to_vec();
         if head.len() >= 52 {
             f.upem = u16_(&head, 18) as f64;
@@ -330,12 +349,91 @@ impl TrueType {
     pub fn contorno(&self, g: u32) -> Path {
         let mut p = Path::default();
         let mut cuantos = 0;
-        self.glifo(g as usize, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, &mut cuantos, &mut p);
-        let k = 1.0 / self.upem;
+        let mut k = 1.0 / self.upem;
+        match self.programa().and_then(|q| self.colocado(q, g as usize, 0, &mut cuantos)) {
+            Some((z, _)) => {
+                k /= programa::U as f64;
+                traza(&z.fines, z.cur.len(), |i| z.curva[i], |i| (z.cur[i][0] as f64, z.cur[i][1] as f64), &mut p);
+            }
+            None => self.glifo(g as usize, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, &mut 0, &mut p),
+        }
         for q in &mut p.p {
             *q = (q.0 * k, q.1 * k);
         }
         p
+    }
+    fn programa(&self) -> Option<&Programa> {
+        let f = self.t(b"fpgm");
+        if f.len() < programa::ENORME {
+            return None;
+        }
+        self.programa.get_or_init(|| Programa::new(f, self.t(b"prep"), self.t(b"cvt "), self.t(b"maxp"), self.upem)).as_ref()
+    }
+    /// Los puntos de un glifo donde los deja su programa, y los cuatro que llevan sus medidas.
+    fn colocado(&self, q: &Programa, g: usize, prof: usize, cuantos: &mut usize) -> Option<(Zona, [[i32; 2]; 4])> {
+        *cuantos += 1;
+        if prof > 8 || *cuantos > 512 {
+            return None;
+        }
+        let Some(d) = self.trozo(g) else { return Some(Default::default()) };
+        let h = self.t(b"hmtx");
+        let (ancho, izq) = if self.n_hm == 0 { (0, 0) } else { (u16_(h, 4 * g.min(self.n_hm - 1)) as i32, if g < self.n_hm { i16_(h, 4 * g + 2) } else { i16_(h, 4 * self.n_hm + 2 * (g - self.n_hm)) }) };
+        let x = (i16_(d, 2) - izq) * programa::U;
+        let mut medidas = [[x, 0], [x + ancho * programa::U, 0], [0, 0], [0, 0]];
+        let nc = i16_(d, 0);
+        let (mut z, prog);
+        if nc >= 0 {
+            let s = suelto(d, nc as usize)?;
+            z = Zona::default();
+            z.fines = s.fines;
+            for (i, m) in s.marcas.iter().enumerate() {
+                z.punto([s.xs[i] * programa::U, s.ys[i] * programa::U], m & 1 != 0);
+            }
+            prog = s.prog;
+        } else {
+            z = Zona::default();
+            let (v, fin) = piezas(d);
+            for c in &v {
+                let (s, suyas) = self.colocado(q, c.glifo, prof + 1, cuantos)?;
+                let por = |p: [i32; 2]| {
+                    let (x, y) = (p[0] as f64, p[1] as f64);
+                    [(x * c.m[0] + y * c.m[2]).round() as i32, (x * c.m[1] + y * c.m[3]).round() as i32]
+                };
+                let v = if c.marcas & 2 != 0 {
+                    let (fx, fy) = c.escala();
+                    [(c.a.0 as f64 * fx * programa::U as f64).round() as i32, (c.a.1 as f64 * fy * programa::U as f64).round() as i32]
+                } else {
+                    let (a, b) = (*z.cur.get(c.a.0 as usize)?, por(*s.cur.get(c.a.1 as usize)?));
+                    [a[0] - b[0], a[1] - b[1]]
+                };
+                let n = z.cur.len();
+                if n + s.cur.len() > 1 << 16 {
+                    return None;
+                }
+                z.fines.extend(s.fines.iter().map(|f| f + n));
+                for (p, c) in s.cur.iter().zip(&s.curva) {
+                    let p = por(*p);
+                    z.punto([p[0].wrapping_add(v[0]), p[1].wrapping_add(v[1])], *c);
+                }
+                if c.marcas & 0x200 != 0 {
+                    medidas = suyas;
+                }
+            }
+            prog = if v.last().is_some_and(|c| c.marcas & 0x100 != 0) { d.get(fin + 2..).map_or(&[][..], |x| &x[..x.len().min(u16_(d, fin))]) } else { &[] };
+        }
+        if !prog.is_empty() {
+            for m in medidas {
+                z.punto(m, true);
+            }
+            if !q.ejecuta(prog, &mut z) {
+                return None;
+            }
+            let n = z.cur.len() - 4;
+            medidas.copy_from_slice(&z.cur[n..]);
+            z.cur.truncate(n);
+            z.curva.truncate(n);
+        }
+        Some((z, medidas))
     }
     fn glifo(&self, g: usize, m: [f64; 6], prof: usize, cuantos: &mut usize, out: &mut Path) {
         *cuantos += 1;
@@ -345,150 +443,168 @@ impl TrueType {
         let Some(d) = self.trozo(g) else { return };
         let nc = i16_(d, 0);
         if nc < 0 {
-            let mut p = 10;
-            loop {
-                if p + 4 > d.len() {
-                    return;
-                }
-                let (fl, gi) = (u16_(d, p), u16_(d, p + 2));
-                p += 4;
-                let (a1, a2);
-                if fl & 1 != 0 {
-                    (a1, a2) = (i16_(d, p), i16_(d, p + 2));
-                    p += 4;
-                } else {
-                    (a1, a2) = (u8_(d, p) as u8 as i8 as i32, u8_(d, p + 1) as u8 as i8 as i32);
-                    p += 2;
-                }
-                let f = |p: usize| i16_(d, p) as f64 / 16384.0;
-                let mut c = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-                if fl & 8 != 0 {
-                    c[0] = f(p);
-                    c[3] = c[0];
-                    p += 2;
-                } else if fl & 0x40 != 0 {
-                    (c[0], c[3]) = (f(p), f(p + 2));
-                    p += 4;
-                } else if fl & 0x80 != 0 {
-                    (c[0], c[1], c[2], c[3]) = (f(p), f(p + 2), f(p + 4), f(p + 6));
-                    p += 8;
-                }
-                if fl & 2 != 0 {
-                    (c[4], c[5]) = (a1 as f64, a2 as f64);
-                    if fl & 0x800 != 0 {
-                        c[4] *= c[0].hypot(c[1]);
-                        c[5] *= c[2].hypot(c[3]);
-                    }
-                }
+            for p in piezas(d).0 {
+                let c = p.m;
+                let (fx, fy) = p.escala();
+                let t = if p.marcas & 2 != 0 { (p.a.0 as f64 * fx, p.a.1 as f64 * fy) } else { (0.0, 0.0) };
                 let mm = [
                     c[0] * m[0] + c[1] * m[2],
                     c[0] * m[1] + c[1] * m[3],
                     c[2] * m[0] + c[3] * m[2],
                     c[2] * m[1] + c[3] * m[3],
-                    c[4] * m[0] + c[5] * m[2] + m[4],
-                    c[4] * m[1] + c[5] * m[3] + m[5],
+                    t.0 * m[0] + t.1 * m[2] + m[4],
+                    t.0 * m[1] + t.1 * m[3] + m[5],
                 ];
-                self.glifo(gi, mm, prof + 1, cuantos, out);
-                if fl & 0x20 == 0 {
-                    return;
-                }
+                self.glifo(p.glifo, mm, prof + 1, cuantos, out);
             }
-        }
-        let nc = nc as usize;
-        if nc == 0 {
             return;
         }
-        let np = u16_(d, 10 + 2 * (nc - 1)) + 1;
-        let mut p = 10 + 2 * nc;
-        p += 2 + u16_(d, p);
-        if p >= d.len() || np > 8 * d.len() {
-            return;
-        }
-        let mut fl = Vec::with_capacity(np);
-        while fl.len() < np {
-            let Some(&f) = d.get(p) else { return };
-            p += 1;
-            fl.push(f);
-            if f & 8 != 0 {
-                let r = u8_(d, p);
-                p += 1;
-                for _ in 0..r {
-                    if fl.len() < np {
-                        fl.push(f);
-                    }
-                }
-            }
-        }
-        let mut lee = |corto: u8, igual: u8| {
-            let mut v = 0i32;
-            let mut r = Vec::with_capacity(np);
-            for &f in &fl {
-                if f & corto != 0 {
-                    let x = u8_(d, p) as i32;
-                    p += 1;
-                    v += if f & igual != 0 { x } else { -x };
-                } else if f & igual == 0 {
-                    v += i16_(d, p);
-                    p += 2;
-                }
-                r.push(v);
-            }
-            r
-        };
-        let xs = lee(2, 16);
-        let ys = lee(4, 32);
+        let Some(s) = suelto(d, nc as usize) else { return };
         let pt = |i: usize| {
-            let (x, y) = (xs[i] as f64, ys[i] as f64);
+            let (x, y) = (s.xs[i] as f64, s.ys[i] as f64);
             (x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5])
         };
-        let med = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-        let mut ini = 0;
-        for c in 0..nc {
-            let fin = u16_(d, 10 + 2 * c);
-            if fin < ini || fin >= np {
-                continue;
-            }
-            let n = fin - ini + 1;
-            let en = |k: usize| ini + k % n;
-            if n >= 2 {
-                let dentro = |i: usize| fl[i] & 1 != 0;
-                // arranca en un punto de la curva, o en la mitad entre dos de control
-                let (s, p0) = match (0..n).find(|k| dentro(ini + k)) {
-                    Some(k) => (k + 1, pt(ini + k)),
-                    None => (1, med(pt(ini), pt(en(1)))),
-                };
-                let total = if (0..n).any(|k| dentro(ini + k)) { n - 1 } else { n };
-                out.mueve(p0.0, p0.1);
-                let mut act = p0;
-                let mut ctrl: Option<(f64, f64)> = None;
-                let cuad = |out: &mut Path, a: (f64, f64), c: (f64, f64), b: (f64, f64)| {
-                    let f = |a: f64, c: f64| a + (c - a) * (2.0 / 3.0);
-                    out.curva((f(a.0, c.0), f(a.1, c.1)), (f(b.0, c.0), f(b.1, c.1)), b);
-                };
-                for k in 0..total {
-                    let i = en(s + k);
-                    let q = pt(i);
-                    if dentro(i) {
-                        match ctrl.take() {
-                            Some(c) => cuad(out, act, c, q),
-                            None => out.linea(q.0, q.1),
-                        }
-                        act = q;
-                    } else {
-                        if let Some(c) = ctrl {
-                            let m = med(c, q);
-                            cuad(out, act, c, m);
-                            act = m;
-                        }
-                        ctrl = Some(q);
-                    }
-                }
-                if let Some(c) = ctrl {
-                    cuad(out, act, c, p0);
-                }
-                out.cierra();
-            }
-            ini = fin + 1;
+        traza(&s.fines, s.marcas.len(), |i| s.marcas[i] & 1 != 0, pt, out);
+    }
+}
+impl Pieza {
+    /// Lo que se estira también el desplazamiento, si lo pide.
+    fn escala(&self) -> (f64, f64) {
+        if self.marcas & 0x800 != 0 { (self.m[0].hypot(self.m[1]), self.m[2].hypot(self.m[3])) } else { (1.0, 1.0) }
+    }
+}
+/// Los componentes de un glifo, y dónde acaba la lista.
+fn piezas(d: &[u8]) -> (Vec<Pieza>, usize) {
+    let (mut v, mut p) = (vec![], 10);
+    while p + 4 <= d.len() && v.len() < 512 {
+        let (marcas, glifo) = (u16_(d, p), u16_(d, p + 2));
+        p += 4;
+        let a = match (marcas & 1 != 0, marcas & 2 != 0) {
+            (true, true) => (i16_(d, p), i16_(d, p + 2)),
+            (true, false) => (u16_(d, p) as i32, u16_(d, p + 2) as i32),
+            (false, true) => (u8_(d, p) as u8 as i8 as i32, u8_(d, p + 1) as u8 as i8 as i32),
+            (false, false) => (u8_(d, p) as i32, u8_(d, p + 1) as i32),
+        };
+        p += if marcas & 1 != 0 { 4 } else { 2 };
+        let f = |p: usize| i16_(d, p) as f64 / 16384.0;
+        let mut m = [1.0, 0.0, 0.0, 1.0];
+        if marcas & 8 != 0 {
+            (m[0], m[3]) = (f(p), f(p));
+            p += 2;
+        } else if marcas & 0x40 != 0 {
+            (m[0], m[3]) = (f(p), f(p + 2));
+            p += 4;
+        } else if marcas & 0x80 != 0 {
+            m = [f(p), f(p + 2), f(p + 4), f(p + 6)];
+            p += 8;
         }
+        v.push(Pieza { glifo, marcas, a, m });
+        if marcas & 0x20 == 0 {
+            break;
+        }
+    }
+    (v, p)
+}
+fn suelto(d: &[u8], nc: usize) -> Option<Suelto<'_>> {
+    if nc == 0 {
+        return None;
+    }
+    let np = u16_(d, 10 + 2 * (nc - 1)) + 1;
+    let mut p = 10 + 2 * nc;
+    let prog = d.get(p + 2..(p + 2 + u16_(d, p)).min(d.len())).unwrap_or(&[]);
+    p += 2 + u16_(d, p);
+    if p >= d.len() || np > 8 * d.len() {
+        return None;
+    }
+    let mut marcas = Vec::with_capacity(np);
+    while marcas.len() < np {
+        let f = *d.get(p)?;
+        p += 1;
+        marcas.push(f);
+        if f & 8 != 0 {
+            let r = u8_(d, p);
+            p += 1;
+            for _ in 0..r {
+                if marcas.len() < np {
+                    marcas.push(f);
+                }
+            }
+        }
+    }
+    let mut lee = |corto: u8, igual: u8| {
+        let mut v = 0i32;
+        let mut r = Vec::with_capacity(np);
+        for &f in &marcas {
+            if f & corto != 0 {
+                let x = u8_(d, p) as i32;
+                p += 1;
+                v += if f & igual != 0 { x } else { -x };
+            } else if f & igual == 0 {
+                v += i16_(d, p);
+                p += 2;
+            }
+            r.push(v);
+        }
+        r
+    };
+    let xs = lee(2, 16);
+    let ys = lee(4, 32);
+    let mut fines = Vec::with_capacity(nc);
+    for c in 0..nc {
+        let fin = u16_(d, 10 + 2 * c);
+        if fin >= fines.last().map_or(0, |f| f + 1) && fin < np {
+            fines.push(fin);
+        }
+    }
+    Some(Suelto { marcas, xs, ys, fines, prog })
+}
+/// De los puntos de un glifo a su contorno.
+fn traza(fines: &[usize], np: usize, dentro: impl Fn(usize) -> bool, pt: impl Fn(usize) -> (f64, f64), out: &mut Path) {
+    let med = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let mut ini = 0;
+    for &fin in fines {
+        if fin < ini || fin >= np {
+            continue;
+        }
+        let n = fin - ini + 1;
+        let en = |k: usize| ini + k % n;
+        if n >= 2 {
+            // arranca en un punto de la curva, o en la mitad entre dos de control
+            let (s, p0) = match (0..n).find(|k| dentro(ini + k)) {
+                Some(k) => (k + 1, pt(ini + k)),
+                None => (1, med(pt(ini), pt(en(1)))),
+            };
+            let total = if (0..n).any(|k| dentro(ini + k)) { n - 1 } else { n };
+            out.mueve(p0.0, p0.1);
+            let mut act = p0;
+            let mut ctrl: Option<(f64, f64)> = None;
+            let cuad = |out: &mut Path, a: (f64, f64), c: (f64, f64), b: (f64, f64)| {
+                let f = |a: f64, c: f64| a + (c - a) * (2.0 / 3.0);
+                out.curva((f(a.0, c.0), f(a.1, c.1)), (f(b.0, c.0), f(b.1, c.1)), b);
+            };
+            for k in 0..total {
+                let i = en(s + k);
+                let q = pt(i);
+                if dentro(i) {
+                    match ctrl.take() {
+                        Some(c) => cuad(out, act, c, q),
+                        None => out.linea(q.0, q.1),
+                    }
+                    act = q;
+                } else {
+                    if let Some(c) = ctrl {
+                        let m = med(c, q);
+                        cuad(out, act, c, m);
+                        act = m;
+                    }
+                    ctrl = Some(q);
+                }
+            }
+            if let Some(c) = ctrl {
+                cuad(out, act, c, p0);
+            }
+            out.cierra();
+        }
+        ini = fin + 1;
     }
 }

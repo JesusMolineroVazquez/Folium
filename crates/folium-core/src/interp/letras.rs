@@ -19,6 +19,8 @@ impl Lector {
     }
 }
 const GASTO: usize = 1 << 29;
+/// Las veces que se pinta una letra encima de sí misma: a partir de ahí ya no oscurece más.
+const ENCIMA: usize = 1 << 14;
 
 /// Los operadores que cambian el texto o su sitio.
 pub(super) fn de_texto(k: &[u8]) -> bool {
@@ -75,6 +77,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         let mut caja = Rect::NADA;
         let m32 = [lin.a as f32, lin.b as f32, lin.c as f32, lin.d as f32];
         let llano = rellena && !traza && !recorta && !f.vertical;
+        // solo si pintar más veces lo mismo acaba por no cambiar nada
+        let tope = if matches!(self.gs.bm, Mezcla::Normal) { (ENCIMA as f64 / self.gs.af.clamp(0.01, 1.0) as f64) as usize } else { usize::MAX };
+        let (mut previa, mut iguales) = ((NADA, 0.0, 0.0), 0);
         for s in f.trozos(s) {
             f.letras(s, |l| letras.push(l));
             for l in letras.drain(..) {
@@ -91,7 +96,11 @@ impl<'a, 'b> Interp<'a, 'b> {
                                 caja.mas(x + ax.min(bx) + cx.min(dx), y + ay.min(by) + cy.min(dy));
                                 caja.mas(x + ax.max(bx) + cx.max(dx), y + ay.max(by) + cy.max(dy));
                             }
-                            self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
+                            iguales = if previa == (l.gid, x, y) { iguales + 1 } else { 0 };
+                            previa = (l.gid, x, y);
+                            if iguales < tope {
+                                self.l.letras.push(Pos { gid: l.gid, ex: l.ex, x, y });
+                            }
                         }
                     }
                     let esp = tc + if l.n == 1 && l.cod == 32 { tw } else { 0.0 };

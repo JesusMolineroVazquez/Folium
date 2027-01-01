@@ -54,6 +54,32 @@ fn abre(p: &PathBuf, i: usize) -> Option<Prog> {
     let t = TrueType::new(std::fs::read(p).ok()?, i)?;
     (t.cff().is_none() && t.unicode().is_some()).then_some(Prog::Tt(t))
 }
+/// Las de Windows, que también trae el Mac y que muchos documentos nombran sin llevarlas. Se sabe en qué fichero está cada una y
+/// no hace falta mirar qué más hay instalado.
+pub fn habitual(familia: &str, negrita: bool, cursiva: bool) -> Option<Prog> {
+    let (windows, mac): ([&str; 4], &str) = match familia {
+        "arial" => (["arial", "arialbd", "ariali", "arialbi"], "Arial"),
+        "timesnewroman" => (["times", "timesbd", "timesi", "timesbi"], "Times New Roman"),
+        "couriernew" => (["cour", "courbd", "couri", "courbi"], "Courier New"),
+        "verdana" => (["verdana", "verdanab", "verdanai", "verdanaz"], "Verdana"),
+        "georgia" => (["georgia", "georgiab", "georgiai", "georgiaz"], "Georgia"),
+        "trebuchetms" => (["trebuc", "trebucbd", "trebucit", "trebucbi"], "Trebuchet MS"),
+        "calibri" => (["calibri", "calibrib", "calibrii", "calibriz"], "Calibri"),
+        "segoeui" => (["segoeui", "segoeuib", "segoeuii", "segoeuiz"], "Segoe UI"),
+        _ => return None,
+    };
+    let estilo = negrita as usize + 2 * cursiva as usize;
+    let f = if cfg!(windows) {
+        format!("{}.ttf", windows[estilo])
+    } else if cfg!(target_os = "macos") {
+        format!("Supplemental/{mac}{}.ttf", ["", " Bold", " Italic", " Bold Italic"][estilo])
+    } else if cfg!(target_os = "android") {
+        return None;
+    } else {
+        format!("truetype/msttcorefonts/{}{}.ttf", mac.replace(' ', "_"), ["", "_Bold", "_Italic", "_Bold_Italic"][estilo])
+    };
+    abre(&carpetas()[0].join(f), 0)
+}
 /// Una fuente instalada que se llame igual.
 pub fn por_nombre(n: &str) -> Option<Prog> {
     if n.is_empty() {
