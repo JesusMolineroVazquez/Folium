@@ -5,10 +5,17 @@
 mod api;
 #[cfg(windows)]
 mod app;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod apuntes;
 #[cfg(windows)]
 mod barra;
 #[cfg(windows)]
+mod imprime;
+#[cfg(windows)]
 mod inicio;
+#[cfg(windows)]
+mod lateral;
 #[cfg(windows)]
 mod lienzo;
 #[cfg(windows)]

@@ -36,6 +36,9 @@ fn rellena(m: &mut [u8], w: usize, h: usize, q: &[(f64, f64); 4], c: u8) {
 impl Vista {
     /// Las páginas que se ven y dónde caen en la ventana: (página, x, y, ancho, alto).
     pub fn visibles(&self) -> Vec<(usize, i64, i64, usize, usize)> {
+        if self.de_una {
+            return self.plano.de_fila(self.fila).map(|i| self.caja(i)).collect();
+        }
         let mut v = vec![];
         let mut i = self.plano.en(self.y / self.escala);
         while i < self.paginas() {
@@ -55,12 +58,12 @@ impl Vista {
     }
     /// Las teselas que tocan la ventana, agrandada `margen` píxeles por arriba y por abajo.
     fn teselas(&self, (i, x, y, w, h): (usize, i64, i64, usize, usize), margen: i64, v: &mut Vec<Clave>) {
-        let l = LADO as i64;
+        let (l, mira) = (LADO as i64, self.mira(i));
         let (x0, x1) = ((-x).max(0) / l, (self.w as i64 - x).min(w as i64));
         let (y0, y1) = ((-y - margen).max(0) / l, (self.h as i64 + margen - y).min(h as i64));
         for ty in y0..(y1.max(0) + l - 1) / l {
             for tx in x0..(x1.max(0) + l - 1) / l {
-                v.push(Clave { pagina: i as u32, escala: self.escala.to_bits(), x: tx as u16, y: ty as u16, noche: self.noche });
+                v.push(Clave { pagina: i as u32, escala: self.escala.to_bits(), x: tx as u16, y: ty as u16, noche: self.noche, mira });
             }
         }
     }
@@ -83,7 +86,7 @@ impl Vista {
             if hechas.iter().any(|t| t.is_none()) {
                 entero = false;
                 self.papel(sal, q);
-                for (k, t) in self.taller.otras(q.0 as u32, self.escala.to_bits(), self.noche) {
+                for (k, t) in self.taller.otras(q.0 as u32, self.mira(q.0), self.escala.to_bits(), self.noche) {
                     self.estira(sal, q, &k, &t);
                 }
             }
@@ -105,13 +108,21 @@ impl Vista {
             for q in &ven {
                 self.teselas(*q, m, &mut pide);
             }
-            for i in [Some(b.0 + 1), a.0.checked_sub(1), Some(b.0 + 2)].into_iter().flatten().filter(|i| *i < self.paginas()) {
+            for i in [Some(b.0 + 1), a.0.checked_sub(1), Some(b.0 + 2), a.0.checked_sub(2).filter(|_| self.reparto.doble)].into_iter().flatten().filter(|i| *i < self.paginas()) {
                 self.teselas(self.caja(i), m, &mut pide);
             }
         }
         self.taller.pide(&pide);
         self.lector.pide(ven.iter().map(|q| q.0));
+        if let (Some(r), Some(a), Some(b)) = (&self.recortes, ven.first(), ven.last()) {
+            // también las de al lado: así, al llegar, ya están en su sitio
+            let n = self.paginas();
+            r.pide((a.0..=b.0).chain(b.0 + 1..b.0 + 4).chain((a.0.saturating_sub(3)..a.0).rev()).filter(|i| *i < n));
+        }
         self.marca_letras(sal, &ven);
+        for q in ven.iter().filter(|q| self.marcadas.contains(&q.0)) {
+            self.cinta(sal, q);
+        }
         entero
     }
     /// Colorea lo seleccionado y lo encontrado.
@@ -129,10 +140,14 @@ impl Vista {
             let Some(t) = self.libro.texto_hecho(i) else { continue };
             let d = self.plano.medidas(i);
             let (kx, ky) = (w as f64 / d.0, h as f64 / d.1);
+            let mira = self.mira(i).matriz(self.libro.medidas(i));
             let mut pon = |a: usize, b: usize, c: u8| {
                 for q in t.cajas(a, b) {
                     algo = true;
-                    let q: [(f64, f64); 4] = std::array::from_fn(|k| (x as f64 + q[2 * k] as f64 * kx, y as f64 + q[2 * k + 1] as f64 * ky));
+                    let q: [(f64, f64); 4] = std::array::from_fn(|k| {
+                        let p = mira.ap(q[2 * k] as f64, q[2 * k + 1] as f64);
+                        (x as f64 + p.0 * kx, y as f64 + p.1 * ky)
+                    });
                     rellena(&mut m, self.w, self.h, &q, c);
                 }
             };
@@ -163,6 +178,36 @@ impl Vista {
             }
         }
         self.marcas = m;
+    }
+    /// La cinta de las páginas que tienen marcador, colgando de su esquina.
+    fn cinta(&self, sal: &mut [u32], &(_, x, y, w, _): &(usize, i64, i64, usize, usize)) {
+        let (a, l) = ((9.0 * self.normal) as i64, (19.0 * self.normal) as i64);
+        let x0 = x + w as i64 - a - (11.0 * self.normal) as i64;
+        for yy in y.max(0)..(y + l).min(self.h as i64) {
+            for xx in x0.max(0)..(x0 + a).min(self.w as i64) {
+                // acaba en dos picos
+                let muesca = (a / 2 - (xx - x0 - a / 2).abs()).max(0);
+                if yy - y < l - muesca {
+                    sal[yy as usize * self.w + xx as usize] = 0xFFC8322B;
+                }
+            }
+        }
+    }
+    /// Las páginas `v` enteras y en pequeño, para que quepan en `w`×`h`: lo que miden y, si ya está, el dibujo. Las que falten se
+    /// dibujarán cuando no haya nada más urgente.
+    pub fn miniaturas(&self, v: impl Iterator<Item = usize>, w: usize, h: usize) -> Vec<(usize, (usize, usize), Option<Arc<Tesela>>)> {
+        let mira = Mira::nueva(self.giro, None);
+        let claves: Vec<Clave> = v
+            .filter(|i| *i < self.paginas())
+            .map(|i| {
+                let m = mira.medidas(self.originales.get(i).map_or((612.0, 792.0), |m| (m.0 as f64, m.1 as f64)));
+                let escala = (w.min(LADO) as f64 / m.0).min(h.min(LADO) as f64 / m.1);
+                Clave { pagina: i as u32, escala: escala.to_bits(), x: 0, y: 0, noche: self.noche, mira }
+            })
+            .collect();
+        self.taller.pide_minis(&claves);
+        let medidas = |k: &Clave| en_pixeles(mira.medidas(self.libro.medidas(k.pagina as usize)), f64::from_bits(k.escala));
+        claves.iter().map(|k| (k.pagina as usize, medidas(k), self.taller.toma(k))).collect()
     }
     /// La página en blanco.
     fn papel(&self, sal: &mut [u32], &(_, x, y, w, h): &(usize, i64, i64, usize, usize)) {

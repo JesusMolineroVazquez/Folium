@@ -1,15 +1,21 @@
 //! Lo que hay abierto y cómo se está viendo, y lo que se hace con ello.
 use crate::api::*;
+use crate::apuntes::{Apuntes, Marca};
 use crate::barra;
+use crate::imprime;
 use crate::inicio::{self, Inicio};
+use crate::lateral::{self, Ficha, Hoja};
 use crate::lienzo::Lienzo;
 use crate::ordenes::*;
 use crate::panel::Panel;
 use crate::portapapeles;
 use crate::pregunta::pregunta;
 use crate::recientes::{Ajustes, Recientes, Uno};
+use folium_core::hoja::Formato;
 use folium_core::indice::Destino;
 use folium_visor::libro::{Fallo, Libro};
+use folium_visor::mira::Mira;
+use folium_visor::plano::Reparto;
 use folium_visor::vista::{Ajuste, Vista};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -24,8 +30,14 @@ const TOPE_TEXTO: usize = 256 << 20;
 pub const HAY_TESELA: u32 = 0x8001;
 pub const HAY_LIBRO: u32 = 0x8002;
 pub const HAY_COPIA: u32 = 0x8003;
+pub const HAY_IMPRESO: u32 = 0x8005;
+pub const HAY_IMAGEN: u32 = 0x8006;
 pub const RELOJ_RUEDA: usize = 1;
 pub const RELOJ_ORILLA: usize = 2;
+pub const RELOJ_AVISO: usize = 3;
+/// El lado mayor de una página copiada como imagen, en píxeles, y los puntos por pulgada si cabe.
+const LADO_IMAGEN: f64 = 5000.0;
+const PPP_IMAGEN: f64 = 200.0;
 
 pub struct App {
     pub v: H,
@@ -38,6 +50,9 @@ pub struct App {
     pub normal: f64,
     /// Lo que falta por desplazar con suavidad.
     pub falta: f64,
+    /// Página a página: lo que se lleva empujado contra el borde, y cuándo se pasó la última vez.
+    empuje: f64,
+    pasada: Instant,
     /// Por dónde va el ratón al arrastrar la página.
     pub arrastra: Option<POINT>,
     /// Se está seleccionando con el ratón.
@@ -46,6 +61,11 @@ pub struct App {
     pub doble: Option<(Instant, i32, i32)>,
     pub recientes: Recientes,
     pub ajustes: Ajustes,
+    pub apuntes: Apuntes,
+    /// Las páginas marcadas de este documento.
+    pub marcas: Vec<Marca>,
+    /// Algo que decir un momento.
+    dicho: Option<String>,
     pub panel: Panel,
     pub inicio: Inicio,
     /// El enlace que se ha pulsado, hasta que se suelte el botón, y dónde.
@@ -71,6 +91,9 @@ type Abierto = (PathBuf, String, Result<Libro, Fallo>);
 static ABIERTO: Mutex<Option<Abierto>> = Mutex::new(None);
 /// Y el que junta mucho texto para copiarlo.
 pub static COPIADO: Mutex<Option<String>> = Mutex::new(None);
+/// Y el que dibuja una página para copiarla: ancho, alto, los píxeles y los que hay por pulgada.
+type Imagen = (usize, usize, Vec<u8>, f64);
+pub static IMAGEN: Mutex<Option<Imagen>> = Mutex::new(None);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -140,6 +163,87 @@ pub fn copia(v: H) {
         unsafe { PostMessageW(v as H, HAY_COPIA, 0, 0) };
     });
 }
+/// Dibuja la página que se ve, entera, y la deja en el portapapeles.
+pub fn copia_pagina(v: H) {
+    let Some(Some((l, i, giro))) = con(|a| a.vista.as_ref().map(|v| (v.libro.clone(), v.pagina(), v.giro()))) else { return };
+    let v = v as usize;
+    std::thread::spawn(move || {
+        let mira = Mira::nueva(giro, None);
+        let m = mira.medidas(l.medidas(i));
+        let k = (PPP_IMAGEN / 72.0).min(LADO_IMAGEN / m.0.max(m.1));
+        let (w, h) = (((m.0 * k).round() as usize).max(1), ((m.1 * k).round() as usize).max(1));
+        let mut px = vec![255u8; w * h * 4];
+        l.dibuja(i, &mira, w as f64 / m.0, h as f64 / m.1, 0.0, 0.0, w, h, &mut px, w * 4, Formato::Bgra, None, None);
+        *IMAGEN.lock().unwrap() = Some((w, h, px, k * 72.0));
+        unsafe { PostMessageW(v as H, HAY_IMAGEN, 0, 0) };
+    });
+}
+pub fn copia_fichero(v: H) {
+    if let Some(r) = con(|a| a.ruta_abierta()).flatten() {
+        let bien = portapapeles::pon_fichero(v, &r);
+        con(|a| a.dice(if bien { "Archivo copiado: ya puedes pegarlo donde quieras" } else { "No se ha podido copiar" }));
+    }
+}
+pub fn ensena_fichero(v: H) {
+    if let Some(r) = con(|a| a.ruta_abierta()).flatten() {
+        let que = format!("/select,\"{}\"", r.display());
+        unsafe { ShellExecuteW(v, null(), ancho("explorer.exe").as_ptr(), ancho(&que).as_ptr(), null(), 1) };
+    }
+}
+pub fn imprime(v: H) {
+    let Some(Some((l, n, i, giro, nombre))) = con(|a| a.vista.as_ref().map(|v| (v.libro.clone(), v.paginas(), v.pagina(), v.giro(), nombre(&a.ruta)))) else { return };
+    if imprime::en_marcha() {
+        con(|a| a.dice("Espera a que acabe lo que se está imprimiendo"));
+        return;
+    }
+    if let Some((dc, a, b)) = imprime::pregunta(v, n, i) {
+        let v = v as usize;
+        imprime::manda(l, dc, nombre, a, b, giro, move || unsafe {
+            PostMessageW(v as H, HAY_IMPRESO, 0, 0);
+        });
+    }
+}
+/// Ha llegado un `HAY_IMPRESO`.
+pub fn va_imprimiendo(v: H) {
+    let acabado = imprime::ACABADO.lock().unwrap().take();
+    match acabado {
+        Some(Some(n)) => {
+            con(|a| a.dice(&if n == 0 { "Impresión cancelada".into() } else { format!("Enviado a la impresora: {n} {}", if n == 1 { "página" } else { "páginas" }) }));
+        }
+        Some(None) => avisa(v, "La impresora no ha aceptado el documento.", 0x30),
+        None => {
+            con(|a| a.repinta());
+        }
+    }
+}
+/// Se ha tocado una página en pequeño o un marcador.
+pub fn ve_a_ficha(h: Hoja, i: usize) {
+    con(|a| {
+        let p = if h == Hoja::Marcadores { a.marcas.get(i).map(|m| m.pagina) } else { Some(i) };
+        if let Some(p) = p {
+            a.mueve(|v| v.salta_a(p));
+        }
+    });
+}
+pub fn quita_marca(i: usize) {
+    con(|a| {
+        if let Some(p) = a.marcas.get(i).map(|m| m.pagina) {
+            a.cambia_marcas(|m| m.retain(|m| m.pagina != p));
+        }
+    });
+}
+pub fn nombra_marca(v: H, i: usize) {
+    let Some(Some((m, k))) = con(|a| a.marcas.get(i).cloned().map(|m| (m, a.normal * 0.75))) else { return };
+    if let Some(t) = pregunta(v, "Marcador", &format!("Nombre para la página {}:", m.pagina + 1), &m.nombre, false, false, k) {
+        con(|a| {
+            a.cambia_marcas(|v| {
+                if let Some(x) = v.iter_mut().find(|x| x.pagina == m.pagina) {
+                    x.nombre = t.trim().into();
+                }
+            })
+        });
+    }
+}
 pub fn abre_barra(v: H) {
     let Some(Some((k, noche, ini))) = con(|a| {
         let w = a.vista.as_ref()?;
@@ -203,11 +307,16 @@ impl App {
             lienzo: None,
             normal,
             falta: 0.0,
+            empuje: 0.0,
+            pasada: Instant::now(),
             arrastra: None,
             coge: false,
             doble: None,
             recientes: Recientes::lee(),
             ajustes: Ajustes::lee(),
+            apuntes: Apuntes::lee(),
+            marcas: vec![],
+            dicho: None,
             panel: Panel::nuevo(),
             inicio: Inicio::default(),
             pulsado: None,
@@ -274,20 +383,107 @@ impl App {
         unsafe { GetClientRect(self.v, &mut r) };
         ((r.x1 - self.izq()).max(1), r.y1.max(1))
     }
-    /// Pone el panel si se quiere, hay índice y no se está a pantalla completa; si no, lo quita.
+    fn ruta_abierta(&self) -> Option<PathBuf> {
+        self.vista.as_ref().map(|_| self.ruta.clone())
+    }
+    /// Lo dice un momento encima del documento.
+    pub fn dice(&mut self, t: &str) {
+        self.dicho = Some(t.into());
+        unsafe { SetTimer(self.v, RELOJ_AVISO, 2500, null()) };
+        self.repinta();
+    }
+    pub fn calla(&mut self) {
+        self.dicho = None;
+        unsafe { KillTimer(self.v, RELOJ_AVISO) };
+        self.repinta();
+    }
+    pub fn hoja(&self) -> Hoja {
+        Hoja::TODAS[self.ajustes.hoja]
+    }
+    /// Abre el panel por esa hoja, o lo cierra si ya la enseñaba.
+    pub fn alterna_panel(&mut self, h: Hoja) {
+        self.ajustes.indice = !(self.panel.abierto && self.hoja() == h);
+        self.ajustes.hoja = h as usize;
+        self.ajustes.guarda();
+        self.al_dia();
+    }
+    /// Cambia cómo se reparten las páginas, aquí y en lo que se abra luego.
+    pub fn reparte(&mut self, f: impl FnOnce(&mut Ajustes)) {
+        f(&mut self.ajustes);
+        self.ajustes.guarda();
+        self.falta = 0.0;
+        let (r, u) = (self.reparto(), self.ajustes.de_una);
+        self.mueve(|v| {
+            v.reparte(r);
+            v.pon_de_una(u);
+        });
+    }
+    fn reparto(&self) -> Reparto {
+        Reparto { doble: self.ajustes.doble, portada: self.ajustes.portada }
+    }
+    /// Cambia cómo se ve este documento, y lo apunta.
+    pub fn mira(&mut self, f: impl FnOnce(&mut Vista)) {
+        self.mueve(f);
+        if let Some((g, r)) = self.vista.as_ref().map(|v| (v.giro(), v.recorta())) {
+            let ruta = self.ruta.clone();
+            self.apuntes.cambia(&ruta, |a| (a.giro, a.recorta) = (g, r));
+        }
+    }
+    fn cambia_marcas(&mut self, f: impl FnOnce(&mut Vec<Marca>)) {
+        let ruta = self.ruta.clone();
+        if self.vista.is_some() {
+            self.apuntes.cambia(&ruta, |a| f(&mut a.marcas));
+            self.lee_marcas();
+            self.al_dia();
+        }
+    }
+    fn lee_marcas(&mut self) {
+        if let Some(v) = &mut self.vista {
+            let n = v.paginas();
+            self.marcas = self.apuntes.mira(&self.ruta).marcas.into_iter().filter(|m| m.pagina < n).collect();
+            v.marcadas = self.marcas.iter().map(|m| m.pagina).collect();
+        }
+    }
+    /// Marca la página que se lee o, si ya lo está, la deja como estaba.
+    pub fn marca(&mut self) {
+        let Some(v) = &self.vista else { return };
+        let (p, juntas) = (v.pagina(), v.juntas());
+        let nombre = v.entrada_actual().and_then(|i| v.indice()?.get(i)).map_or(String::new(), |e| e.titulo.trim().to_string());
+        let quita = self.marcas.iter().find(|m| juntas.contains(&m.pagina)).map(|m| m.pagina);
+        self.cambia_marcas(|m| match quita {
+            Some(q) => m.retain(|m| m.pagina != q),
+            None => m.push(Marca { pagina: p, nombre }),
+        });
+        self.dice(&match quita {
+            Some(q) => format!("Página {}: marcador quitado", q + 1),
+            None => format!("Página {} marcada", p + 1),
+        });
+    }
+    /// Lo que se ve en el panel: las fichas `r`, para que quepan en `w`×`h`, y las páginas que se están leyendo.
+    pub fn fichas(&self, h: Hoja, r: std::ops::Range<usize>, w: usize, alto: usize) -> Option<(Vec<Ficha>, std::ops::Range<usize>)> {
+        let v = self.vista.as_ref()?;
+        let marca = |p: usize| self.marcas.iter().find(|m| m.pagina == p).cloned();
+        let paginas: Vec<usize> = if h == Hoja::Marcadores { self.marcas.get(r)?.iter().map(|m| m.pagina).collect() } else { r.collect() };
+        let f = v.miniaturas(paginas.into_iter(), w, alto).into_iter();
+        Some((f.map(|(pagina, medidas, dibujo)| Ficha { pagina, medidas, dibujo, marca: marca(pagina) }).collect(), v.juntas()))
+    }
+    /// Pone el panel si se quiere, hay qué enseñar en él y no se está a pantalla completa; si no, lo quita.
     pub fn pon_panel(&mut self) {
         let quiere = self.ajustes.indice && self.antes.is_none();
         let hay = self.vista.as_ref().and_then(|v| v.indice()).filter(|i| !i.is_empty());
-        if let (true, Some(i)) = (quiere, hay) {
+        let (hoja, k, hay_indice) = (self.hoja(), self.normal * 0.75, hay.is_some());
+        self.panel.arbol = false;
+        if let (true, Hoja::Indice, Some(i)) = (quiere, hoja, hay) {
             self.panel.llena(self.v, i);
-            self.panel.viste(self.normal * 0.75, self.ajustes.noche);
-            self.panel.abierto = true;
-        } else {
-            self.panel.abierto = false;
+            self.panel.viste(k, self.ajustes.noche);
+            self.panel.arbol = true;
         }
+        self.panel.abierto = self.panel.arbol || quiere && hoja != Hoja::Indice && self.vista.is_some();
         let (w, h) = self.hueco();
         // una raya lo separa del documento
-        self.panel.coloca(self.izq() - 1, h);
+        let izq = self.izq() - 1;
+        lateral::coloca(self.v, izq, h, self.panel.abierto, hoja, hay_indice, k, self.ajustes.noche);
+        self.panel.coloca(izq, lateral::alto(k), h);
         if let Some(v) = &mut self.vista {
             v.medida(w as usize, h as usize);
         }
@@ -340,6 +536,12 @@ impl App {
             let t = v.entrada_actual().and_then(|i| v.indice()?.get(i)).map_or("", |e| &e.titulo);
             return Some((if t.is_empty() { p } else { format!("{p}  ·  {t}") }, true));
         }
+        if let Some(t) = &self.dicho {
+            return Some((t.clone(), false));
+        }
+        if let Some((i, n)) = *imprime::VA.lock().unwrap() {
+            return Some((format!("Imprimiendo la página {} de {n}. Esc para cancelar", i.max(1)), false));
+        }
         match self.encima.as_ref()? {
             Destino::Fuera(u) => Some((u.clone(), false)),
             Destino::Aqui(s) => Some((format!("Ir a la página {}", s.pagina + 1), false)),
@@ -354,10 +556,16 @@ impl App {
         vista.noche = self.ajustes.noche;
         let (w, h) = self.hueco();
         vista.medida(w as usize, h as usize);
+        let a = self.apuntes.mira(&ruta);
+        vista.reparte(self.reparto());
+        vista.pon_de_una(self.ajustes.de_una);
+        vista.gira(a.giro);
+        vista.pon_recorte(a.recorta);
         let (p, f) = self.recientes.donde(&ruta).unwrap_or((0, 0.0));
         vista.ve_a_punto(p.min(vista.paginas() - 1), f);
         self.vista = Some(vista);
         self.ruta = ruta;
+        self.lee_marcas();
         // lo que se guarda con contraseña no se deja a la vista
         self.con_portada = con_clave;
         if con_clave {
@@ -370,6 +578,7 @@ impl App {
     pub fn cierra(&mut self) {
         self.guarda();
         self.vista = None;
+        self.marcas.clear();
         self.encima = None;
         self.pulsado = None;
         self.pista = false;
@@ -398,17 +607,18 @@ impl App {
         let mut t = "Folium".to_string();
         let mut marca = 0;
         let (mut atras, mut adelante, mut indice) = (false, false, false);
+        let (mut recorta, mut marcada) = (false, false);
         self.pon_panel();
         if let Some(v) = &self.vista {
-            let (_, y, _, h) = v.recorrido();
-            let mut r = RECT::default();
-            unsafe { GetClientRect(self.v, &mut r) };
+            let (y, ve, h) = v.barra();
             // con documentos larguísimos no caben los píxeles en 32 bits
             let k = (1e9 / h.max(1.0)).min(1.0);
             s.max = (h * k) as i32;
-            s.pagina = (r.y1 as f64 * k) as u32 + 1;
+            s.pagina = (ve * k) as u32 + 1;
             s.pos = (y * k) as i32;
-            t = format!("{} — {} / {} — {:.0} % — Folium", nombre(&self.ruta), v.pagina() + 1, v.paginas(), 100.0 * v.escala() / v.normal);
+            let j = v.juntas();
+            let p = if j.len() > 1 { format!("{}-{}", j.start + 1, j.end) } else { (v.pagina() + 1).to_string() };
+            t = format!("{} — {p} / {} — {:.0} % — Folium", nombre(&self.ruta), v.paginas(), 100.0 * v.escala() / v.normal);
             marca = match v.ajuste() {
                 Ajuste::Ancho => ANCHO,
                 Ajuste::Pagina => PAGINA,
@@ -416,7 +626,9 @@ impl App {
             };
             (atras, adelante) = (v.hay_atras(), v.hay_adelante());
             indice = v.indice().is_some_and(|i| !i.is_empty());
+            (recorta, marcada) = (v.recorta(), self.marcas.iter().any(|m| j.contains(&m.pagina)));
             if self.panel.abierto {
+                lateral::al_dia(if self.hoja() == Hoja::Marcadores { self.marcas.len() } else { v.paginas() }, v.pagina());
                 let e = v.entrada_actual();
                 self.panel.marca(e);
             }
@@ -431,10 +643,25 @@ impl App {
                 SetScrollInfo(self.v, 1, &s, 1);
             }
             SetWindowTextW(self.v, ancho(&t).as_ptr());
-            for (id, si) in [(ANCHO, marca == ANCHO), (PAGINA, marca == PAGINA), (NOCHE, self.ajustes.noche), (INDICE, self.ajustes.indice)] {
+            let (a, hoja) = (&self.ajustes, |h| self.panel.abierto && self.hoja() == h);
+            for (id, si) in [
+                (ANCHO, marca == ANCHO),
+                (PAGINA, marca == PAGINA),
+                (NOCHE, a.noche),
+                (INDICE, hoja(Hoja::Indice)),
+                (MINIATURAS, hoja(Hoja::Paginas)),
+                (MARCADORES, hoja(Hoja::Marcadores)),
+                (DE_UNA, a.de_una),
+                (DOBLE, a.doble),
+                (PORTADA, a.portada),
+                (RECORTAR, recorta),
+                (MARCAR, marcada),
+            ] {
                 CheckMenuItem(self.menu, id as u32, if si { 8 } else { 0 });
             }
-            for (id, si) in [(ATRAS, atras), (ADELANTE, adelante), (INDICE, indice)] {
+            let hay = self.vista.is_some();
+            let solo = [IMPRIMIR, COPIAR_FICHERO, ENSENAR, COPIAR_PAGINA, MINIATURAS, MARCADORES, GIRAR, GIRAR_ATRAS, RECORTAR, MARCAR].map(|i| (i, hay));
+            for (id, si) in [(ATRAS, atras), (ADELANTE, adelante), (INDICE, indice), (PORTADA, a.doble)].into_iter().chain(solo) {
                 EnableMenuItem(self.menu, id as u32, if si { 0 } else { 1 });
             }
         }
@@ -458,8 +685,35 @@ impl App {
     }
     /// Desplaza con suavidad.
     pub fn rueda(&mut self, dy: f64) {
+        if self.vista.as_ref().is_some_and(|v| v.al_borde(dy > 0.0)) {
+            self.empuja(dy);
+            return;
+        }
+        self.empuje = 0.0;
         self.falta += dy;
         unsafe { SetTimer(self.v, RELOJ_RUEDA, 8, null()) };
+    }
+    /// Página a página, seguir empujando donde ya no queda nada pasa a la otra. Con tiento: un panel táctil avisa muchas veces por
+    /// segundo, y sigue un rato él solo.
+    fn empuja(&mut self, dy: f64) {
+        self.falta = 0.0;
+        let (poco, desde) = (dy.abs() < 30.0 * self.normal, self.pasada.elapsed());
+        if desde < Duration::from_millis(if poco { 350 } else { 100 }) {
+            return;
+        }
+        if self.empuje * dy < 0.0 {
+            self.empuje = 0.0;
+        }
+        self.empuje += dy;
+        if self.empuje.abs() >= 40.0 * self.normal {
+            self.empuje = 0.0;
+            self.pasada = Instant::now();
+            self.mueve(|v| {
+                if v.pasa(dy > 0.0) && dy < 0.0 {
+                    v.al_final();
+                }
+            });
+        }
     }
     pub fn paso_rueda(&mut self) {
         let d = if self.falta.abs() < 2.0 { self.falta } else { self.falta * 0.3 };
@@ -523,11 +777,11 @@ impl App {
                 let (w, h, a) = (w as i32, h as i32, (28.0 * k) as i32);
                 if en_la_barra {
                     // a la altura de lo que se arrastra
-                    let (_, y, _, todo) = self.vista.as_ref().map_or((0.0, 0.0, 0.0, 1.0), |v| v.recorrido());
-                    let y = (y / (todo - h as f64).max(1.0)).clamp(0.0, 1.0) * (h - a) as f64;
+                    let (y, ve, todo) = self.vista.as_ref().map_or((0.0, 0.0, 1.0), |v| v.barra());
+                    let y = (y / (todo - ve).max(1.0)).clamp(0.0, 1.0) * (h - a) as f64;
                     inicio::letrero(l.dc, &t, (w - a / 3, y as i32), true, w * 2 / 3, k, noche);
                 } else {
-                    inicio::letrero(l.dc, &t, (0, h - a), false, w * 2 / 3, k, noche);
+                    inicio::letrero(l.dc, &t, (0, h - a), false, w * 9 / 10, k, noche);
                 }
             }
             if izq > 0 {
@@ -583,5 +837,12 @@ pub fn completa(v: H) {
             }
         }
     }
-    con(|a| a.al_dia());
+    con(|a| {
+        a.al_dia();
+        if a.antes.is_some() {
+            a.dice("Pulsa Esc o F11 para salir de la pantalla completa");
+        } else {
+            a.calla();
+        }
+    });
 }

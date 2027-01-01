@@ -2,7 +2,7 @@
 //!
 //! Dibuja cada página con el lado mayor a LADO_PX en `PREFIJO_pN.ppm` y cuenta por la salida estándar, en JSON, lo que tarda cada paso.
 use folium_core::doc::Doc;
-use folium_core::hoja::{Formato, Hoja};
+use folium_core::hoja::{Formato, Hoja, M};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
@@ -133,9 +133,10 @@ fn main() {
             let (w, a) = if h.ancho >= h.alto { (lado, (lado as f64 * h.alto / h.ancho + 0.5) as usize) } else { ((lado as f64 * h.ancho / h.alto + 0.5) as usize, lado) };
             let (w, a) = (w.max(1), a.max(1));
             let mut b = vec![0u8; w * a * 3];
-            h.dibuja(&doc, w as f64 / h.ancho, a as f64 / h.alto, 0.0, 0.0, w, a, &mut b, w * 3, Formato::Rgb, None);
+            let m = M::new(w as f64 / h.ancho, 0.0, 0.0, a as f64 / h.alto, 0.0, 0.0);
+            h.dibuja_con(&doc, &m, w, a, &mut b, w * 3, Formato::Rgb, None);
             if noche {
-                h.anochece(&doc, w as f64 / h.ancho, a as f64 / h.alto, 0.0, 0.0, w, a, &mut b, w * 3, Formato::Rgb, None);
+                h.anochece_con(&doc, &m, w, a, &mut b, w * 3, Formato::Rgb, None);
             }
             Ok((h.ancho, h.alto, w, a, b, leer))
         });

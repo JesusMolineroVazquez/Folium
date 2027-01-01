@@ -17,8 +17,8 @@ android {
         applicationId = "es.folium.lector"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.3.3"
+        versionCode = 9
+        versionName = "0.4.0"
         ndk { abiFilters += arquitecturas.keys }
         // con -Pmide, la aplicación enseña lo que tarda
         buildConfigField("boolean", "MIDE", (findProperty("mide") != null).toString())

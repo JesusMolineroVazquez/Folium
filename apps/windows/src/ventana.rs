@@ -2,7 +2,7 @@
 use crate::api::*;
 use crate::app::*;
 use crate::ordenes::{menu_de_boton, menus, orden, tecla, ADELANTE, ATRAS};
-use crate::{barra, panel, portapapeles};
+use crate::{barra, imprime, lateral, panel, portapapeles};
 use folium_core::indice::Destino;
 use folium_visor::vista::{Ajuste, Vista};
 use std::path::PathBuf;
@@ -139,6 +139,28 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             }
             return 0;
         }
+        HAY_IMAGEN => {
+            if let Some((w, h, px, ppp)) = IMAGEN.lock().unwrap().take() {
+                let bien = portapapeles::pon_imagen(v, w, h, &px, ppp);
+                con(|a| a.dice(if bien { "Página copiada como imagen" } else { "No se ha podido copiar" }));
+            }
+            return 0;
+        }
+        HAY_IMPRESO => {
+            va_imprimiendo(v);
+            return 0;
+        }
+        WM_CLOSE if imprime::en_marcha() => {
+            // a medias no se puede dejar: o se acaba o se cancela
+            if MessageBoxW(v, ancho("Todavía se está imprimiendo. ¿Quieres cerrar y dejarlo a medias?").as_ptr(), ancho("Folium").as_ptr(), 0x134) != 6 {
+                return 0;
+            }
+            imprime::cancela();
+            let t = Instant::now();
+            while imprime::en_marcha() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         WM_COMMAND => {
             orden(v, w & 0xffff);
             return 0;
@@ -184,9 +206,8 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     2 => a.rueda(-alto * 0.9),
                     3 => a.rueda(alto * 0.9),
                     4 | 5 => a.mueve(|v| {
-                        let (_, y, _, h) = v.recorrido();
-                        let k = (1e9 / h.max(1.0)).min(1.0);
-                        v.desplaza(0.0, s.pista as f64 / k - y);
+                        let k = (1e9 / v.barra().2.max(1.0)).min(1.0);
+                        v.a_barra(s.pista as f64 / k);
                     }),
                     6 => a.mueve(|v| v.ve_a(0)),
                     7 => a.mueve(|v| v.ve_a(usize::MAX)),
@@ -202,6 +223,9 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             p.x -= dx;
             let lado = m == WM_MOUSEHWHEEL || w & 4 != 0;
             let ctrl = w & 8 != 0 || GetKeyState(VK_CONTROL as i32) < 0;
+            if p.x < 0 && !ctrl && !lado && lateral::rueda(d) {
+                return 0;
+            }
             con(|a| {
                 if ctrl {
                     a.mueve(|v| v.amplia(1.2f64.powf(d), p.x as f64, p.y as f64));
@@ -220,6 +244,10 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         WM_TIMER if w == RELOJ_ORILLA => {
             con(|a| a.orilla());
+            return 0;
+        }
+        WM_TIMER if w == RELOJ_AVISO => {
+            con(|a| a.calla());
             return 0;
         }
         WM_RBUTTONUP => {

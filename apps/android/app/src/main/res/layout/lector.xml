@@ -117,9 +117,8 @@
         <ImageButton
             android:id="@+id/ver_indice"
             style="@style/Boton"
-            android:contentDescription="@string/indice"
-            android:src="@drawable/indice"
-            android:visibility="gone" />
+            android:contentDescription="@string/panel"
+            android:src="@drawable/indice" />
 
         <ImageButton
             android:id="@+id/buscar"
@@ -223,11 +222,134 @@
             android:splitTrack="false" />
 
         <ImageButton
+            android:id="@+id/marcar"
+            style="@style/Boton"
+            android:contentDescription="@string/marcar"
+            android:src="@drawable/marcador" />
+
+        <ImageButton
             android:id="@+id/noche"
             style="@style/Boton"
             android:contentDescription="@string/modo_noche"
             android:src="@drawable/luna" />
     </LinearLayout>
+
+    <ScrollView
+        android:id="@+id/formas"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:background="@drawable/rotulo"
+        android:clickable="true"
+        android:elevation="6dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
+
+            <TextView
+                android:id="@+id/titulo_formas"
+                style="@style/Titular"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:accessibilityHeading="true"
+                android:text="@string/como_se_ve"
+                android:textSize="18sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/segmentos">
+
+                <TextView
+                    android:id="@+id/seguidas"
+                    style="@style/Segmento"
+                    android:text="@string/seguidas" />
+
+                <TextView
+                    android:id="@+id/de_una"
+                    style="@style/Segmento"
+                    android:text="@string/de_una" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/segmentos">
+
+                <TextView
+                    android:id="@+id/al_ancho"
+                    style="@style/Segmento"
+                    android:text="@string/al_ancho" />
+
+                <TextView
+                    android:id="@+id/entera"
+                    style="@style/Segmento"
+                    android:text="@string/entera" />
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/doble"
+                style="@style/Interruptor"
+                android:text="@string/doble" />
+
+            <Switch
+                android:id="@+id/portada_aparte"
+                style="@style/Interruptor"
+                android:text="@string/portada_aparte" />
+
+            <Switch
+                android:id="@+id/recortar"
+                style="@style/Interruptor"
+                android:text="@string/recortar" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/titulo_girar"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:text="@string/girar"
+                    android:textSize="16sp" />
+
+                <ImageButton
+                    android:id="@+id/girar_izquierda"
+                    style="@style/Boton"
+                    android:contentDescription="@string/girar_izquierda"
+                    android:scaleX="-1"
+                    android:src="@drawable/girar" />
+
+                <ImageButton
+                    android:id="@+id/girar_derecha"
+                    style="@style/Boton"
+                    android:contentDescription="@string/girar_derecha"
+                    android:src="@drawable/girar" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/completa"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/toque"
+                android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:paddingHorizontal="4dp"
+                android:text="@string/completa"
+                android:textSize="16sp" />
+        </LinearLayout>
+    </ScrollView>
 
     <LinearLayout
         android:id="@+id/indice"
@@ -251,14 +373,40 @@
                 android:src="@drawable/volver" />
 
             <TextView
-                android:id="@+id/titulo_indice"
+                android:id="@+id/pestana_indice"
                 style="@style/Titular"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
-                android:accessibilityHeading="true"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="@drawable/toque"
+                android:gravity="center"
+                android:singleLine="true"
                 android:text="@string/indice"
-                android:textSize="20sp" />
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/pestana_paginas"
+                style="@style/Titular"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="@drawable/toque"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="@string/paginas"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/pestana_marcadores"
+                style="@style/Titular"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="@drawable/toque"
+                android:gravity="center"
+                android:singleLine="true"
+                android:text="@string/marcadores"
+                android:textSize="15sp" />
         </LinearLayout>
 
         <ListView
@@ -270,5 +418,41 @@
             android:dividerHeight="0dp"
             android:fastScrollEnabled="true"
             android:scrollbarStyle="outsideOverlay" />
+
+        <GridView
+            android:id="@+id/paginas"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:columnWidth="112dp"
+            android:fastScrollEnabled="true"
+            android:listSelector="@drawable/toque"
+            android:numColumns="auto_fit"
+            android:paddingHorizontal="8dp"
+            android:scrollbarStyle="outsideOverlay"
+            android:stretchMode="columnWidth"
+            android:visibility="gone" />
+
+        <ListView
+            android:id="@+id/marcadores"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:scrollbarStyle="outsideOverlay"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/sin_marcadores"
+            style="@style/Suave"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:lineSpacingMultiplier="1.15"
+            android:padding="32dp"
+            android:text="@string/sin_marcadores"
+            android:textSize="16sp"
+            android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>

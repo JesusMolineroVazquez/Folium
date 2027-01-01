@@ -3,6 +3,7 @@ use crate::api::*;
 use crate::recientes::{carpeta, Recientes};
 use folium_core::hoja::Formato;
 use folium_visor::libro::Libro;
+use folium_visor::mira::Mira;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -53,7 +54,7 @@ pub fn guarda_portada(l: &Libro, r: &Path) {
     let k = LADO / w.max(h);
     let (pw, ph) = (((w * k) as usize).max(1), ((h * k) as usize).max(1));
     let mut px = vec![255u8; pw * ph * 3];
-    if !l.dibuja(0, pw as f64 / w, ph as f64 / h, 0.0, 0.0, pw, ph, &mut px, pw * 3, Formato::Rgb, None, None) {
+    if !l.dibuja(0, &Mira::default(), pw as f64 / w, ph as f64 / h, 0.0, 0.0, pw, ph, &mut px, pw * 3, Formato::Rgb, None, None) {
         return;
     }
     let mut d = [pw as u32, ph as u32].map(|v| v.to_le_bytes()).concat();

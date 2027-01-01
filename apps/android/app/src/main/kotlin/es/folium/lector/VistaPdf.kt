@@ -1,9 +1,11 @@
 package es.folium.lector
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -29,11 +31,32 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-/** El documento, con las páginas una debajo de otra. Solo pega teselas ya dibujadas: dibujarlas es cosa de [Teselas]. */
+/** El documento, con las páginas una debajo de otra o pasándolas de lado. Solo pega teselas ya dibujadas: dibujarlas es cosa de [Teselas]. */
 class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private var doc: Documento? = null
     private var teselas: Teselas? = null
     private var plano: Plano? = null
+
+    /** Lo que miden las páginas enteras y derechas, en puntos y una detrás de otra, y por dónde se recorta cada una. */
+    private var medidas = FloatArray(0)
+    private var cajas = IntArray(0)
+
+    /** Cómo se ve todo. */
+    var forma = Forma()
+        private set
+
+    /** Página a página: la fila que se ve. */
+    private var fila = 0
+
+    /** Las páginas con una cinta puesta. */
+    var marcadas: Set<Int> = emptySet()
+        set(v) {
+            field = v
+            invalidate()
+        }
+
+    /** Hay páginas en pequeño nuevas. */
+    var alHaberMini: (() -> Unit)? = null
 
     /** Lo que mide de ancho una página, en píxeles. */
     private var ancho = 1.0
@@ -105,12 +128,15 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     // ---- el documento ----
 
-    fun pon(d: Documento, marca: Marca?) {
+    fun pon(d: Documento, marca: Marca?, f: Forma) {
         quita()
+        forma = f
         doc = d
         marcas = Marcas(this, d)
         enlaces = Enlaces(d) { invalidate() }
-        plano = Plano.iguales(d.paginas, d.primera)
+        medidas = FloatArray(2 * d.paginas) { d.primera[it % 2] }
+        recorta()
+        reparte()
         pendiente = marca ?: Marca(0, 0f)
         ajustado = true
         if (width > 0) coloca()
@@ -121,6 +147,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     fun quita() {
         rueda.abortAnimation()
         zoom.para()
+        paso.salta(0.0)
+        ida = null
+        sueltaRecortes()
         teselas?.cierra()
         teselas = null
         marcas?.cierra()
@@ -131,18 +160,116 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         asoma.salta(0.0)
         doc = null
         plano = null
+        marcadas = emptySet()
         invalidate()
     }
 
-    /** Las medidas de verdad de todas las páginas. Lo que se está viendo no se mueve. */
-    fun mide(p: Plano) {
+    /** Las medidas de verdad de todas las páginas, en puntos. Lo que se está viendo no se mueve. */
+    fun mide(m: FloatArray) {
+        if (m.size != medidas.size) return
+        recoloca {
+            medidas = m
+            if (recortes != 0L) cajas = Motor.cajasRecortes(recortes, medidas)
+        }
+    }
+
+    /** Cambia cómo se ve el documento, sin perder por dónde se iba. */
+    fun pon(f: Forma) {
+        if (f == forma) return
+        if (plano == null) {
+            forma = f
+            return
+        }
+        val antes = forma
+        rueda.abortAnimation()
+        zoom.para()
+        ampliando = false
+        paso.salta(0.0)
+        ida = null
+        var m = pendiente ?: marca()
+        // girada ya no tiene arriba lo mismo: se empieza por el principio
+        if (f.giro != antes.giro) m = Marca(pagina, 0f)
+        forma = f
+        if (f.recorta != antes.recorta) recorta()
+        reparte()
+        ajustado = true
+        pendiente = m
+        if (width > 0) coloca()
+        invalidate()
+    }
+
+    /** Vuelve a colocar las páginas tras cambiar lo que miden, sin que se mueva lo que se está viendo. */
+    private fun recoloca(cambia: () -> Unit) {
+        if (plano == null) return
         val m = pendiente ?: marca()
-        plano = p
+        cambia()
+        reparte()
         if (width > 0) {
             ve(m)
             invalidate()
         }
     }
+
+    private fun reparte() {
+        plano = Plano.de(medidas, forma.doble, forma.portada, ::mira)
+    }
+
+    /** Cómo se está viendo una página, lo que mide entera y cómo se vería con sus márgenes. */
+    private fun mira(i: Int) =
+        if (4 * i + 3 < cajas.size) Mira(forma.giro, cajas[4 * i], cajas[4 * i + 1], cajas[4 * i + 2], cajas[4 * i + 3]) else Mira(forma.giro)
+
+    private fun w(i: Int) = medidas[2 * i].takeIf { it > 0f } ?: 595f
+    private fun h(i: Int) = medidas[2 * i + 1].takeIf { it > 0f } ?: 842f
+
+    // ---- recortar los márgenes ----
+
+    /** Quien mira por dónde se recorta cada página. */
+    private var recortes = 0L
+
+    private fun recorta() {
+        sueltaRecortes()
+        if (forma.recorta) recortes = doc?.con { Motor.recortes(it) } ?: 0
+        if (recortes != 0L) postDelayed(miraRecortes, 30)
+    }
+
+    private fun sueltaRecortes() {
+        removeCallbacks(miraRecortes)
+        if (recortes != 0L) Motor.sueltaRecortes(recortes)
+        recortes = 0
+        cajas = IntArray(0)
+    }
+
+    private val miraRecortes: Runnable = object : Runnable {
+        override fun run() {
+            if (recortes == 0L) return
+            val v = Motor.hayRecortes(recortes)
+            // con el dedo puesto no se mueve nada
+            if (v and 1 != 0) nuevos = true
+            if (nuevos && !tocando && rueda.isFinished && !ampliando && desliz == 0.0) {
+                nuevos = false
+                recoloca { cajas = Motor.cajasRecortes(recortes, medidas) }
+            }
+            if (v and 2 != 0 || nuevos) postDelayed(this, 60)
+        }
+    }
+    private var nuevos = false
+
+    // ---- en pequeño ----
+
+    private fun enPequeno(i: Int, w: Int, h: Int): Mini {
+        val m = Mira(forma.giro)
+        val (pw, ph) = m.ancho(w(i), h(i)) to m.alto(w(i), h(i))
+        val k = minOf(w / pw, h / ph)
+        return Mini(i, (pw * k).roundToInt().coerceAtLeast(1), (ph * k).roundToInt().coerceAtLeast(1), noche, forma.giro)
+    }
+
+    /** Pide esas páginas enteras, para que quepan en [w]×[h], por orden de prisa. */
+    fun pideMinis(v: List<Int>, w: Int, h: Int) {
+        teselas?.pideMinis(v.filter { it in 0 until paginas }.map { enPequeno(it, w, h) })
+    }
+
+    /** Lo que mide una página en pequeño, y su dibujo si ya está. */
+    fun mini(i: Int, w: Int, h: Int): Pair<Mini, Bitmap?> = enPequeno(i, w, h).let { it to teselas?.mini(it) }
 
     /** Ya no se ve: que no gaste. Al volver, se pide otra vez lo que falte. */
     fun descansa() {
@@ -163,8 +290,19 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     fun punto(cx: Float, cy: Float): Punto? {
         val p = plano ?: return null
-        val i = p.en((y + cy) / ancho)
-        return Punto(i, ((x + cx) / ancho).toFloat(), ((y + cy) / ancho - p.arriba(i)).toFloat(), ancho.toFloat())
+        val i = p.alLado(if (forma.deUna) fila else p.filaEn((y + cy) / ancho), (x + cx) / ancho)
+        val (m, w, h) = Triple(mira(i), w(i), h(i))
+        val k = m.ancho(w, h)
+        val (px, py) = m.de(w, h, ((x + cx) / ancho - p.izquierda(i)) * k, ((y + cy) / ancho - p.arriba(i)) * k)
+        return Punto(i, (px / w).toFloat(), (py / w).toFloat(), (ancho * w / k).toFloat())
+    }
+
+    /** Dónde se ve un punto de una página, los dos en anchos: el primero, de la página entera y derecha; el otro, de lo que se ve. */
+    private fun seVe(i: Int, x: Float, y: Float): Pair<Double, Double> {
+        val (m, w, h) = Triple(mira(i), w(i), h(i))
+        val k = m.ancho(w, h)
+        val (vx, vy) = m.a(w, h, x.toDouble() * w, y.toDouble() * w)
+        return vx / k to vy / k
     }
 
     val seleccion get() = marcas?.seleccion
@@ -199,9 +337,12 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     fun ensena(i: Int, r: RectF) {
         val p = plano ?: return
         rueda.abortAnimation()
+        if (forma.deUna && p.fila(i) != fila) ve(Marca(i, 0f))
+        val (a, b) = seVe(i, r.left, r.top) to seVe(i, r.right, r.bottom)
         val arriba = p.arriba(i) * ancho - y
-        val (x0, x1) = r.left * ancho - x to r.right * ancho - x
-        val (y0, y1) = arriba + r.top * ancho to arriba + r.bottom * ancho
+        val lado = p.izquierda(i) * ancho - x
+        val (x0, x1) = lado + minOf(a.first, b.first) * ancho to lado + maxOf(a.first, b.first) * ancho
+        val (y0, y1) = arriba + minOf(a.second, b.second) * ancho to arriba + maxOf(a.second, b.second) * ancho
         val t0 = margen.top + cabecera + 16.0 * densidad
         val t1 = height - maxOf(margen.bottom + pie, teclado) - 16.0 * densidad
         if (y0 < t0 || y1 > t1) y += (y0 + y1) / 2 - (t0 + (t1 - t0) * 0.35)
@@ -231,31 +372,65 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private val libreH get() = (height - margen.top - margen.bottom).coerceAtLeast(1)
 
     /** El ancho con que la página llena la pantalla; en las muy anchas, el que se lee bien. */
-    private val ajuste get() = minOf(libreW - 2.0 * minOf(hueco, libreW * 0.02f), 900.0 * densidad).roundToInt().toDouble()
+    private val aLoAncho: Double
+        get() {
+            val n = plano?.anchura ?: 1.0
+            return (minOf(libreW - 2.0 * minOf(hueco, libreW * 0.02f), 900.0 * densidad * n) / n).roundToInt().toDouble()
+        }
+
+    /** El ancho de página al que se vuelve siempre: ese o, si se quiere ver entera, el que cabe. */
+    private var ajuste = 1.0
+
+    private fun ajusteDe(f: Int): Double {
+        val p = plano ?: return aLoAncho
+        if (!forma.entera) return aLoAncho
+        val cabe = (if (forma.deUna) libreH else libreH - cabecera - pie) / p.altoDe(f)
+        return minOf(aLoAncho, cabe.toInt().coerceAtLeast(16).toDouble())
+    }
+
+    private fun ajusta(f: Int) {
+        ajuste = ajusteDe(f)
+        if (ajustado) ancho = ajuste
+    }
 
     val pagina: Int
         get() {
             val p = plano ?: return 0
-            return p.en((y + margen.top + libreH * 0.4) / ancho)
+            return if (forma.deUna) p.deFila(fila).first else p.en((y + margen.top + libreH * 0.4) / ancho)
         }
     val paginas get() = plano?.paginas ?: 0
 
+    /** Las páginas que van en la misma fila que la que se ve. */
+    val juntas get() = plano?.let { it.deFila(it.fila(pagina)) } ?: 0..0
+
+    /** La parte de la página contando con los márgenes, aunque no se vean: así vale también cuando se vean. */
     fun marca(): Marca {
         val p = plano ?: return Marca(0, 0f)
         val v = (y + margen.top + cabecera) / ancho
-        val i = p.en(v)
-        return Marca(i, ((v - p.arriba(i)) / p.alto(i)).coerceIn(0.0, 1.0).toFloat())
+        val i = if (forma.deUna) p.deFila(fila).first else p.en(v)
+        if (forma.deUna && cabe(fila, ancho)) return Marca(i, 0f)
+        val f = ((v - p.arriba(i)) / p.alto(i)).coerceIn(0.0, 1.0).toFloat()
+        return Marca(i, mira(i).pasa(Mira(forma.giro), w(i), h(i), f))
     }
 
     private fun ve(m: Marca) {
         val p = plano ?: return
         val i = m.pagina.coerceIn(0, p.paginas - 1)
-        y = (p.arriba(i) + m.parte * p.alto(i)) * ancho - margen.top - cabecera
+        fila = p.fila(i)
+        if (forma.entera || forma.deUna) ajusta(fila)
+        val f = Mira(forma.giro).pasa(mira(i), w(i), h(i), m.parte)
+        y = (p.arriba(i) + f * p.alto(i)) * ancho - margen.top - cabecera
         acota()
     }
 
-    fun veA(i: Int) {
+    private fun quieto() {
         rueda.abortAnimation()
+        paso.salta(0.0)
+        ida = null
+    }
+
+    fun veA(i: Int) {
+        quieto()
         ve(Marca(i, 0f))
         cambia(false)
         invalidate()
@@ -263,7 +438,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     /** Vuelve a donde se estaba. */
     fun vuelveA(m: Marca) {
-        rueda.abortAnimation()
+        quieto()
         ve(m)
         cambia(false)
         invalidate()
@@ -272,12 +447,17 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Va a un sitio del documento, que queda justo debajo de los mandos. */
     fun sigue(d: Destino) {
         val p = plano ?: return
-        rueda.abortAnimation()
+        quieto()
         val aire = 12.0 * densidad
-        y = p.arriba(d.pagina.coerceIn(0, p.paginas - 1)) * ancho - margen.top - cabecera
-        if (d.y != null) y += maxOf(0.0, d.y * ancho - aire)
+        val i = d.pagina.coerceIn(0, p.paginas - 1)
+        ve(Marca(i, 0f))
+        y = p.arriba(i) * ancho - margen.top - cabecera
+        val (sx, sy) = seVe(i, d.x ?: 0f, d.y ?: 0f)
+        // girada, el sitio es donde caiga
+        if (d.y != null || forma.giro != 0 && d.x != null) y += maxOf(0.0, sy * ancho - aire)
         // de lado, solo si no se ve
-        if (d.x != null && (d.x * ancho - x < margen.left || d.x * ancho - x > width * 0.9)) x = d.x * ancho - margen.left - aire
+        val sitio = (p.izquierda(i) + sx) * ancho
+        if (d.x != null && (sitio - x < margen.left || sitio - x > width * 0.9)) x = sitio - margen.left - aire
         acota()
         cambia(false)
         invalidate()
@@ -286,21 +466,47 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Lo que se está leyendo, un poco por debajo de los mandos: la página y cuánto de ella queda por encima, en anchos. */
     fun cabeza(): Pair<Int, Float> {
         val p = plano ?: return 0 to 0f
-        val v = (y + margen.top + cabecera + 0.15 * libreH) / ancho
-        val i = p.en(v)
-        return i to (v - p.arriba(i)).toFloat()
+        val q = punto(width / 2f, (margen.top + cabecera + 0.15 * libreH).toFloat()) ?: return 0 to 0f
+        // girada no hay un sitio por el que se vaya: se dice la mitad
+        return if (forma.giro == 0) q.pagina to q.y else pagina to 0.5f * h(pagina) / w(pagina)
     }
 
     /** Hasta dónde se puede subir y bajar. */
     private fun topes(): Pair<Double, Double> {
+        if (forma.deUna) return topesDe(fila, ancho)
         val y0 = -(margen.top + cabecera).toDouble()
         return y0 to maxOf(y0, (plano?.total ?: 0.0) * ancho + margen.bottom + pie - height)
     }
 
+    /** ¿Cabe a lo alto, aunque los mandos la tapen un poco mientras están? */
+    private fun cabe(f: Int, ancho: Double) = plano!!.altoDe(f) * ancho <= libreH + 1
+
+    /** Página a página, hasta dónde se puede subir y bajar en la fila [f]. Si cabe, va en el centro. */
+    private fun topesDe(f: Int, ancho: Double): Pair<Double, Double> {
+        val p = plano!!
+        val a = p.arribaDe(f) * ancho
+        val h = p.altoDe(f) * ancho
+        if (cabe(f, ancho)) return (a - margen.top - (libreH - h) / 2).let { it to it }
+        val y0 = a - margen.top - cabecera
+        return y0 to maxOf(y0, a + h + margen.bottom + pie - height)
+    }
+
+    /** Hasta dónde se puede ir a los lados. Lo que cabe va en el centro. */
+    private fun lados(ancho: Double): Pair<Double, Double> {
+        val w = plano!!.anchura * ancho
+        return if (w <= libreW) (-margen.left - (libreW - w) / 2).let { it to it }
+        else -margen.left - hueco.toDouble() to w + margen.right + hueco - width
+    }
+
     private fun acota() {
         val p = plano ?: return
-        x = if (ancho <= libreW) -margen.left - (libreW - ancho) / 2
-        else x.coerceIn(-margen.left - hueco.toDouble(), ancho + margen.right + hueco - width)
+        val (x0, x1) = lados(ancho)
+        x = x.coerceIn(x0, x1)
+        if (forma.deUna) {
+            val (a, b) = topes()
+            y = y.coerceIn(a, b)
+            return
+        }
         val h = p.total * ancho
         val (y0, y1) = topes()
         // lo que cabe entero se centra
@@ -310,15 +516,15 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private fun coloca() {
         val m = pendiente ?: marca()
         pendiente = null
-        if (ajustado) ancho = ajuste
+        ajusta(plano!!.fila(m.pagina.coerceIn(0, paginas - 1)))
         // cada tesela, tan ancha como la página: así una pantalla son pocas y no hay costuras a los lados
-        val lado = ajuste.toInt().coerceIn(256, 2560)
+        val lado = aLoAncho.toInt().coerceIn(256, 2560)
         val d = doc
         if (d != null && teselas?.lado != lado) {
             teselas?.cierra()
             val alto = 640
             val tope = maxOf(6L * width * height * 4, 96L shl 20)
-            teselas = Teselas(d, lado, alto, tope) { postInvalidateOnAnimation() }
+            teselas = Teselas(d, lado, alto, tope, { post { alHaberMini?.invoke() } }) { postInvalidateOnAnimation() }
         }
         ve(m)
         cambia(false)
@@ -356,25 +562,70 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val w = ancho.roundToInt().coerceAtLeast(1)
         val base = ajuste.toInt()
         val pide = ArrayList<Clave>()
-        val px = (-x).roundToLong()
-        var i = p.en(y / ancho)
-        val primera = i
+        marcas?.empieza()
+        entero = true
+        nitido = true
+        val primera = if (forma.deUna) fila else p.filaEn(y / ancho)
+        var f = primera
+        if (forma.deUna) {
+            val d = desliz * vuelta
+            pintaFila(c, f++, Pose(x - d, y, ancho), pide)
+            val lado = if (d < 0) 1 else -1
+            if (d != 0.0 && fila + lado in 0 until p.filas) {
+                val q = pose(fila + lado, lado)
+                pintaFila(c, fila + lado, Pose(q.x - d - lado * vuelta, q.y, q.ancho), pide)
+            }
+        } else {
+            while (f < p.filas && (p.arribaDe(f) * ancho - y).roundToLong() < height) pintaFila(c, f++, Pose(x, y, ancho), pide)
+        }
+        val vistas = pide.size
+        // ampliado se mira al centro, así que se empieza por ahí
+        if (!ampliando && w > ajuste * 1.05) pide.sortBy { lejos(t, it) }
+        if (t.pesado) adelanta(t, pide)
+        if (!ampliando) {
+            // lo de al lado, por si se sigue avanzando: una pantalla, o una orilla si el documento cuesta
+            val mas = if (t.lento) height / 4 else height
+            for (j in primera until f) vecina(j, Pose(x, y, ancho), mas, pide)
+            for (j in intArrayOf(f, primera - 1, f + 1)) {
+                if (j in 0 until p.filas) vecina(j, if (forma.deUna) pose(j, if (j < fila) -1 else 1) else Pose(x, y, ancho), mas, pide)
+            }
+            if (recortes != 0L) miraMargenes(p.deFila(primera).first, p.deFila(f - 1).last)
+        }
+        t.pide(pide, vistas, w, base) { altoDe(it.pagina, it.ancho) }
+        if (trabajando == nitido) {
+            trabajando = !nitido
+            alTrabajar?.invoke(trabajando)
+        }
+        if (BuildConfig.MIDE) crono.pinta(c, t, if (ampliando) null else w / ajuste, nitido, entero, height - margen.bottom - pie)
+        pintaAsa(c)
+        marcas?.pintaTiradores(c)
+        bordes(c)
+    }
+
+    /** Dónde está puesto el documento: lo desplazado y lo que mide de ancho una página. */
+    private class Pose(val x: Double, val y: Double, val ancho: Double)
+
+    /** Se está pintando y está todo lo que se ve; y, si falta algo, lo que hay debajo ya se ve bien. */
+    private var entero = true
+    private var nitido = true
+
+    private fun pintaFila(c: Canvas, f: Int, pose: Pose, pide: ArrayList<Clave>) {
+        val p = plano!!
+        val t = teselas!!
         val m = marcas
-        m?.empieza()
-        // `entero`: está todo lo que se ve. `nitido`: si falta algo, lo que hay debajo ya se ve bien
-        var entero = true
-        var nitido = true
-        while (i < p.paginas) {
-            val arriba = (p.arriba(i) * ancho - y).roundToLong()
-            if (arriba >= height) break
+        val w = pose.ancho.roundToInt().coerceAtLeast(1)
+        for (i in p.deFila(f)) {
+            val arriba = (p.arriba(i) * pose.ancho - pose.y).roundToLong()
+            val px = (p.izquierda(i) * pose.ancho - pose.x).roundToLong()
             val h = altoDe(i, w)
+            val mira = mira(i)
             a.set(px.toFloat(), arriba.toFloat(), (px + w).toFloat(), (arriba + h).toFloat())
             if (ampliando) {
                 c.drawRect(a, papel)
-                val v = t.otras(i, 0, noche)
+                val v = t.otras(i, 0, noche, mira)
                 for (q in v) pega(c, q, w, h, px, arriba)
                 // si se aleja aparecen páginas nuevas: se dibujan a su tamaño normal, que siempre viene bien
-                if (v.isEmpty()) ventana(i, base, h.toLong(), w, px, arriba, 0, pide)
+                if (v.isEmpty()) ventana(i, ajuste.toInt(), h.toLong(), w, px, arriba, 0, pide)
             } else {
                 val antes = pide.size
                 ventana(i, w, h.toLong(), w, px, arriba, 0, pide)
@@ -386,38 +637,71 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 if (falta) {
                     entero = false
                     c.drawRect(a, papel)
-                    for (q in t.otras(i, w, noche)) pega(c, q, w, h, px, arriba)
+                    for (q in t.otras(i, w, noche, mira)) pega(c, q, w, h, px, arriba)
                 }
                 for (k in antes until pide.size) t.toma(pide[k])?.let { pega(c, it, w, h, px, arriba) }
             }
-            m?.pinta(c, i, w, px.toFloat(), arriba.toFloat())
+            if (m != null && m.hay(i)) {
+                aPantalla(i, mira, px, arriba, w)
+                // lo recortado no se ve
+                c.save()
+                c.clipRect(px.toFloat(), arriba.toFloat(), (px + w).toFloat(), (arriba + h).toFloat())
+                m.pinta(c, i, aqui)
+                c.restore()
+            }
+            if (i in marcadas) pintaCinta(c, px + w, arriba)
             if (!ampliando) enlaces?.toma(i)
-            i++
         }
-        val vistas = pide.size
-        // ampliado se mira al centro, así que se empieza por ahí
-        if (!ampliando && w > ajuste * 1.05) pide.sortBy { lejos(t, it, px) }
-        if (t.pesado) adelanta(t, pide)
-        if (!ampliando) {
-            // lo de al lado, por si se sigue avanzando: una pantalla, o una orilla si el documento cuesta
-            val mas = if (t.lento) height / 4 else height
-            for (j in primera until i) vecina(j, w, px, mas, pide)
-            for (j in intArrayOf(i, primera - 1, i + 1)) if (j in 0 until p.paginas) vecina(j, w, px, mas, pide)
-        }
-        t.pide(pide, vistas, w, base) { altoDe(it.pagina, it.ancho) }
-        if (trabajando == nitido) {
-            trabajando = !nitido
-            alTrabajar?.invoke(trabajando)
-        }
-        if (BuildConfig.MIDE) crono.pinta(c, t, if (ampliando) null else w / ajuste, nitido, entero, height - margen.bottom - pie)
-        pintaAsa(c)
-        m?.pintaTiradores(c)
-        bordes(c)
+    }
+
+    private val aqui = Matrix()
+    private val nueve = FloatArray(9)
+
+    /** Deja en [aqui] cómo se pasa de puntos de la página a la pantalla. */
+    private fun aPantalla(i: Int, mira: Mira, px: Long, arriba: Long, w: Int) {
+        val k = w / mira.ancho(w(i), h(i))
+        val v = mira.matriz(w(i), h(i))
+        for (j in 0 until 6) nueve[j] = (v[j] * k).toFloat()
+        nueve[2] += px.toFloat()
+        nueve[5] += arriba.toFloat()
+        nueve[6] = 0f
+        nueve[7] = 0f
+        nueve[8] = 1f
+        aqui.setValues(nueve)
+    }
+
+    private val cinta = Path()
+    private val deCinta = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = CINTA }
+
+    /** Cuelga del borde de arriba de la página, cerca de su esquina [px]. */
+    private fun pintaCinta(c: Canvas, px: Long, arriba: Long) {
+        val (w, h) = 14 * densidad to 26 * densidad
+        val x0 = px - 14 * densidad - w
+        val y0 = arriba.toFloat()
+        cinta.rewind()
+        cinta.moveTo(x0, y0)
+        cinta.lineTo(x0 + w, y0)
+        cinta.lineTo(x0 + w, y0 + h)
+        cinta.lineTo(x0 + w / 2, y0 + h - w * 0.4f)
+        cinta.lineTo(x0, y0 + h)
+        cinta.close()
+        c.drawPath(cinta, deCinta)
+    }
+
+    /** Las últimas páginas por las que se ha preguntado dónde se recortan. */
+    private var miradas = 0..-1
+
+    private fun miraMargenes(a: Int, b: Int) {
+        if (miradas.first == a && miradas.last == b) return
+        miradas = a..b
+        Motor.pideRecortes(recortes, a, b, 3, paginas)
+        removeCallbacks(miraRecortes)
+        postDelayed(miraRecortes, 30)
     }
 
     /** Lo lejos que queda una tesela del centro de la pantalla. */
-    private fun lejos(t: Teselas, k: Clave, px: Long): Double {
-        val cx = px + (k.x + 0.5) * t.lado - width / 2.0
+    private fun lejos(t: Teselas, k: Clave): Double {
+        val cx = plano!!.izquierda(k.pagina) * ancho - x + (k.x + 0.5) * t.lado - width / 2.0
         val cy = plano!!.arriba(k.pagina) * ancho - y + (k.y + 0.5) * t.alto - height / 2.0
         return abs(cx) + abs(cy)
     }
@@ -430,10 +714,11 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val k = previa(t, i)
         if (k == 0) return
         val f = k / ancho
-        val cx = (x + width / 2.0) * f / t.lado - 0.5
+        val cx = (x + width / 2.0 - plano!!.izquierda(i) * ancho) * f / t.lado - 0.5
         val cy = (y + height / 2.0 - plano!!.arriba(i) * ancho) * f / t.alto - 0.5
         val v = ArrayList<Clave>()
-        for (ty in 0..(altoDe(i, k) - 1) / t.alto) for (tx in 0..(k - 1) / t.lado) v.add(Clave(i, k, tx, ty, noche))
+        val mira = mira(i)
+        for (ty in 0..(altoDe(i, k) - 1) / t.alto) for (tx in 0..(k - 1) / t.lado) v.add(Clave(i, k, tx, ty, noche, mira))
         v.sortBy { abs(it.x - cx) * t.lado + abs(it.y - cy) * t.alto }
         pide.addAll(v)
     }
@@ -448,7 +733,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val y1 = minOf(((q.y + 1L) * t.alto * f).toLong(), altoDe(q.pagina, k).toLong()) - 1
         for (ty in (q.y.toLong() * t.alto * f / t.alto).toInt()..(y1 / t.alto).toInt()) {
             for (tx in (q.x.toLong() * t.lado * f / t.lado).toInt()..(x1 / t.lado).toInt()) {
-                if (!t.hay(Clave(q.pagina, k, tx, ty, noche))) return false
+                if (!t.hay(q.copy(ancho = k, x = tx, y = ty))) return false
             }
         }
         return true
@@ -456,9 +741,13 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     private val crono by lazy { Crono(densidad) }
 
-    private fun vecina(j: Int, w: Int, px: Long, mas: Int, pide: ArrayList<Clave>) {
-        val arriba = (plano!!.arriba(j) * ancho - y).roundToLong()
-        ventana(j, w, altoDe(j, w).toLong(), w, px, arriba, mas, pide)
+    private fun vecina(f: Int, pose: Pose, mas: Int, pide: ArrayList<Clave>) {
+        val p = plano!!
+        val w = pose.ancho.roundToInt().coerceAtLeast(1)
+        for (i in p.deFila(f)) {
+            val arriba = (p.arriba(i) * pose.ancho - pose.y).roundToLong()
+            ventana(i, w, altoDe(i, w).toLong(), w, (p.izquierda(i) * pose.ancho - pose.x).roundToLong(), arriba, mas, pide)
+        }
     }
 
     /** Las teselas de ancho [k] de la página [i] que tocan la pantalla, agrandada [mas] píxeles por arriba y por abajo. */
@@ -472,7 +761,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val y0 = ((-arriba - mas).coerceAtLeast(0) / alto).toInt()
         val y1 = ((height + mas - arriba).coerceAtMost(h) - 1) / alto
         if (x1 < 0 || y1 < 0) return
-        for (ty in y0..y1.toInt()) for (tx in x0..x1.toInt()) v.add(Clave(i, k, tx, ty, noche))
+        val mira = mira(i)
+        for (ty in y0..y1.toInt()) for (tx in x0..x1.toInt()) v.add(Clave(i, k, tx, ty, noche, mira))
     }
 
     /** Pone una tesela de la página que ocupa [w]×[h] en ([px], [py]), estirada si es de otro tamaño. */
@@ -532,6 +822,94 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         }
     }
 
+    // ---- pasar páginas de lado ----
+
+    /** Página a página, lo corrida que está la fila hacia un lado: 1 es una vuelta entera a la derecha, y asoma la de antes. */
+    private var desliz = 0.0
+    private val paso = Muelle(0.0, 500.0) { v ->
+        desliz = v
+        if (v == 0.0) ida = null
+        postInvalidateOnAnimation()
+    }
+
+    /** Lo que hay de una fila a la de al lado. */
+    private val vuelta get() = width + 24.0 * densidad
+
+    /** La que se acaba de dejar, y cómo estaba: mientras se va no cambia. */
+    private var ida: Pair<Int, Pose>? = null
+
+    /** Cómo se encontrará la fila [f] al llegar a ella hacia un [lado]: por arriba, y ampliada si se está ampliando. */
+    private fun pose(f: Int, lado: Int): Pose {
+        ida?.let { if (it.first == f) return it.second }
+        val w = if (ajustado) ajusteDe(f) else ancho
+        val (x0, x1) = lados(w)
+        return Pose(if (lado > 0) x0 else x1, topesDe(f, w).first, w)
+    }
+
+    /** Pasa a la fila de después, o a la de antes, con suavidad. Falso si no la hay. */
+    fun pasa(adelante: Boolean, alFinal: Boolean = false, v: Double = 0.0): Boolean {
+        val p = plano ?: return false
+        val lado = if (adelante) 1 else -1
+        val f = (if (forma.deUna) fila else p.fila(pagina)) + lado
+        if (f !in 0 until p.filas) return false
+        if (!forma.deUna) {
+            veA(p.deFila(f).first)
+            return true
+        }
+        rueda.abortAnimation()
+        zoom.para()
+        ampliando = false
+        val q = pose(f, lado)
+        ida = fila to Pose(x, y, ancho)
+        fila = f
+        ajuste = ajusteDe(f)
+        ancho = q.ancho
+        x = q.x
+        y = if (alFinal) topesDe(f, ancho).second else q.y
+        acota()
+        // lo que se ve no salta: la nueva empieza donde asomaba
+        paso.lanza((desliz + lado).coerceIn(-1.0, 1.0), v)
+        cambia(false)
+        return true
+    }
+
+    /** Página a página, avanza lo que se dice o pasa a la otra si ya no queda nada que ver de esta. */
+    private fun avanza(dy: Double) {
+        if (!forma.deUna) return desliza(dy)
+        val (y0, y1) = topes()
+        if (if (dy > 0) y >= y1 - 1 else y <= y0 + 1) pasa(dy > 0, dy < 0) else desliza(dy)
+    }
+
+    /** Lo que se hace con el dedo, página a página: aún no se sabe, pasar páginas o mover la que hay. */
+    private enum class Gesto { NADA, PASA, MUEVE }
+
+    private var gesto = Gesto.NADA
+    private var golpe = 0f
+
+    /** El dedo se ha ido [dx] hacia la izquierda desde que se puso, y [dy] hacia arriba: ¿quiere pasar de página? */
+    private fun quierePasar(dx: Float, dy: Float): Boolean {
+        val (x0, x1) = lados(ancho)
+        return abs(dx) > abs(dy) * 1.2f && if (dx > 0) x >= x1 - 2 else x <= x0 + 2
+    }
+
+    private fun arrastraPagina(dx: Float) {
+        val p = plano ?: return
+        val hay = if (desliz - dx < 0) fila + 1 < p.filas else fila > 0
+        // donde no hay más, cuesta
+        desliz = (desliz - dx / vuelta * if (hay) 1.0 else 0.25).coerceIn(-1.0, 1.0)
+        postInvalidateOnAnimation()
+    }
+
+    /** Se ha levantado el dedo: a la otra, o se vuelve. */
+    private fun sueltaPagina() {
+        gesto = Gesto.NADA
+        val v = golpe / vuelta
+        val a = if (abs(golpe) > 350 * densidad) -golpe.toDouble() else if (abs(desliz) > 0.25) -desliz else 0.0
+        val va = a != 0.0 && (a > 0) == (desliz < 0) && pasa(a > 0, v = v)
+        if (!va) paso.lanza(desliz, 0.0)
+        golpe = 0f
+    }
+
     private val quieta = Runnable { alMover?.invoke(pagina, false) }
 
     private fun cambia(moviendose: Boolean) {
@@ -579,6 +957,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** En documentos de un par de páginas solo estorbaría. */
     private val hayAsa: Boolean
         get() {
+            if (forma.deUna || plano == null) return false
             val (y0, y1) = topes()
             return paginas >= 4 && y1 - y0 > 3.0 * height
         }
@@ -701,7 +1080,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Lo ancho que puede llegar a ser: el más pequeño deja ver la página entera. */
     private fun limites(): Pair<Double, Double> {
         val p = plano ?: return 1.0 to 1.0
-        val cabe = (libreH - cabecera - pie) / p.alto(pagina)
+        val cabe = (libreH - cabecera - pie) / p.altoDe(p.fila(pagina))
         return minOf(ajuste, maxOf(cabe, ajuste * 0.2)) to ajuste * 60
     }
 
@@ -747,7 +1126,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         private var fy = 0f
         override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
             zoom.para()
-            rueda.abortAnimation()
+            quieto()
+            gesto = Gesto.MUEVE
             ampliando = true
             fx = d.focusX
             fy = d.focusY
@@ -774,11 +1154,25 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 zoom.para()
                 acabaDeAmpliar()
             }
+            // se ha cogido la página al vuelo
+            paso.para()
+            golpe = 0f
+            gesto = if (desliz != 0.0) Gesto.PASA else Gesto.NADA
             return true
         }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (dedos.isInProgress) return false
+            if (forma.deUna) {
+                if (gesto == Gesto.NADA) {
+                    val (tx, ty) = if (e1 == null) dx to dy else e1.x - e2.x to e1.y - e2.y
+                    gesto = if (!ampliando && quierePasar(tx, ty)) Gesto.PASA else Gesto.MUEVE
+                }
+                if (gesto == Gesto.PASA) {
+                    arrastraPagina(dx)
+                    return true
+                }
+            }
             // de lado solo si hay algo que ver
             val sobra = mueve(dx.toDouble(), dy.toDouble())
             if (sobra < 0) tope.onPull((-sobra / height).toFloat(), e2.x / width)
@@ -787,7 +1181,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         }
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (dedos.isInProgress || ampliando) return false
+            if (gesto == Gesto.PASA) golpe = vx
+            if (dedos.isInProgress || ampliando || gesto == Gesto.PASA) return false
             // casi recto hacia abajo es recto hacia abajo
             lanza(if (abs(vx) * 3 < abs(vy)) 0f else -vx, -vy)
             return true
@@ -839,6 +1234,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         dedos.onTouchEvent(e)
         gestos.onTouchEvent(e)
         if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (gesto == Gesto.PASA) sueltaPagina()
             tope.onRelease()
             fondo.onRelease()
         }
@@ -847,13 +1243,22 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     // ---- ratón, teclado y lectores de pantalla ----
 
+    /** Cuándo pasó de página la rueda por última vez. */
+    private var pasada = 0L
+
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_SCROLL && e.isFromSource(InputDevice.SOURCE_CLASS_POINTER) && plano != null) {
             val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
             if (e.metaState and KeyEvent.META_CTRL_ON != 0) {
                 amplia((ancho * exp(v * 0.18)).roundToInt().toDouble(), e.x, e.y)
             } else {
-                mueve(e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 64.0 * densidad, -v * 64.0 * densidad)
+                val (y0, y1) = topes()
+                // página a página, donde ya no queda nada la rueda pasa a la otra; de una en una, que un panel táctil avisa mucho
+                if (forma.deUna && v != 0f && (if (v < 0) y >= y1 - 1 else y <= y0 + 1)) {
+                    if (e.eventTime - pasada > 250 && pasa(v < 0, v > 0)) pasada = e.eventTime
+                } else {
+                    mueve(e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 64.0 * densidad, -v * 64.0 * densidad)
+                }
             }
             return true
         }
@@ -864,11 +1269,15 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         if (plano == null) return super.onKeyDown(k, e)
         val pantalla = libreH * 0.9
         when (k) {
-            KeyEvent.KEYCODE_PAGE_DOWN -> desliza(pantalla)
-            KeyEvent.KEYCODE_PAGE_UP -> desliza(-pantalla)
-            KeyEvent.KEYCODE_SPACE -> desliza(if (e.isShiftPressed) -pantalla else pantalla)
-            KeyEvent.KEYCODE_DPAD_DOWN -> desliza(80.0 * densidad)
-            KeyEvent.KEYCODE_DPAD_UP -> desliza(-80.0 * densidad)
+            KeyEvent.KEYCODE_PAGE_DOWN -> avanza(pantalla)
+            KeyEvent.KEYCODE_PAGE_UP -> avanza(-pantalla)
+            KeyEvent.KEYCODE_SPACE -> avanza(if (e.isShiftPressed) -pantalla else pantalla)
+            KeyEvent.KEYCODE_DPAD_DOWN -> avanza(80.0 * densidad)
+            KeyEvent.KEYCODE_DPAD_UP -> avanza(-80.0 * densidad)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (!forma.deUna || e.hasModifiers(KeyEvent.META_ALT_ON)) return super.onKeyDown(k, e)
+                pasa(k == KeyEvent.KEYCODE_DPAD_RIGHT)
+            }
             KeyEvent.KEYCODE_MOVE_HOME -> veA(0)
             KeyEvent.KEYCODE_MOVE_END -> veA(paginas - 1)
             KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS -> ampliaDespacio(ancho * 1.25, width / 2f, height / 2f)
@@ -888,8 +1297,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     override fun performAccessibilityAction(accion: Int, args: Bundle?): Boolean {
         when (accion) {
-            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> desliza(libreH * 0.9)
-            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> desliza(-libreH * 0.9)
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> avanza(libreH * 0.9)
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> avanza(-libreH * 0.9)
             else -> return super.performAccessibilityAction(accion, args)
         }
         return true
@@ -898,6 +1307,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     companion object {
         private const val PAPEL = 0xFFFFFFFF.toInt()
         private const val PAPEL_NOCHE = 0xFF141414.toInt()
+        private const val CINTA = 0xFFC8322B.toInt()
 
         /** Lo que se ve del asa, sin escalar. */
         private const val ANCHO_ASA = 28f

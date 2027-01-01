@@ -2,6 +2,8 @@
 use crate::api::*;
 use crate::app::*;
 use crate::barra;
+use crate::imprime;
+use crate::lateral::Hoja;
 use crate::pregunta::pregunta;
 use crate::portapapeles;
 use folium_core::indice::Destino;
@@ -12,6 +14,9 @@ use std::ptr::null;
 const ABRIR: usize = 100;
 const CERRAR: usize = 101;
 const SALIR: usize = 102;
+pub const IMPRIMIR: usize = 103;
+pub const COPIAR_FICHERO: usize = 104;
+pub const ENSENAR: usize = 105;
 pub const RECIENTE: usize = 110;
 const ACERCAR: usize = 200;
 const ALEJAR: usize = 201;
@@ -21,6 +26,14 @@ pub const PAGINA: usize = 204;
 pub const NOCHE: usize = 205;
 const COMPLETA: usize = 206;
 pub const INDICE: usize = 207;
+pub const MINIATURAS: usize = 208;
+pub const MARCADORES: usize = 209;
+pub const DE_UNA: usize = 210;
+pub const DOBLE: usize = 211;
+pub const PORTADA: usize = 212;
+pub const GIRAR: usize = 213;
+pub const GIRAR_ATRAS: usize = 214;
+pub const RECORTAR: usize = 215;
 const IR: usize = 300;
 const SIGUIENTE: usize = 301;
 const ANTERIOR: usize = 302;
@@ -28,15 +41,19 @@ const PRIMERA: usize = 303;
 const ULTIMA: usize = 304;
 pub const ATRAS: usize = 305;
 pub const ADELANTE: usize = 306;
+pub const MARCAR: usize = 307;
 const ACERCA: usize = 400;
 const COPIAR: usize = 500;
 const TODO: usize = 501;
 const BUSCAR: usize = 502;
 const OTRA: usize = 503;
 const LA_DE_ANTES: usize = 504;
+pub const COPIAR_PAGINA: usize = 505;
 const ABRE_FICHA: usize = 600;
 const QUITA_FICHA: usize = 601;
 const COPIA_ENLACE: usize = 602;
+const NOMBRA_MARCA: usize = 603;
+const QUITA_MARCA: usize = 604;
 
 /// La barra de menús y, dentro, el de los recientes.
 pub unsafe fn menus() -> (H, H) {
@@ -55,10 +72,15 @@ pub unsafe fn menus() -> (H, H) {
     AppendMenuW(a, 0x10, rec as usize, ancho("Abrir &reciente").as_ptr());
     pon(a, CERRAR, "&Cerrar documento\tCtrl+W");
     pon(a, 0, "");
+    pon(a, IMPRIMIR, "&Imprimir…\tCtrl+P");
+    pon(a, COPIAR_FICHERO, "Copiar el arc&hivo, para enviarlo");
+    pon(a, ENSENAR, "&Mostrar en la carpeta");
+    pon(a, 0, "");
     pon(a, SALIR, "&Salir\tAlt+F4");
     let m = sub("&Edición");
     pon(m, COPIAR, "&Copiar\tCtrl+C");
     pon(m, TODO, "Seleccionar &todo\tCtrl+A");
+    pon(m, COPIAR_PAGINA, "Copiar la &página como imagen");
     pon(m, 0, "");
     pon(m, BUSCAR, "&Buscar…\tCtrl+F");
     pon(m, OTRA, "Buscar &siguiente\tF3");
@@ -71,11 +93,23 @@ pub unsafe fn menus() -> (H, H) {
     pon(m, ANCHO, "Ajustar al a&ncho\tCtrl+0");
     pon(m, PAGINA, "Ajustar a la &página\tCtrl+2");
     pon(m, 0, "");
+    pon(m, DE_UNA, "Pá&gina a página\tCtrl+4");
+    pon(m, DOBLE, "&Dos páginas a la vez\tCtrl+5");
+    pon(m, PORTADA, "Con la po&rtada aparte");
+    pon(m, 0, "");
+    pon(m, GIRAR, "Girar a la d&erecha\tCtrl+R");
+    pon(m, GIRAR_ATRAS, "Girar a la i&zquierda\tCtrl+Mayús+R");
+    pon(m, RECORTAR, "Recortar los &márgenes\tCtrl+M");
+    pon(m, 0, "");
     pon(m, INDICE, "&Índice\tF4");
-    pon(m, NOCHE, "Modo n&oche\tCtrl+N");
-    pon(m, COMPLETA, "Pantalla &completa\tF11");
+    pon(m, MINIATURAS, "Páginas en peq&ueño\tF5");
+    pon(m, MARCADORES, "Mar&cadores\tF6");
+    pon(m, 0, "");
+    pon(m, NOCHE, "Modo noc&he\tCtrl+N");
+    pon(m, COMPLETA, "Pantalla c&ompleta\tF11");
     let m = sub("&Ir");
     pon(m, IR, "&Ir a la página…\tCtrl+G");
+    pon(m, MARCAR, "&Marcar esta página\tCtrl+D");
     pon(m, 0, "");
     pon(m, ATRAS, "&Volver a donde estaba\tAlt+←");
     pon(m, ADELANTE, "A&delante\tAlt+→");
@@ -115,16 +149,28 @@ pub fn menu_de_boton(v: H, x: i32, y: i32) {
         }
         return;
     }
-    let Some(Some(hay)) = con(|a| a.vista.as_ref().map(|v| v.seleccion().is_some())) else { return };
+    let Some(Some((hay, marcada))) = con(|a| a.vista.as_ref().map(|v| (v.seleccion().is_some(), a.marcas.iter().any(|m| v.juntas().contains(&m.pagina))))) else { return };
     unsafe {
         let m = CreatePopupMenu();
         AppendMenuW(m, if hay { 0 } else { 1 }, COPIAR, ancho("&Copiar\tCtrl+C").as_ptr());
         AppendMenuW(m, 0, TODO, ancho("Seleccionar &todo\tCtrl+A").as_ptr());
         AppendMenuW(m, 0, BUSCAR, ancho("&Buscar…\tCtrl+F").as_ptr());
+        AppendMenuW(m, 0x800, 0, null());
+        AppendMenuW(m, if marcada { 8 } else { 0 }, MARCAR, ancho("&Marcar esta página\tCtrl+D").as_ptr());
+        AppendMenuW(m, 0, COPIAR_PAGINA, ancho("Copiar la &página como imagen").as_ptr());
         let mut p = POINT { x, y };
         ClientToScreen(v, &mut p);
         TrackPopupMenu(m, 0, p.x, p.y, 0, v, null());
         DestroyMenu(m);
+    }
+}
+
+/// El de un marcador de los del panel `hijo`, que es una ventana dentro de la nuestra.
+pub fn menu_de_marca(v: H, hijo: H, x: i32, y: i32, i: usize) {
+    match elige_de(hijo, x, y, &[(NOMBRA_MARCA, "&Cambiar el nombre…"), (QUITA_MARCA, "&Quitar")]) {
+        NOMBRA_MARCA => nombra_marca(v, i),
+        QUITA_MARCA => quita_marca(i),
+        _ => {}
     }
 }
 
@@ -217,9 +263,7 @@ pub fn orden(v: H, id: usize) {
                 if a.vista.as_ref().and_then(|v| v.indice()).is_none_or(|i| i.is_empty()) {
                     return None;
                 }
-                a.ajustes.indice = !a.ajustes.indice;
-                a.ajustes.guarda();
-                a.al_dia();
+                a.alterna_panel(Hoja::Indice);
                 Some(if a.panel.abierto { a.panel.ventana() } else { v })
             });
             // con el índice recién abierto, las flechas son suyas
@@ -228,6 +272,37 @@ pub fn orden(v: H, id: usize) {
             }
             barra::coloca();
         }
+        MINIATURAS | MARCADORES => {
+            con(|a| {
+                if a.vista.is_some() {
+                    a.alterna_panel(if id == MINIATURAS { Hoja::Paginas } else { Hoja::Marcadores });
+                }
+            });
+            unsafe { SetFocus(v) };
+            barra::coloca();
+        }
+        DE_UNA => {
+            con(|a| a.reparte(|a| a.de_una = !a.de_una));
+        }
+        DOBLE => {
+            con(|a| a.reparte(|a| a.doble = !a.doble));
+        }
+        PORTADA => {
+            con(|a| a.reparte(|a| a.portada = !a.portada));
+        }
+        GIRAR | GIRAR_ATRAS => {
+            con(|a| a.mira(|v| v.gira(v.giro() + if id == GIRAR { 1 } else { 3 })));
+        }
+        RECORTAR => {
+            con(|a| a.mira(|v| v.pon_recorte(!v.recorta())));
+        }
+        MARCAR => {
+            con(|a| a.marca());
+        }
+        IMPRIMIR => imprime(v),
+        COPIAR_FICHERO => copia_fichero(v),
+        COPIAR_PAGINA => copia_pagina(v),
+        ENSENAR => ensena_fichero(v),
         ATRAS => {
             con(|a| a.mueve(|v| v.atras()));
         }
@@ -256,10 +331,10 @@ pub fn orden(v: H, id: usize) {
             }
         }
         SIGUIENTE => {
-            con(|a| a.mueve(|v| v.ve_a(v.pagina() + 1)));
+            con(|a| a.mueve(|v| _ = v.pasa(true)));
         }
         ANTERIOR => {
-            con(|a| a.mueve(|v| v.ve_a(v.pagina().saturating_sub(1))));
+            con(|a| a.mueve(|v| _ = v.pasa(false)));
         }
         PRIMERA => {
             con(|a| a.mueve(|v| v.salta_a(0)));
@@ -296,6 +371,20 @@ pub fn tecla(v: H, k: usize) -> bool {
         (true, VK_0 | VK_NUMPAD0) => ANCHO,
         (true, VK_1 | VK_NUMPAD1) => NORMAL,
         (true, VK_2 | VK_NUMPAD2) => PAGINA,
+        (true, VK_4 | VK_NUMPAD4) => DE_UNA,
+        (true, VK_5 | VK_NUMPAD5) => DOBLE,
+        (true, VK_R) => {
+            if mayus {
+                GIRAR_ATRAS
+            } else {
+                GIRAR
+            }
+        }
+        (true, VK_M) => RECORTAR,
+        (true, VK_D) => MARCAR,
+        (true, VK_P) => IMPRIMIR,
+        (false, VK_F5) => MINIATURAS,
+        (false, VK_F6) => MARCADORES,
         (_, VK_HOME) => PRIMERA,
         (_, VK_END) => ULTIMA,
         (false, VK_F11) => COMPLETA,
@@ -306,6 +395,8 @@ pub fn tecla(v: H, k: usize) -> bool {
                 cierra_barra();
             } else if con(|a| a.vista.as_ref().is_some_and(|v| v.seleccion().is_some())) == Some(true) {
                 con(|a| a.mueve(|v| v.suelta()));
+            } else if imprime::en_marcha() {
+                imprime::cancela();
             } else if con(|a| a.antes.is_some()) == Some(true) {
                 completa(v);
             }

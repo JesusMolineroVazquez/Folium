@@ -12,5 +12,7 @@
     <dimen name="mandos">56dp</dimen>
     <!-- el índice, donde cabe al lado del documento -->
     <dimen name="indice">380dp</dimen>
+    <!-- lo más ancha que es la ficha de «Cómo se ve» -->
+    <dimen name="ficha">460dp</dimen>
     <dimen name="dialogo">24dp</dimen>
 </resources>

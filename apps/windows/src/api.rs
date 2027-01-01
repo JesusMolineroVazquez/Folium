@@ -124,6 +124,38 @@ pub struct MONITORINFO {
     pub op: u32,
 }
 
+/// Lo que se pregunta antes de imprimir.
+#[repr(C)]
+pub struct PRINTDLGW {
+    pub tam: u32,
+    pub v: H,
+    pub modo: H,
+    pub nombres: H,
+    pub dc: H,
+    pub opciones: u32,
+    pub desde: u16,
+    pub hasta: u16,
+    pub min: u16,
+    pub max: u16,
+    pub copias: u16,
+    pub inst: H,
+    pub dato: isize,
+    pub a: H,
+    pub b: H,
+    pub c: H,
+    pub d: H,
+    pub e: H,
+    pub f: H,
+}
+#[repr(C)]
+pub struct DOCINFOW {
+    pub tam: i32,
+    pub nombre: *const u16,
+    pub salida: *const u16,
+    pub tipo: *const u16,
+    pub modo: u32,
+}
+
 #[repr(C)]
 pub struct TRACKMOUSEEVENT {
     pub tam: u32,
@@ -258,6 +290,7 @@ extern "system" {
     pub fn TrackPopupMenu(m: H, f: u32, x: i32, y: i32, r: i32, v: H, q: *const RECT) -> i32;
     pub fn DestroyMenu(m: H) -> i32;
     pub fn ClientToScreen(v: H, p: *mut POINT) -> i32;
+    pub fn GetSystemMetrics(i: i32) -> i32;
     pub fn GetCursorPos(p: *mut POINT) -> i32;
     pub fn GetDoubleClickTime() -> u32;
     pub fn FillRect(d: H, r: *const RECT, p: H) -> i32;
@@ -281,6 +314,12 @@ extern "system" {
     pub fn SetBkMode(d: H, m: i32) -> i32;
     pub fn SetTextColor(d: H, c: u32) -> u32;
     pub fn CreateFontW(h: i32, w: i32, a: i32, b: i32, peso: i32, i: u32, u: u32, s: u32, j: u32, o: u32, c: u32, q: u32, p: u32, n: *const u16) -> H;
+    pub fn StartDocW(d: H, i: *const DOCINFOW) -> i32;
+    pub fn StartPage(d: H) -> i32;
+    pub fn EndPage(d: H) -> i32;
+    pub fn EndDoc(d: H) -> i32;
+    pub fn AbortDoc(d: H) -> i32;
+    pub fn StretchDIBits(d: H, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, px: *const u8, b: *const BITMAPINFO, u: u32, op: u32) -> i32;
     pub fn GdiFlush() -> i32;
     pub fn SetBkColor(d: H, c: u32) -> u32;
     pub fn CreateSolidBrush(c: u32) -> H;
@@ -290,6 +329,7 @@ extern "system" {
 #[link(name = "comdlg32")]
 extern "system" {
     pub fn GetOpenFileNameW(o: *mut OPENFILENAMEW) -> i32;
+    pub fn PrintDlgW(d: *mut PRINTDLGW) -> i32;
 }
 #[link(name = "shell32")]
 extern "system" {
@@ -405,6 +445,8 @@ pub const VK_SUBTRACT: usize = 0x6D;
 pub const VK_F1: usize = 0x70;
 pub const VK_F3: usize = 0x72;
 pub const VK_F4: usize = 0x73;
+pub const VK_F5: usize = 0x74;
+pub const VK_F6: usize = 0x75;
 pub const VK_F11: usize = 0x7A;
 pub const VK_F12: usize = 0x7B;
 pub const VK_OEM_PLUS: usize = 0xBB;
@@ -412,12 +454,20 @@ pub const VK_OEM_MINUS: usize = 0xBD;
 pub const VK_0: usize = b'0' as usize;
 pub const VK_1: usize = b'1' as usize;
 pub const VK_2: usize = b'2' as usize;
+pub const VK_4: usize = b'4' as usize;
+pub const VK_5: usize = b'5' as usize;
 pub const VK_A: usize = b'A' as usize;
 pub const VK_C: usize = b'C' as usize;
+pub const VK_D: usize = b'D' as usize;
 pub const VK_F: usize = b'F' as usize;
 pub const VK_G: usize = b'G' as usize;
+pub const VK_M: usize = b'M' as usize;
 pub const VK_N: usize = b'N' as usize;
 pub const VK_O: usize = b'O' as usize;
+pub const VK_P: usize = b'P' as usize;
+pub const VK_R: usize = b'R' as usize;
 pub const VK_W: usize = b'W' as usize;
 pub const VK_NUMPAD1: usize = 0x61;
 pub const VK_NUMPAD2: usize = 0x62;
+pub const VK_NUMPAD4: usize = 0x64;
+pub const VK_NUMPAD5: usize = 0x65;

@@ -34,14 +34,31 @@ object Motor {
     external fun suelta(senal: Long)
 
     /**
-     * Escribe directamente en [bitmap] los [w]×[h] píxeles que empiezan en ([x], [y]) de la página, que entera mide [ancho]×[alto].
+     * Escribe directamente en [bitmap] los [w]×[h] píxeles que empiezan en ([x], [y]) de la página, que mide [ancho]×[alto] tal como se
+     * ve: con [giro] cuartos de vuelta a la derecha y solo el trozo de [c0] a [c3], como en [Mira].
      * Falso si se ha dejado a medias. [leyendo] es otra señal que solo lo para mientras se lee la página: una vez leída vale para
      * cualquier trozo. De [noche], el papel sale oscuro y las fotos como son.
      */
     external fun dibuja(
         libro: Long, senal: Long, leyendo: Long, bitmap: Bitmap, pagina: Int, ancho: Double, alto: Double, x: Long, y: Long, w: Int, h: Int,
-        noche: Boolean,
+        noche: Boolean, giro: Int, c0: Int, c1: Int, c2: Int, c3: Int,
     ): Boolean
+
+    /** Dibuja en [bitmap] la página entera en pequeño, a [w]×[h]. Falso si se ha dejado a medias. */
+    external fun miniatura(libro: Long, senal: Long, bitmap: Bitmap, pagina: Int, giro: Int, w: Int, h: Int, noche: Boolean): Boolean
+
+    /** Empieza a mirar en segundo plano por dónde se recorta cada página, así que no tarda; se devuelve con [sueltaRecortes]. */
+    external fun recortes(libro: Long): Long
+    external fun sueltaRecortes(recortes: Long)
+
+    /** Que mire las páginas de [a] a [b], y luego las [n] de cada lado, de las [paginas] que hay. */
+    external fun pideRecortes(recortes: Long, a: Int, b: Int, n: Int, paginas: Int)
+
+    /** 1 si hay algo nuevo desde la última vez, más 2 si puede haberlo pronto. */
+    external fun hayRecortes(recortes: Long): Int
+
+    /** El trozo que se ve de cada página, cuatro números por cada una, como en [Mira]. [medidas] son las de todas, en puntos. */
+    external fun cajasRecortes(recortes: Long, medidas: FloatArray): IntArray
 
     /** El índice del documento; lo entiende [Entrada.lee]. Puede tardar. */
     external fun indice(libro: Long): ByteArray

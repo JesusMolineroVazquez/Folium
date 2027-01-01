@@ -198,12 +198,12 @@ unsafe extern "system" fn campo(v: H, m: u32, w: usize, l: isize) -> isize {
             tecla(GetParent(barra), w);
             return 0;
         }
-        (WM_KEYDOWN, VK_F | VK_G | VK_N | VK_O | VK_W | VK_OEM_PLUS | VK_OEM_MINUS | VK_ADD | VK_SUBTRACT | VK_0..=VK_2) if ctrl => {
+        (WM_KEYDOWN, VK_D | VK_F | VK_G | VK_M | VK_N | VK_O | VK_P | VK_R | VK_W | VK_4 | VK_5 | VK_OEM_PLUS | VK_OEM_MINUS | VK_ADD | VK_SUBTRACT | VK_0..=VK_2) if ctrl => {
             tecla(GetParent(barra), w);
             return 0;
         }
         // sin pitidos
-        (WM_CHAR, 0x0D | 0x1B | 1 | 6 | 7 | 14 | 15 | 23) => return 0,
+        (WM_CHAR, 0x0D | 0x1B | 1 | 4 | 6 | 7 | 14 | 15 | 16 | 18 | 23) => return 0,
         (WM_MOUSEWHEEL, _) => return SendMessageW(GetParent(barra), m, w, l),
         _ => {}
     }

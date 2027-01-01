@@ -39,6 +39,16 @@ class Muelle(private var valor: Double, private val rigidez: Double = 700.0, pri
         }
     }
 
+    /** Sale de [a] con la velocidad [v0], o con la que pueda sin pasarse, y vuelve a cero. */
+    fun lanza(a: Double, v0: Double) {
+        para()
+        valor = a
+        val tope = kotlin.math.sqrt(rigidez) * abs(a)
+        v = if (a > 0) v0.coerceAtLeast(-tope) else v0.coerceAtMost(tope)
+        mueve(a)
+        ve(0.0)
+    }
+
     fun para() {
         andando = false
         v = 0.0

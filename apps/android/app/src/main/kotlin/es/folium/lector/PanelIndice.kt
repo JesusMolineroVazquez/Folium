@@ -5,17 +5,15 @@ import android.graphics.Typeface
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.widget.BaseAdapter
 import android.widget.ImageButton
 import android.widget.ListView
 import android.widget.TextView
 import java.util.Locale
 
-/** El índice del documento, que se abre encima de él. Cada renglón con otros dentro se puede desplegar. */
-class PanelIndice(private val panel: View, private val alElegir: (Destino) -> Unit) : BaseAdapter() {
-    private val lista = panel.findViewById<ListView>(R.id.renglones)
-    private val densidad = panel.resources.displayMetrics.density
+/** El índice del documento, dentro del panel. Cada renglón con otros dentro se puede desplegar. */
+class PanelIndice(private val lista: ListView, private val alElegir: (Destino) -> Unit) : BaseAdapter() {
+    private val densidad = lista.resources.displayMetrics.density
     private var todas = emptyList<Entrada>()
     private var desplegada = BooleanArray(0)
 
@@ -24,8 +22,6 @@ class PanelIndice(private val panel: View, private val alElegir: (Destino) -> Un
     private var actual = -1
     private var noche = false
 
-    var abierto = false
-        private set
     val hay get() = todas.isNotEmpty()
 
     init {
@@ -46,7 +42,8 @@ class PanelIndice(private val panel: View, private val alElegir: (Destino) -> Un
         rehaz()
     }
 
-    fun abre(pagina: Int, y: Float) {
+    /** Enseña por dónde va la lectura. */
+    fun muestra(pagina: Int, y: Float) {
         actual = Entrada.en(todas, pagina, y)
         // que se vea por dónde se va, aunque esté dentro de otros
         var nivel = todas.getOrNull(actual)?.nivel ?: 0
@@ -57,28 +54,11 @@ class PanelIndice(private val panel: View, private val alElegir: (Destino) -> Un
         rehaz()
         val i = ver.indexOf(actual)
         // un poco por debajo del principio, para ver también lo de antes
-        if (i >= 0) lista.setSelectionFromTop(i, (lista.height.takeIf { it > 0 } ?: panel.resources.displayMetrics.heightPixels) / 3)
-        abierto = true
-        panel.visibility = View.VISIBLE
-        panel.alpha = 0f
-        panel.translationX = -24 * densidad
-        panel.animate().alpha(1f).translationX(0f).setDuration(180).setInterpolator(DecelerateInterpolator()).withEndAction(null)
-        lista.requestFocus()
-    }
-
-    fun cierra() {
-        if (!abierto) return
-        abierto = false
-        panel.animate().alpha(0f).translationX(-24 * densidad).setDuration(130).withEndAction { panel.visibility = View.GONE }
+        if (i >= 0) lista.setSelectionFromTop(i, (lista.height.takeIf { it > 0 } ?: lista.resources.displayMetrics.heightPixels) / 3)
     }
 
     fun viste(si: Boolean) {
         noche = si
-        val c = panel.context
-        panel.setBackgroundColor(c.getColor(if (si) R.color.indice_noche else R.color.fondo))
-        panel.findViewById<TextView>(R.id.titulo_indice).setTextColor(c.getColor(if (si) R.color.sobre_noche else R.color.sobre))
-        panel.findViewById<ImageButton>(R.id.cerrar_indice).imageTintList =
-            ColorStateList.valueOf(c.getColor(if (si) R.color.sobre_noche else R.color.sobre))
         notifyDataSetChanged()
     }
 
@@ -108,7 +88,7 @@ class PanelIndice(private val panel: View, private val alElegir: (Destino) -> Un
     override fun hasStableIds() = true
 
     override fun getView(i: Int, viejo: View?, padre: ViewGroup): View {
-        val c = panel.context
+        val c = lista.context
         val f = viejo ?: LayoutInflater.from(c).inflate(R.layout.renglon, padre, false)
         val k = ver[i]
         val e = todas[k]

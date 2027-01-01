@@ -2,7 +2,9 @@
 use crate::busca::{Busqueda, Vez};
 use crate::lector::Lector;
 use crate::libro::{Libro, Sitio};
-use crate::plano::Plano;
+use crate::margenes::{Caja, Recortes};
+use crate::mira::Mira;
+use crate::plano::{Plano, Reparto, HUECO};
 use crate::taller::Taller;
 use folium_core::indice::Entrada;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,6 +26,20 @@ pub struct Vista {
     pub libro: Arc<Libro>,
     taller: Taller,
     plano: Plano,
+    /// Lo que miden las páginas enteras y derechas.
+    originales: Vec<(f32, f32)>,
+    reparto: Reparto,
+    /// Cuartos de vuelta hacia la derecha.
+    giro: u8,
+    /// Si se recortan los márgenes, quién mira por dónde, y por dónde va cada página.
+    recortes: Option<Recortes>,
+    cajas: Vec<Option<Caja>>,
+    /// Solo se ve una fila: se pasa de una a otra en vez de ir seguidas.
+    de_una: bool,
+    /// Cuál, si es así.
+    fila: usize,
+    /// Las páginas que llevan una cinta puesta.
+    pub marcadas: Vec<usize>,
     /// Las medidas de verdad, cuando estén todas.
     medidas: Arc<Mutex<Option<Vec<(f32, f32)>>>>,
     w: usize,
@@ -60,7 +76,8 @@ impl Vista {
     /// `normal`, los píxeles por punto del 100 %; `avisa` se llama desde otros hilos cuando hay algo nuevo que enseñar.
     pub fn nueva(libro: Arc<Libro>, normal: f64, tope: usize, avisa: Arc<dyn Fn() + Send + Sync>) -> Vista {
         let n = libro.paginas();
-        let plano = Plano::nuevo(n, libro.medidas(0));
+        let primera = libro.medidas(0);
+        let plano = Plano::nuevo(n, primera);
         let medidas = Arc::new(Mutex::new(None));
         let indice: Arc<OnceLock<Vec<Entrada>>> = Default::default();
         {
@@ -84,7 +101,7 @@ impl Vista {
         let a = avisa.clone();
         let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || a()));
         let lector = Lector::nuevo(libro.clone(), avisa.clone());
-        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false }
+        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false }
     }
 
     /// ¿Queda algo por dibujar?
@@ -99,7 +116,23 @@ impl Vista {
     }
     /// La página que ocupa el centro de la ventana, desde 0.
     pub fn pagina(&self) -> usize {
-        self.plano.en((self.y + self.h as f64 * 0.4) / self.escala)
+        self.en((self.y + self.h as f64 * 0.4) / self.escala)
+    }
+    /// La primera página de la fila que hay a esa altura del plano, de las que se pueden ver ahora.
+    fn en(&self, y: f64) -> usize {
+        if self.de_una {
+            self.plano.de_fila(self.fila).start
+        } else {
+            self.plano.en(y)
+        }
+    }
+    /// Las páginas que van en la misma fila que la que se ve.
+    pub fn juntas(&self) -> std::ops::Range<usize> {
+        self.plano.de_fila(self.plano.fila(self.pagina()))
+    }
+    /// Cómo se está viendo una página.
+    fn mira(&self, i: usize) -> Mira {
+        Mira::nueva(self.giro, self.cajas.get(i).copied().flatten())
     }
     pub fn escala(&self) -> f64 {
         self.escala
@@ -112,15 +145,50 @@ impl Vista {
         let t = self.plano.total();
         (self.x, self.y, t.0 * self.escala, t.1 * self.escala)
     }
+    /// Para la barra de desplazamiento: por dónde se va, lo que se ve y cuánto hay, en píxeles o en filas.
+    pub fn barra(&self) -> (f64, f64, f64) {
+        if self.de_una {
+            (self.fila as f64, 1.0, self.plano.filas() as f64)
+        } else {
+            (self.y, self.h as f64, self.plano.total().1 * self.escala)
+        }
+    }
+    /// Va a donde se ha llevado la barra.
+    pub fn a_barra(&mut self, p: f64) {
+        if self.de_una {
+            let f = (p.round().max(0.0) as usize).min(self.plano.filas() - 1);
+            if f != self.fila {
+                self.ve_a(self.plano.de_fila(f).start);
+            }
+        } else {
+            self.desplaza(0.0, p - self.y);
+        }
+    }
     fn tope_escala(&self) -> (f64, f64) {
         (self.normal * 0.05, self.normal * 64.0)
     }
     fn acota(&mut self) {
-        let (_, _, w, h) = self.recorrido();
+        let (_, _, w, _) = self.recorrido();
         let (vw, vh) = (self.w as f64, self.h as f64);
+        let (y0, y1) = self.topes();
         // lo que cabe entero se centra
         self.x = if w <= vw { (w - vw) / 2.0 } else { self.x.clamp(0.0, w - vw) }.round();
-        self.y = if h <= vh { (h - vh) / 2.0 } else { self.y.clamp(0.0, h - vh) }.round();
+        self.y = if y1 - y0 <= vh { (y0 + y1 - vh) / 2.0 } else { self.y.clamp(y0, y1 - vh) }.round();
+    }
+    /// Dónde empieza y dónde acaba lo que se puede recorrer, en píxeles.
+    fn topes(&self) -> (f64, f64) {
+        if self.de_una {
+            let t = self.plano.tramo(self.fila);
+            ((t.0 - HUECO) * self.escala, (t.1 + HUECO) * self.escala)
+        } else {
+            (0.0, self.plano.total().1 * self.escala)
+        }
+    }
+    /// Yendo de una en una, ya no queda nada que ver de esta hacia ese lado.
+    pub fn al_borde(&self, abajo: bool) -> bool {
+        let (y0, y1) = self.topes();
+        let vh = self.h as f64;
+        self.de_una && (y1 - y0 <= vh + 1.0 || if abajo { self.y + vh >= y1 - 1.0 } else { self.y <= y0 + 1.0 })
     }
 
     // ---- moverse ----
@@ -140,11 +208,12 @@ impl Vista {
     /// Qué página y qué parte de ella está a `y` píxeles del borde de arriba.
     fn ancla(&self, y: f64) -> (usize, f64, f64) {
         let v = (self.y + y) / self.escala;
-        let i = self.plano.en(v);
+        let i = self.en(v);
         (i, (v - self.plano.esquina(i).1) / self.plano.medidas(i).1, y)
     }
     fn vuelve(&mut self, (i, f, y): (usize, f64, f64)) {
         let (_, py) = self.plano.esquina(i);
+        self.fila = self.plano.fila(i);
         self.y = (py + f * self.plano.medidas(i).1) * self.escala - y;
         self.acota();
     }
@@ -154,8 +223,8 @@ impl Vista {
         let e = match self.ajuste {
             Ajuste::Ancho => vw / t.0,
             Ajuste::Pagina => {
-                let m = self.plano.medidas(c.0);
-                (vw / t.0).min(vh / (m.1 + 2.0 * crate::plano::HUECO))
+                let (y0, y1) = self.plano.tramo(self.plano.fila(c.0));
+                (vw / t.0).min(vh / (y1 - y0 + 2.0 * HUECO))
             }
             Ajuste::Libre => self.escala,
         };
@@ -182,28 +251,137 @@ impl Vista {
     }
     /// Deja la página `i` arriba del todo.
     pub fn ve_a(&mut self, i: usize) {
-        self.ve_a_punto(i.min(self.paginas() - 1), 0.0);
+        let i = i.min(self.paginas() - 1);
+        self.ve_justo((i, 0.0, 0.0));
+        self.vuelve((i, 0.0, HUECO * self.escala));
     }
-    /// Deja arriba la parte `f`, de 0 a 1, de la página `i`.
+    /// Deja arriba la parte `f`, de 0 a 1, de la página `i`, contando con los márgenes aunque no se vean.
     pub fn ve_a_punto(&mut self, i: usize, f: f64) {
-        if self.ajuste == Ajuste::Pagina {
-            self.reajusta((i, f, 0.0));
-        }
+        let i = i.min(self.paginas() - 1);
+        self.ve_justo((i, self.con_recorte(i, f), 0.0));
         // lo mismo que se descuenta en `marca`: si no, cada vez que se abriera se habría movido un poco
-        self.vuelve((i, f, crate::plano::HUECO * self.escala));
+        self.vuelve((i, self.con_recorte(i, f), HUECO * self.escala));
+    }
+    /// Va ahí, a su tamaño si se ajusta a la página.
+    fn ve_justo(&mut self, c: (usize, f64, f64)) {
+        if self.ajuste == Ajuste::Pagina {
+            self.reajusta(c);
+        }
+        self.vuelve(c);
+    }
+    /// Pasa a las páginas que van después, o antes. Falso si no las hay.
+    pub fn pasa(&mut self, adelante: bool) -> bool {
+        let r = self.juntas();
+        let i = if adelante { Some(r.end).filter(|i| *i < self.paginas()) } else { r.start.checked_sub(1) };
+        // de dos en dos, a la primera de las dos
+        let i = i.map(|i| self.plano.de_fila(self.plano.fila(i)).start);
+        self.ve_a(i.unwrap_or(r.start));
+        i.is_some()
+    }
+    /// Baja hasta el final de lo que se puede ver.
+    pub fn al_final(&mut self) {
+        self.y = f64::MAX;
+        self.acota();
     }
     /// Por dónde va la lectura, para recordarlo: la página y qué parte de ella.
     pub fn marca(&self) -> (usize, f64) {
-        let c = self.ancla(crate::plano::HUECO * self.escala);
-        (c.0, c.1.clamp(0.0, 1.0))
+        let c = self.ancla(HUECO * self.escala);
+        (c.0, self.sin_recorte(c.0, c.1.clamp(0.0, 1.0)))
+    }
+    /// De la parte de lo que se ve de una página, a la de la página con sus márgenes.
+    fn sin_recorte(&self, i: usize, f: f64) -> f64 {
+        self.de_mirar(i, self.mira(i), Mira::nueva(self.giro, None), f)
+    }
+    fn con_recorte(&self, i: usize, f: f64) -> f64 {
+        self.de_mirar(i, Mira::nueva(self.giro, None), self.mira(i), f)
+    }
+    fn de_mirar(&self, i: usize, a: Mira, b: Mira, f: f64) -> f64 {
+        // lo de fuera de la página sigue fuera
+        if a == b || f <= 0.0 || f >= 1.0 {
+            f
+        } else {
+            a.pasa(&b, self.libro.medidas(i), f).clamp(0.0, 1.0)
+        }
+    }
+
+    // ---- cómo se ven ----
+
+    /// Vuelve a colocar las páginas tras cambiar algo, sin que se mueva lo que se está viendo.
+    fn recoloca(&mut self, cambia: impl FnOnce(&mut Self)) {
+        let c = self.ancla(0.0);
+        self.recoloca_en(c, cambia);
+    }
+    fn recoloca_en(&mut self, (i, f, y): (usize, f64, f64), cambia: impl FnOnce(&mut Self)) {
+        let antes = self.mira(i);
+        cambia(self);
+        let ve = |v: &Self, i: usize, m: &(f32, f32)| {
+            let m = v.mira(i).medidas((m.0 as f64, m.1 as f64));
+            (m.0 as f32, m.1 as f32)
+        };
+        let medidas = self.originales.iter().enumerate().map(|(i, m)| ve(self, i, m)).collect();
+        self.plano = Plano::de(medidas, self.reparto);
+        let ahora = self.mira(i);
+        // girada ya no tiene arriba lo mismo: se empieza por el principio
+        let f = if antes.giro != ahora.giro { -HUECO / self.plano.medidas(i).1 } else { self.de_mirar(i, antes, ahora, f) };
+        self.reajusta((i, f, y));
+    }
+    pub fn giro(&self) -> u8 {
+        self.giro
+    }
+    /// Cuartos de vuelta hacia la derecha.
+    pub fn gira(&mut self, giro: u8) {
+        if giro % 4 != self.giro {
+            self.recoloca(|v| v.giro = giro % 4);
+        }
+    }
+    pub fn reparto(&self) -> Reparto {
+        self.reparto
+    }
+    pub fn reparte(&mut self, r: Reparto) {
+        if r != self.reparto {
+            // lo que queda quieto es la página que se dice que se ve, no la que asoma por arriba
+            let c = self.ancla(self.h as f64 * 0.4);
+            self.recoloca_en(c, |v| v.reparto = r);
+        }
+    }
+    pub fn de_una(&self) -> bool {
+        self.de_una
+    }
+    /// De una en una (o de dos en dos), en vez de todas seguidas.
+    pub fn pon_de_una(&mut self, si: bool) {
+        if si != self.de_una {
+            let i = self.pagina();
+            self.de_una = si;
+            self.ve_a(i);
+        }
+    }
+    pub fn recorta(&self) -> bool {
+        self.recortes.is_some()
+    }
+    /// Quita los márgenes de las páginas, en cuanto se sepa por dónde.
+    pub fn pon_recorte(&mut self, si: bool) {
+        if si && self.recortes.is_none() {
+            self.recortes = Some(Recortes::nuevos(self.libro.clone(), self.avisa.clone()));
+        } else if !si && self.recortes.is_some() {
+            self.recoloca(|v| {
+                v.recortes = None;
+                v.cajas.clear();
+            });
+        }
     }
     /// Si ya se saben las medidas de todas las páginas, las coloca sin que se mueva lo que se está viendo.
     pub fn pon_al_dia(&mut self) {
         let m = self.medidas.lock().unwrap().take();
-        if let Some(m) = m {
-            let c = self.ancla(0.0);
-            self.plano = Plano::de(m);
-            self.reajusta(c);
+        let cajas = self.recortes.as_ref().is_some_and(|r| r.nuevo());
+        if m.is_some() || cajas {
+            self.recoloca(|v| {
+                if let Some(m) = m {
+                    v.originales = m;
+                }
+                if let Some(r) = &v.recortes {
+                    v.cajas = r.cajas(v.originales.iter().map(|m| (m.0 as f64, m.1 as f64)));
+                }
+            });
         }
         if self.espera {
             if let Some(v) = self.busqueda.as_ref().and_then(|b| b.primera()) {

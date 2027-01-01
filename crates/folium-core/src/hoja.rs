@@ -1,6 +1,7 @@
 //! Una página lista para dibujar a cualquier tamaño.
 use crate::doc::Doc;
-use crate::geom::{Rect, M};
+use crate::geom::Rect;
+pub use crate::geom::M;
 use crate::lista::Lista;
 use crate::noche::{self, Queda};
 use crate::render;
@@ -90,18 +91,21 @@ impl Hoja {
     /// Dibuja la ventana de `w`×`h` píxeles que empieza en (x, y) de la página a escala (`ex`, `ey`).
     #[allow(clippy::too_many_arguments)]
     pub fn dibuja(&self, doc: &Doc, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) {
-        let m = self.base.por(&M::new(ex, 0.0, 0.0, ey, -x, -y));
-        render::dibuja(doc, &self.lista, &m, w, h, sal, paso, f, cancela);
+        self.dibuja_con(doc, &M::new(ex, 0.0, 0.0, ey, -x, -y), w, h, sal, paso, f, cancela);
     }
-    /// Hace de noche lo que `dibuja` acaba de dejar en `sal`, con las mismas medidas. Las fotos se quedan como están.
+    /// Lo mismo con cualquier matriz de puntos de pantalla a píxeles: así sale girada o solo un trozo.
     #[allow(clippy::too_many_arguments)]
-    pub fn anochece(&self, doc: &Doc, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) {
+    pub fn dibuja_con(&self, doc: &Doc, m: &M, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) {
+        render::dibuja(doc, &self.lista, &self.base.por(m), w, h, sal, paso, f, cancela);
+    }
+    /// Hace de noche lo que `dibuja_con` acaba de dejar en `sal`, con las mismas medidas. Las fotos se quedan como están.
+    #[allow(clippy::too_many_arguments)]
+    pub fn anochece_con(&self, doc: &Doc, m: &M, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) {
         if self.queda.get().is_none() {
             let Some(q) = noche::mira(doc, &self.lista, &self.base, self.ancho, self.alto, cancela) else { return };
             let _ = self.queda.set(q);
         }
         let Some(q) = self.queda.get() else { return };
-        let m = self.base.por(&M::new(ex, 0.0, 0.0, ey, -x, -y));
-        noche::aplica(doc, q, &m, w, h, sal, paso, f, cancela);
+        noche::aplica(doc, q, &self.base.por(m), w, h, sal, paso, f, cancela);
     }
 }

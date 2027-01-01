@@ -22,10 +22,10 @@ pub struct Recientes {
 pub fn carpeta() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Folium"))
 }
-fn lee(n: &str) -> String {
+pub fn lee(n: &str) -> String {
     carpeta().and_then(|s| std::fs::read_to_string(s.join(n)).ok()).unwrap_or_default()
 }
-fn escribe(n: &str, t: &str) {
+pub fn escribe(n: &str, t: &str) {
     let Some(c) = carpeta() else { return };
     let _ = std::fs::create_dir_all(&c);
     // a otro fichero y luego se cambia, para no quedarse a medias
@@ -77,17 +77,27 @@ impl Recientes {
 
 pub struct Ajustes {
     pub noche: bool,
-    /// Se quiere ver el índice, cuando lo haya.
+    /// Se quiere ver el panel de la izquierda: con el índice, solo cuando lo haya.
     pub indice: bool,
+    /// Lo que hay puesto en él: 0, el índice; 1, las páginas, y 2, los marcadores.
+    pub hoja: usize,
+    /// Página a página, en vez de seguidas; de dos en dos, y con la primera aparte.
+    pub de_una: bool,
+    pub doble: bool,
+    pub portada: bool,
 }
 impl Ajustes {
     pub fn lee() -> Ajustes {
         let t = lee("ajustes.txt");
         let si = |n: &str, d: bool| t.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('=')).map_or(d, |v| v.trim() == "1");
-        Ajustes { noche: si("noche", false), indice: si("indice", true) }
+        let hoja = t.lines().find_map(|l| l.strip_prefix("panel=")?.trim().parse().ok()).filter(|h| *h < 3).unwrap_or(0);
+        Ajustes { noche: si("noche", false), indice: si("indice", true), hoja, de_una: si("de_una", false), doble: si("doble", false), portada: si("portada", false) }
     }
     pub fn guarda(&self) {
-        escribe("ajustes.txt", &format!("noche={}\nindice={}\n", self.noche as u8, self.indice as u8));
+        escribe("ajustes.txt", &format!(
+            "noche={}\nindice={}\npanel={}\nde_una={}\ndoble={}\nportada={}\n",
+            self.noche as u8, self.indice as u8, self.hoja, self.de_una as u8, self.doble as u8, self.portada as u8
+        ));
     }
 }
 
