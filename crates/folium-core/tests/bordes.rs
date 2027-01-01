@@ -7,13 +7,18 @@ const LADO: usize = 64;
 
 /// Dibuja un contenido en una página de 64 por 64, a un píxel por punto.
 fn dibuja(nombre: &str, contenido: &str) -> Vec<[u8; 3]> {
+    con_mosaico(nombre, contenido, "", "")
+}
+/// Lo mismo, con un mosaico `/P`: las claves de su diccionario y su celda.
+fn con_mosaico(nombre: &str, contenido: &str, claves: &str, celda: &str) -> Vec<[u8; 3]> {
     let doc = abre(
         nombre,
         &[
             "<</Type/Catalog/Pages 2 0 R>>",
             "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 64 64]>>",
-            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ExtGState<</M<</CA .9>>>>>>>>",
+            "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ExtGState<</M<</CA .9>>>>/Pattern<</P 5 0 R>>>>>>",
             &flujo("", contenido),
+            &flujo(&format!("/PatternType 1/PaintType 1/TilingType 1/Resources<<>>{claves}"), celda),
         ],
     );
     let mut b = vec![0u8; LADO * LADO * 3];
@@ -68,4 +73,44 @@ fn tiras_pegadas() {
     let p = dibuja("tiras", &s);
     let mal = p.iter().filter(|p| !cerca(**p, 26)).count();
     assert_eq!(mal, 0, "{:?}", p.iter().find(|p| !cerca(**p, 26)));
+}
+
+/// Una celda partida en dos mitades de colores distintos no deja ver el papel entre ellas, ni entre una celda y la siguiente.
+#[test]
+fn mitades_pegadas() {
+    let celda = "1 0 0 rg 0 0 5 10 re f 0 0 1 rg 5 0 5 10 re f";
+    for (i, m) in [".93 0 0 .93 .3 .4", ".9 .25 -.25 .9 .3 .4"].into_iter().enumerate() {
+        let p = con_mosaico(&format!("mitades{i}"), "/Pattern cs /P scn 0 0 64 64 re f", &format!("/BBox[0 0 10 10]/XStep 10/YStep 10/Matrix[{m}]"), celda);
+        for (j, p) in p.iter().enumerate() {
+            assert!(p[1] <= 2 && (p[0] as i32 + p[2] as i32 - 255).abs() <= 3, "{m} {j}: {p:?}");
+        }
+    }
+}
+
+/// El marco que llega hasta el borde de la celda lo tapa del todo, aunque el borde caiga a mitad de un píxel.
+#[test]
+fn marco_de_la_celda() {
+    let celda = "1 g 0 0 10 10 re f 0 g 0 0 10 2 re f 0 8 10 2 re f";
+    let p = con_mosaico("marco", "/Pattern cs /P scn 0 0 64 64 re f", "/BBox[0 0 10 10]/XStep 10/YStep 10/Matrix[1 0 0 1 0 .5]", celda);
+    // el borde entre celdas cae en y = 30.5, en medio de una raya negra de cuatro píxeles
+    for y in 29..=31 {
+        assert_eq!(p[(LADO - 1 - y) * LADO + 20], [0; 3], "{y}");
+    }
+}
+
+/// Las celdas de menos de dos píxeles no se quedan en un gris liso donde se dibuja con varios puntos por píxel.
+#[test]
+fn celdas_diminutas() {
+    let mut c = String::new();
+    for i in 0..45 {
+        c += &format!("0.{} g 0 {}.3 64 1.4 re f ", i % 2, i % 30);
+    }
+    c += "/Pattern cs /P scn 0 32 64 32 re f";
+    let p = con_mosaico("diminutas", &c, "/BBox[0 0 1.5 1.5]/XStep 1.5/YStep 1.5", "0 g 0 0 .75 1.5 re f 1 g .75 0 .75 1.5 re f");
+    for x in 4..60 {
+        // cuánto blanco hay en la columna
+        let blanco = (0..1000).filter(|i| (x as f64 + (*i as f64 + 0.5) / 1000.0) % 1.5 >= 0.75).count() as f64 / 1000.0;
+        let v = p[10 * LADO + x][0] as f64 / 255.0;
+        assert!((v - blanco).abs() < 0.1, "{x}: {v} y es {blanco}");
+    }
 }

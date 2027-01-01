@@ -23,7 +23,7 @@ mod recorte;
 mod repetido;
 mod tinta;
 
-use capa::{Capa, Junta, Px, a_bytes, copia};
+use capa::{Borde, Capa, Junta, Px, a_bytes, copia};
 use glifos::{ClaveGlifo, CobGlifo};
 use imagen::{aislada, enorme, tramo_dentro};
 use mezcla::{Fuente, compon};
@@ -51,6 +51,8 @@ impl Formato {
 struct Ctx<'a> {
     doc: &'a Doc,
     medias: Mutex<HashMap<usize, (Px, f32)>>,
+    /// Las celdas pequeñas de los mosaicos, ya reducidas a tantos puntos por lado.
+    celdas: Mutex<HashMap<(usize, usize), Arc<Vec<Px>>>>,
     indices: HashMap<(usize, [u64; 6]), Vec<Vec<u32>>>,
     cancela: Option<&'a AtomicBool>,
     /// Puntos por lado de píxel en los grupos que se dibujan finos.
@@ -78,7 +80,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
     let ny = h.div_ceil(64);
     let corte = |i: usize, n: usize, t: usize| (i * t / n) as i32;
     let baldosas: Vec<IRect> = (0..ny).flat_map(|j| (0..nx).map(move |i| IRect::new(corte(i, nx, w), corte(j, ny, h), corte(i + 1, nx, w), corte(j + 1, ny, h)))).collect();
-    let mut cx = Ctx { doc, medias: Default::default(), indices: HashMap::new(), cancela, puntos: fino::puntos(w, h), texturas: Default::default(), raiz: l.id };
+    let mut cx = Ctx { doc, medias: Default::default(), celdas: Default::default(), indices: HashMap::new(), cancela, puntos: fino::puntos(w, h), texturas: Default::default(), raiz: l.id };
     let mut vistas = 0;
     indexa(l, m, &baldosas, (nx, ny, w, h), &mut cx.indices, 0, &mut vistas);
     let cx = &cx;
@@ -196,6 +198,18 @@ fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
             }
         }
 }
+/// ¿Son dos rectángulos opacos que comparten un lado entero?
+fn pegados(l: &Lista, a: &Item, b: &Item) -> bool {
+    let rect = |i: &Item| match &i.que {
+        _ if !l.estados[i.est as usize].llano() => None,
+        Que::Rect { i, .. } => Some(l.rects[*i as usize]),
+        Que::Relleno { t, .. } => l.tz(t).como_rect(),
+        _ => None,
+    };
+    let (Some(p), Some(q)) = (rect(a), rect(b)) else { return false };
+    let (en_x, en_y) = ((p.x0, p.x1) == (q.x0, q.x1), (p.y0, p.y1) == (q.y0, q.y1));
+    a.clip == b.clip && (en_x && (p.y0 == q.y1 || p.y1 == q.y0) || en_y && (p.x0 == q.x1 || p.x1 == q.x0))
+}
 /// Lo que se sale de su caja al dibujarse: los trazos finos y las imágenes minúsculas se ven aunque midan menos de un píxel. `px`: lo que mide un píxel de la página.
 fn holgura(q: &Que, r: &Rect, px: f64) -> Rect {
     match q {
@@ -213,6 +227,8 @@ struct Pintor<'a> {
     libres: Vec<Vec<Px>>,
     /// La memoria para las de `Capa`.
     juntas: Vec<Junta>,
+    /// Y la del borde de las celdas.
+    borde: Borde,
     /// Los últimos glifos que ha puesto este hilo.
     mios: Vec<Option<(ClaveGlifo, Arc<CobGlifo>)>>,
     fila: Vec<f32>,
@@ -234,13 +250,13 @@ struct Pintor<'a> {
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], juntas: vec![], mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], juntas: vec![], borde: Borde::default(), mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
     }
     fn capa(&mut self, r: IRect) -> Capa {
         let mut px = self.libres.pop().unwrap_or_default();
         px.clear();
         px.resize(r.area(), [0.0; 4]);
-        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![], juntas: None, medios: 0 }
+        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![], juntas: None, pegada: false, borde: None, medios: 0 }
     }
     fn suelta(&mut self, c: Capa) {
         self.medios += c.medios;
@@ -282,6 +298,7 @@ impl<'a> Pintor<'a> {
                 mirado = n;
             }
             mirado = mirado.saturating_sub(1);
+            capa.pegada = capa.borde.is_some() && i > 0 && pegados(l, &l.items[i as usize - 1], &l.items[i as usize]);
             self.item(l, i, m, base, capa, &mut clips);
             v.next();
         }
@@ -385,7 +402,7 @@ impl<'a> Pintor<'a> {
                     return;
                 }
                 let entera = rec.m.is_none() && rec.r.x0 <= r.x0 as f64 && rec.r.y0 <= r.y0 as f64 && rec.r.x1 >= r.x1 as f64 && rec.r.y1 >= r.y1 as f64;
-                if entera && est.llano() && !capa.ko && capa.forma.is_none() && capa.juntas.is_none() && im.alfa.is_none() && self.directa(&im, &mt, lados, r, capa) {
+                if entera && est.llano() && !capa.ko && capa.forma.is_none() && capa.juntas.is_none() && capa.borde.is_none() && im.alfa.is_none() && self.directa(&im, &mt, lados, r, capa) {
                     return;
                 }
                 let mut tmp = self.capa(r);

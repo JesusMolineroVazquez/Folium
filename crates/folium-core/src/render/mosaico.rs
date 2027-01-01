@@ -1,6 +1,8 @@
 //! Los rellenos que no son un color: mosaicos y degradados.
 use super::*;
 const PESADO: f64 = 64.0;
+/// Los puntos por lado con los que se dibuja una celda antes de reducirla.
+const CELDA: usize = 64;
 
 impl<'a> Pintor<'a> {
     /// Un mosaico o un degradado, ya dibujado en `r`.
@@ -59,6 +61,9 @@ impl<'a> Pintor<'a> {
         // tan pequeñas (o tan lejos) que no hay números para contarlas: vale la media
         let z = self.menudo;
         let sin_cuenta = [i0, i1, j0, j1].iter().any(|x| !(x.abs() < 1e12)) || n > 1e8 && (tx < 1e-3 || ty < 1e-3);
+        if !sin_cuenta && z > 1.0 && n > 16.0 && area < 3.0 * z * z && tx.min(ty) > 1.0 && tx.max(ty) < 2.5 * z && self.repe(p, &inv, c, tx.max(ty)) {
+            return;
+        }
         if sin_cuenta || area < 3.0 * z * z && n > 16.0 && tx < 2.5 * z && ty < 2.5 * z {
             let (k, s) = self.media(&p.l, &cj);
             let f = (cj.w() * cj.h() / (p.px * p.py)) as f32;
@@ -79,6 +84,8 @@ impl<'a> Pintor<'a> {
         // celdas que se tocan justo por el borde: el píxel que comparten es de las dos a partes, y no una encima de otra
         let junto = |a: f64, b: f64| (a / b.abs() - 1.0).abs() < 2e-3;
         let suma = p.l.llana && n > 1.0 && (junto(p.caja.w(), p.px) || junto(p.caja.h(), p.py)) && p.caja.w() <= p.px.abs() * 1.002 && p.caja.h() <= p.py.abs() * 1.002;
+        // si todo lo que lleva son formas sueltas, cada una sabe qué parte cubre de los píxeles del borde de la celda
+        let sencilla = suma && p.l.items.iter().all(|i| matches!(i.que, Que::Relleno { .. } | Que::Rect { .. } | Que::Trazo { .. } | Que::Glifos { .. }));
         if n > if suma { 1500.0 } else { 6.0 } && cabe {
             // la celda se dibuja una vez por cada fracción de píxel en la que cae, y se repite
             let mut hechas: HashMap<(u8, u8), (Capa, i32, i32)> = HashMap::new();
@@ -93,7 +100,7 @@ impl<'a> Pintor<'a> {
                     let f = ((qx - ex * Q) as u8, (qy - ey * Q) as u8);
                     let e = hechas.entry(f).or_insert_with(|| {
                         let t = M { e: mt.e + f.0 as f64 / Q, f: mt.f + f.1 as f64 / Q, ..mt };
-                        let k = self.celda(p, &t, &cj, None, c.forma.is_some());
+                        let k = self.celda(p, &t, &cj, None, c.forma.is_some(), sencilla);
                         let q = k.r;
                         (k, q.x0, q.y0)
                     });
@@ -113,7 +120,7 @@ impl<'a> Pintor<'a> {
                 while i <= i1 {
                     let t = M::tras(i * p.px, j * p.py).por(&mt);
                     if suma {
-                        let k = self.celda(p, &t, &cj, Some(r), c.forma.is_some());
+                        let k = self.celda(p, &t, &cj, Some(r), c.forma.is_some(), sencilla);
                         copia(&k, k.r.x0, k.r.y0, c, true);
                         self.suelta(k);
                     } else {
@@ -129,8 +136,72 @@ impl<'a> Pintor<'a> {
         }
         self.baldosa = bal;
     }
+    /// Celdas de un píxel o así, cuando se dibuja con varios puntos por píxel: la celda se dibuja una vez, más grande, y cada punto
+    /// lee de ella el trozo que le toca. Ponerlas una a una las emborrona: son casi todo borde. `lado`: lo que mide una, en puntos.
+    fn repe(&mut self, p: &Mosaico, inv: &M, c: &mut Capa, lado: f64) -> bool {
+        let (px, py) = (p.px.abs(), p.py.abs());
+        let justa = |a: f64, b: f64| a <= b * 1.002;
+        if c.forma.is_some() || !p.l.llana || !justa(p.caja.w(), px) || !justa(p.caja.h(), py) {
+            return false;
+        }
+        let n = (lado * 2.0).log2().round().exp2().clamp(2.0, CELDA as f64) as usize;
+        let t = self.celda_media(p, n);
+        let (w, nf) = (c.r.w(), n as f64);
+        // de los puntos de la capa a los de la celda, que se repite
+        let k = inv.por(&M::new(nf / px, 0.0, 0.0, nf / py, -p.caja.x0 * nf / px, -p.caja.y0 * nf / py));
+        let fijo = |x: f64| (x.rem_euclid(nf) * (1u64 << 32) as f64) as u64;
+        // los cuatro puntos en los que se mira cada uno
+        let d = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].map(|(x, y)| (fijo(k.a * x + k.c * y), fijo(k.b * x + k.d * y)));
+        let (du, dv) = (fijo(k.a), fijo(k.b));
+        for (y, fila) in c.px.chunks_exact_mut(w).enumerate() {
+            let q = k.ap(c.r.x0 as f64, (c.r.y0 + y as i32) as f64);
+            let (mut u, mut v) = (fijo(q.0), fijo(q.1));
+            for o in fila {
+                let s = d.map(|(a, b)| &t[((v.wrapping_add(b) >> 32) as usize & (n - 1)) * n + ((u.wrapping_add(a) >> 32) as usize & (n - 1))]);
+                *o = std::array::from_fn(|i| (s[0][i] + s[1][i] + s[2][i] + s[3][i]) * 0.25);
+                u = u.wrapping_add(du);
+                v = v.wrapping_add(dv);
+            }
+        }
+        true
+    }
+    /// La celda de un mosaico en `n` por `n` puntos, cada uno con la media de lo que ocupa.
+    fn celda_media(&mut self, p: &Mosaico, n: usize) -> Arc<Vec<Px>> {
+        if let Some(t) = self.cx.celdas.lock().unwrap().get(&(p.l.id, n)) {
+            return t.clone();
+        }
+        let (px, py, nf) = (p.px.abs(), p.py.abs(), CELDA as f64);
+        let m = M::new(nf / px, 0.0, 0.0, nf / py, -p.caja.x0 * nf / px, -p.caja.y0 * nf / py);
+        let r = IRect::new(0, 0, CELDA as i32, CELDA as i32);
+        let mut c = self.capa(r);
+        let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
+        let ms = std::mem::take(&mut self.masc);
+        let base = self.recorta(Recorte::de(r), &nodo_caja(&p.caja), &m);
+        self.lista(&p.l, &m, &base, &mut c);
+        self.baldosa = bal;
+        self.masc = ms;
+        let k = CELDA / n;
+        let f = 1.0 / (k * k) as f32;
+        let mut t = vec![[0.0f32; 4]; n * n];
+        for (y, v) in c.px.chunks_exact(CELDA).enumerate() {
+            for (x, v) in v.iter().enumerate() {
+                for (o, v) in t[y / k * n + x / k].iter_mut().zip(v) {
+                    *o += v * f;
+                }
+            }
+        }
+        self.suelta(c);
+        let t = Arc::new(t);
+        let mut celdas = self.cx.celdas.lock().unwrap();
+        // un fichero puede traer miles de mosaicos
+        if celdas.len() >= 1024 {
+            celdas.clear();
+        }
+        celdas.insert((p.l.id, n), t.clone());
+        t
+    }
     /// Una celda en su propia capa, recortada por su caja una sola vez, cuando ya está entera.
-    fn celda(&mut self, p: &Mosaico, t: &M, cj: &Rect, r: Option<IRect>, forma: bool) -> Capa {
+    fn celda(&mut self, p: &Mosaico, t: &M, cj: &Rect, r: Option<IRect>, forma: bool, sencilla: bool) -> Capa {
         let mut q = cj.con(t).crece(1.0).enteros();
         if let Some(r) = r {
             q = q.corta(&r);
@@ -145,34 +216,41 @@ impl<'a> Pintor<'a> {
         if q.area() == 0 {
             return k;
         }
-        self.lista(&p.l, t, &Recorte::de(q), &mut k);
+        // lo que cubre la caja de cada píxel
         let rec = self.recorta(Recorte::de(q), &nodo_caja(&p.caja), t);
         let w = q.w();
-        let mut fila = std::mem::take(&mut self.fila);
-        for y in 0..q.h() {
+        let mut borde = std::mem::take(&mut self.borde);
+        borde.cub.clear();
+        borde.cub.resize(q.area(), 0.0);
+        for (y, fila) in borde.cub.chunks_exact_mut(w).enumerate() {
             let yy = q.y0 + y as i32;
-            fila.clear();
-            fila.resize(w, 0.0);
             let (a, b) = (rec.ir.x0.max(q.x0), rec.ir.x1.min(q.x1));
             if yy >= rec.ir.y0 && yy < rec.ir.y1 && a < b {
                 let v = &mut fila[(a - q.x0) as usize..(b - q.x0) as usize];
                 v.fill(1.0);
                 rec.aplica(yy, a, v);
             }
-            for (p, c) in k.px[y * w..(y + 1) * w].iter_mut().zip(&fila) {
+        }
+        if sencilla {
+            k.borde = Some(std::mem::take(&mut borde));
+        }
+        self.lista(&p.l, t, &Recorte::de(q), &mut k);
+        let borde = k.borde.take().unwrap_or(borde);
+        for (p, c) in k.px.iter_mut().zip(&borde.cub) {
+            if sencilla {
+                *p = p.map(|v| v * c);
+            } else if p[3] > *c {
                 // lo que llega justo hasta la caja ya trae la cobertura de su borde: solo se quita lo que se pase
-                if p[3] > *c {
-                    let k = c / p[3];
-                    *p = p.map(|v| v * k);
-                }
-            }
-            if let Some(f) = &mut k.forma {
-                for (p, c) in f[y * w..(y + 1) * w].iter_mut().zip(&fila) {
-                    *p = p.min(*c);
-                }
+                let k = c / p[3];
+                *p = p.map(|v| v * k);
             }
         }
-        self.fila = fila;
+        if let Some(f) = &mut k.forma {
+            for (p, c) in f.iter_mut().zip(&borde.cub) {
+                *p = if sencilla { *p * c } else { p.min(*c) };
+            }
+        }
+        self.borde = borde;
         k
     }
     /// Celdas mucho más estrechas que un píxel en un sentido, pero no en el otro: en el estrecho se hace la media.

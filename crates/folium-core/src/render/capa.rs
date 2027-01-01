@@ -16,8 +16,20 @@ pub(super) struct Capa {
     pub(super) pend: Vec<(i32, i32, Rgb)>,
     /// Lo último que se ha pintado en cada punto, para juntar sin rendijas las formas pegadas. Solo donde las hay por todas partes.
     pub(super) juntas: Option<Vec<Junta>>,
+    /// Lo que se está pintando comparte un lado entero con lo anterior. Solo se mira en las celdas de los mosaicos.
+    pub(super) pegada: bool,
+    /// En la celda de un mosaico: lo que se pinta se cuenta sobre la parte de cada píxel que es de la celda.
+    pub(super) borde: Option<Borde>,
     /// Píxeles que se han pintado a medias, contando las veces.
     pub(super) medios: u64,
+}
+
+/// Lo que cubre de cada píxel la celda de un mosaico.
+#[derive(Default)]
+pub(super) struct Borde {
+    pub(super) cub: Vec<f32>,
+    /// Sitio para las cuentas.
+    pub(super) fila: Vec<f32>,
 }
 
 /// Las formas pegadas que llevan pintadas un punto.

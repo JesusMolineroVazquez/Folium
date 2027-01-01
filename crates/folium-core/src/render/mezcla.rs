@@ -7,11 +7,17 @@ pub(super) enum Fuente<'a> {
     Capa(&'a Capa),
 }
 
+/// Sumarlo y quitarlo deja en cero lo que ya no se ve. Con números más pequeños que esos, el procesador tarda cien veces más.
+const NADA: f32 = 1e-20;
+
 /// Pone `src` sobre `capa` en la fila `y`, desde `x`, con la cobertura `cov`, que ya lleva el recorte `rec`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32, bm: Mezcla) {
     let i = (y - capa.r.y0) as usize * capa.r.w() + (x - capa.r.x0) as usize;
     let n = cov.len();
+    if capa.borde.is_some() {
+        return en_celda(capa, rec, y, x, cov, src, alfa, bm);
+    }
     if capa.ko {
         return knockout(capa, i, y, x, cov, src, alfa, bm);
     }
@@ -39,15 +45,19 @@ pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32]
                 let s = [c[0], c[1], c[2], 1.0];
                 for (p, k) in px.chunks_mut(8).zip(cov.chunks(8)) {
                     // casi todo es de dentro o de fuera del todo
-                    if alfa == 1.0 && k.iter().fold(true, |b, k| b & (*k == 1.0)) {
-                        p.fill(s);
+                    if k.iter().fold(true, |b, k| b & (*k == 1.0)) {
+                        if alfa == 1.0 {
+                            p.fill(s);
+                        } else {
+                            p.iter_mut().for_each(|p| *p = std::array::from_fn(|t| p[t] + (s[t] - p[t]) * alfa + NADA - NADA));
+                        }
                         continue;
                     }
-                    capa.medios += k.iter().fold(0, |n, k| n + (*k > 0.004 && *k < 0.996) as u32) as u64;
+                    capa.medios += a_medias(k);
                     for (p, k) in p.iter_mut().zip(k) {
                         let a = k * alfa;
                         for t in 0..4 {
-                            p[t] += (s[t] - p[t]) * a;
+                            p[t] = p[t] + (s[t] - p[t]) * a + NADA - NADA;
                         }
                     }
                 }
@@ -89,6 +99,43 @@ pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32]
         }
         p[3] += (1.0 - p[3]) * a;
     }
+}
+
+/// Como `compon`, en la celda de un mosaico: la cobertura se cuenta sobre la parte de cada píxel que es de la celda, y lo que va
+/// pegado a lo anterior se pone a su lado y no encima.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn en_celda(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32, bm: Mezcla) {
+    let Some(mut b) = capa.borde.take() else { return };
+    let i = (y - capa.r.y0) as usize * capa.r.w() + (x - capa.r.x0) as usize;
+    b.fila.clear();
+    b.fila.extend(cov.iter().zip(&b.cub[i..]).map(|(c, b)| if c < b { c / b } else { (*b > 0.0) as u32 as f32 }));
+    let medios = capa.medios;
+    if capa.pegada && bm == Mezcla::Normal && !capa.ko && capa.forma.is_none() {
+        let px = &mut capa.px[i..i + cov.len()];
+        let pon = |p: &mut Px, s: &Px, a: f32| {
+            // si cabe al lado, no tapa nada
+            let q = if p[3] + s[3] * a <= 1.001 { 1.0 } else { 1.0 - s[3] * a };
+            for t in 0..4 {
+                p[t] = p[t] * q + s[t] * a;
+            }
+        };
+        match src {
+            Fuente::Solido(c) => px.iter_mut().zip(&b.fila).for_each(|(p, k)| pon(p, &[c[0], c[1], c[2], 1.0], k * alfa)),
+            Fuente::Capa(s) => px.iter_mut().zip(&b.fila).zip(&s.fila(y)[(x - s.r.x0) as usize..]).for_each(|((p, k), s)| pon(p, s, k * alfa)),
+        }
+    } else {
+        compon(capa, rec, y, x, &b.fila, src, alfa, bm);
+    }
+    // el borde de la celda también es un borde
+    capa.medios = medios + if let Fuente::Solido(_) = src { a_medias(cov) } else { 0 };
+    capa.borde = Some(b);
+}
+
+/// Cuántos píxeles se cubren solo en parte.
+#[inline]
+fn a_medias(cov: &[f32]) -> u64 {
+    cov.iter().fold(0, |n, k| n + (*k > 0.004 && *k < 0.996) as u32) as u64
 }
 
 /// Un color liso sobre lo que haya. Si en un punto cabe al lado de lo último que se pintó y es del mismo color, va a su lado y no
