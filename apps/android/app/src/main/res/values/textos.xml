@@ -42,4 +42,13 @@
     <string name="copiado">Copiado</string>
     <string name="copiado_parte">Es muy largo: solo se ha copiado el principio.</string>
     <string name="sin_letras">Esta página no tiene texto que seleccionar: es una imagen.</string>
+    <string name="indice">Índice</string>
+    <string name="cerrar_indice">Cerrar el índice</string>
+    <string name="desplegar">Ver lo que hay dentro</string>
+    <string name="plegar">Plegar</string>
+    <string name="volver_a">Volver a la página %1$d</string>
+    <string name="fuera">Este enlace sale del documento</string>
+    <string name="abrir">Abrir</string>
+    <string name="copiar_direccion">Copiar</string>
+    <string name="sin_navegador">Este dispositivo no tiene ninguna aplicación que lo abra.</string>
 </resources>

@@ -34,6 +34,58 @@
         android:paddingVertical="8dp"
         android:textSize="14sp" />
 
+    <TextView
+        android:id="@+id/regreso"
+        style="@style/Titular"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="bottom|center_horizontal"
+        android:background="@drawable/pildora"
+        android:clickable="true"
+        android:drawablePadding="8dp"
+        android:elevation="3dp"
+        android:focusable="true"
+        android:fontFeatureSettings="tnum"
+        android:foreground="@drawable/toque"
+        android:gravity="center"
+        android:paddingStart="16dp"
+        android:paddingEnd="20dp"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/rotulo"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:background="@drawable/rotulo"
+        android:elevation="3dp"
+        android:gravity="center"
+        android:importantForAccessibility="noHideDescendants"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/rotulo_pagina"
+            style="@style/Titular"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFeatureSettings="tnum"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/rotulo_apartado"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxWidth="260dp"
+            android:maxLines="2"
+            android:textSize="14sp" />
+    </LinearLayout>
+
     <LinearLayout
         android:id="@+id/arriba"
         android:layout_width="match_parent"
@@ -61,6 +113,13 @@
             android:ellipsize="middle"
             android:singleLine="true"
             android:textSize="16sp" />
+
+        <ImageButton
+            android:id="@+id/ver_indice"
+            style="@style/Boton"
+            android:contentDescription="@string/indice"
+            android:src="@drawable/indice"
+            android:visibility="gone" />
 
         <ImageButton
             android:id="@+id/buscar"
@@ -168,5 +227,48 @@
             style="@style/Boton"
             android:contentDescription="@string/modo_noche"
             android:src="@drawable/luna" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/indice"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="true"
+        android:elevation="6dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:padding="4dp">
+
+            <ImageButton
+                android:id="@+id/cerrar_indice"
+                style="@style/Boton"
+                android:contentDescription="@string/cerrar_indice"
+                android:src="@drawable/volver" />
+
+            <TextView
+                android:id="@+id/titulo_indice"
+                style="@style/Titular"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:accessibilityHeading="true"
+                android:text="@string/indice"
+                android:textSize="20sp" />
+        </LinearLayout>
+
+        <ListView
+            android:id="@+id/renglones"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:fastScrollEnabled="true"
+            android:scrollbarStyle="outsideOverlay" />
     </LinearLayout>
 </FrameLayout>

@@ -18,6 +18,10 @@ Motor y línea de órdenes, en cualquier sistema con Rust:
     cargo build --release
     target/release/folium documento.pdf 1200 salida 1 2 3     # páginas 1 a 3, con el lado mayor de 1200 píxeles
     target/release/folium texto documento.pdf 1 2 3           # lo que hay escrito en ellas
+    target/release/folium indice documento.pdf                # su índice
+    target/release/folium enlaces documento.pdf 1 2 3         # a dónde llevan sus enlaces
+
+Con `FOLIUM_NOCHE=1` dibuja las páginas con el papel oscuro y las fotos como son.
 
 Windows (desde Linux hace falta `mingw-w64`; el icono necesita `windres` o `rc.exe`):
 

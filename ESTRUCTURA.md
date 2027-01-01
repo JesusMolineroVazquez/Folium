@@ -55,11 +55,12 @@ tocarlas.
 ## Las aplicaciones
 
 - **Windows**: `ventana` atiende a Windows, `ordenes` tiene los menús y las teclas, y `app` lo que hay abierto y lo que se hace con
-  ello. Aparte, la barra de buscar, los diálogos, los recientes, el portapapeles y la imagen de la ventana (`lienzo`). `api` son
-  las funciones de Windows.
+  ello. Aparte, el índice (`panel`), lo que se ve sin documento (`inicio`), la barra de buscar, los diálogos, los recientes, el
+  portapapeles y la imagen de la ventana (`lienzo`). `api` son las funciones de Windows.
 - **Android**: la interfaz está en Kotlin y habla con el motor por `motor/` (en Rust) y `Motor.kt`. `Plano.kt`, `Teselas.kt` y
   `VistaPdf.kt` hacen en el teléfono lo que `plano`, `taller` y `vista` en Windows, porque allí las teselas son bitmaps de la tarjeta
-  gráfica y el dedo no puede esperar. Lo que dependa de dónde cae cada página hay que escribirlo en los dos sitios.
+  gráfica y el dedo no puede esperar. Lo que dependa de dónde cae cada página hay que escribirlo en los dos sitios. `Destinos.kt`
+  entiende el índice y los enlaces que da el motor, `PanelIndice.kt` enseña el índice, y los saltos y el volver están en `Lector.kt`.
 
 ## Dónde va lo que falta
 

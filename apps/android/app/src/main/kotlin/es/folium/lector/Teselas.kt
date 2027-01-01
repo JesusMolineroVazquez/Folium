@@ -4,8 +4,8 @@ import android.graphics.Bitmap
 import android.os.Process
 import kotlin.concurrent.thread
 
-/** Un trozo de página a un tamaño: la página, su ancho en píxeles, y la columna y la fila. */
-data class Clave(val pagina: Int, val ancho: Int, val x: Int, val y: Int)
+/** Un trozo de página a un tamaño: la página, su ancho en píxeles, la columna y la fila, y si tiene el papel oscuro. */
+data class Clave(val pagina: Int, val ancho: Int, val x: Int, val y: Int, val noche: Boolean)
 
 class Tesela(val clave: Clave, val mapa: Bitmap, val w: Int, val h: Int) {
     /** El último fotograma en que se ha visto. */
@@ -73,10 +73,13 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
 
     fun toma(k: Clave): Tesela? = synchronized(cerrojo) { hechas[k]?.also { it.visto = fotograma } }
 
-    /** Las teselas de una página a otros tamaños, de menor a mayor, para enseñar algo mientras se dibuja la buena. */
-    fun otras(pagina: Int, ancho: Int): List<Tesela> = synchronized(cerrojo) {
-        hechas.values.filter { it.clave.pagina == pagina && it.clave.ancho != ancho }.onEach { it.visto = fotograma }
-            .sortedBy { it.clave.ancho }
+    /**
+     * Las teselas de una página que no son de ese ancho o de ese papel, para enseñar algo mientras se dibuja la buena: de menor a mayor,
+     * y a igual tamaño encima las del papel que toca.
+     */
+    fun otras(pagina: Int, ancho: Int, noche: Boolean): List<Tesela> = synchronized(cerrojo) {
+        hechas.values.filter { it.clave.pagina == pagina && (it.clave.ancho != ancho || it.clave.noche != noche) }
+            .onEach { it.visto = fotograma }.sortedWith(compareBy({ it.clave.ancho }, { it.clave.noche == noche }))
     }
 
     /** Ya no se ve: se para lo que se esté haciendo y solo se guarda lo último que se ha visto. */
@@ -169,7 +172,7 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
             }
             val m = mapa
             val bien = m != null && doc.con {
-                Motor.dibuja(it, senal, leyendo, m, c.pagina, c.ancho.toDouble(), total.toDouble(), c.x.toLong() * lado, c.y.toLong() * alto, w, h)
+                Motor.dibuja(it, senal, leyendo, m, c.pagina, c.ancho.toDouble(), total.toDouble(), c.x.toLong() * lado, c.y.toLong() * alto, w, h, c.noche)
             } == true
             if (m == null) Thread.sleep(200)
             // que la tarjeta gráfica la vaya cogiendo ya, y no al pintar

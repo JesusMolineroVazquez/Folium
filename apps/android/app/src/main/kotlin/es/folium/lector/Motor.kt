@@ -36,11 +36,18 @@ object Motor {
     /**
      * Escribe directamente en [bitmap] los [w]×[h] píxeles que empiezan en ([x], [y]) de la página, que entera mide [ancho]×[alto].
      * Falso si se ha dejado a medias. [leyendo] es otra señal que solo lo para mientras se lee la página: una vez leída vale para
-     * cualquier trozo.
+     * cualquier trozo. De [noche], el papel sale oscuro y las fotos como son.
      */
     external fun dibuja(
         libro: Long, senal: Long, leyendo: Long, bitmap: Bitmap, pagina: Int, ancho: Double, alto: Double, x: Long, y: Long, w: Int, h: Int,
+        noche: Boolean,
     ): Boolean
+
+    /** El índice del documento; lo entiende [Entrada.lee]. Puede tardar. */
+    external fun indice(libro: Long): ByteArray
+
+    /** Los enlaces de una página; los entiende [Enlace.lee]. */
+    external fun enlaces(libro: Long, pagina: Int): ByteArray
 
     /** Las letras de una página; se devuelven con [sueltaLetras]. Todo va en puntos. */
     external fun letras(libro: Long, pagina: Int): Long
