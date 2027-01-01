@@ -67,7 +67,7 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
     let rp = ancho * smax / 2.0;
     let hilo = rp * rp * if t.union == 0 { t.inglete.max(1.0) } else { 1.0 } < 1e-3 && guion.is_empty();
     let cos2 = (2.0 * Trazador::paso(tol_disco, r)).min(3.0).cos();
-    let mut s = Trazador { r, t, md, id: conf, tol: tol_disco, hilo, cos2, out, m: Memoria::default() };
+    let mut s = Trazador { r, t, md, id: conf, tol: tol_disco, hilo, cos2, out, m: MEMORIA.take() };
     // lo que se ve, en el espacio de trabajo
     let vis = {
         let g = r * t.inglete.max(1.5) + 2.0 / if conf { 1.0 } else { smin.max(1e-12) };
@@ -120,6 +120,9 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
         }
         suelto(&mut s, t.trozo(de, a));
     });
+    if s.m.p.capacity() <= GUARDA {
+        MEMORIA.set(s.m);
+    }
     opac
 }
 
@@ -593,7 +596,10 @@ struct Trazador<'a, 'b> {
 }
 type P = (f64, f64);
 
-/// Listas que se vuelven a usar de un subtrazado a otro.
+thread_local! {
+    static MEMORIA: Cell<Memoria> = Cell::default();
+}
+/// Listas que se vuelven a usar de un subtrazado a otro, y de un trazo a otro.
 #[derive(Default)]
 struct Memoria {
     p: Vec<P>,

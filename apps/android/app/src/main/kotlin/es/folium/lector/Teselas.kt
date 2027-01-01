@@ -60,6 +60,22 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     val lento get() = synchronized(cerrojo) { tarda > 120 }
 
     /**
+     * Varias han costado lo suyo, que la primera puede ser por leer la página: compensa tenerla dibujada ampliada antes de que se amplíe.
+     */
+    @Volatile
+    var pesado = false
+        private set
+    private var lentas = 0
+
+    /** Cuántas caben en la memoria que hay. */
+    val caben = caben(tope, lado, alto)
+
+    /** Para medir: cuántas se han hecho, lo que han tardado entre todas y la que más. */
+    var cuenta = 0
+    var suma = 0L
+    var peor = 0L
+
+    /**
      * Cambia lo que hay que hacer, por orden de prisa. Lo que se estaba dibujando y ya no hace falta se deja a medias. Las primeras
      * [vistas] son las que se ven; de las demás, solo las que caben: si no, unas echarían a otras y no se acabaría nunca.
      *
@@ -67,7 +83,7 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
      */
     fun pide(todas: List<Clave>, vistas: Int, w: Int, base: Int, altoDe: (Clave) -> Int) = synchronized(cerrojo) {
         if (fin) return@synchronized
-        val v = todas.distinct().take(maxOf(vistas, caben(tope, lado, alto)))
+        val v = todas.distinct().take(maxOf(vistas, caben))
         queridas = v.toHashSet()
         normal = base
         actual = w
@@ -81,6 +97,12 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
         }
         if (entretenido && pedidos.isNotEmpty()) Motor.pon(senal, true)
         if (h != null) {
+            // lo que se adelanta no hace esperar a lo que se ve
+            if (sigue && v.indexOf(h) >= vistas && v.subList(0, minOf(vistas, v.size)).any { it !in hechas }) {
+                sigue = false
+                altos[h] = altoDe(h)
+                pedidos.add(h)
+            }
             Motor.pon(senal, !sigue)
             Motor.pon(leyendo, v.none { it.pagina == h.pagina })
         }
@@ -97,6 +119,8 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     fun empieza() = synchronized(cerrojo) { fotograma++ }
 
     fun toma(k: Clave): Tesela? = synchronized(cerrojo) { hechas[k]?.also { it.visto = fotograma } }
+
+    fun hay(k: Clave) = synchronized(cerrojo) { hechas.containsKey(k) }
 
     /**
      * Las teselas de una página que no son de ese ancho o de ese papel, para enseñar algo mientras se dibuja la buena: de menor a mayor,
@@ -217,7 +241,12 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
             synchronized(cerrojo) {
                 haciendo = null
                 if (bien) {
-                    tarda += (SystemClock.elapsedRealtime() - t0 - tarda) * 0.25
+                    val ms = SystemClock.elapsedRealtime() - t0
+                    tarda += (ms - tarda) * 0.25
+                    if (ms > 100 && ++lentas >= 2) pesado = true
+                    cuenta++
+                    suma += ms
+                    peor = maxOf(peor, ms)
                     hechas[c] = Tesela(c, m!!, w, h).also { it.visto = fotograma - 4 }
                 } else if (m != null) {
                     if (m.width == lado && m.height == alto) libres.add(m) else bytes -= m.allocationByteCount

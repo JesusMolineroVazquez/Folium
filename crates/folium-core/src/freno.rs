@@ -7,6 +7,7 @@ static HILOS: AtomicUsize = AtomicUsize::new(0);
 static PUNTOS: AtomicUsize = AtomicUsize::new(140_000_000);
 static MEMORIA: AtomicUsize = AtomicUsize::new(usize::MAX);
 static USADA: AtomicUsize = AtomicUsize::new(0);
+static REPASA: AtomicBool = AtomicBool::new(true);
 static LLENA: AtomicBool = AtomicBool::new(false);
 static MEDIADA: AtomicBool = AtomicBool::new(false);
 
@@ -16,6 +17,14 @@ pub fn limita(hilos: usize, puntos: usize, memoria: usize) {
     HILOS.store(hilos.max(1), Relaxed);
     PUNTOS.store(puntos, Relaxed);
     MEMORIA.store(memoria, Relaxed);
+}
+/// Las marañas de líneas se dibujan otra vez con varios puntos por píxel. Solo se nota comparando píxel a píxel, y en un plano se
+/// lleva más de la mitad del tiempo: donde alguien está esperando, mejor sin ello.
+pub fn sin_repaso() {
+    REPASA.store(false, Relaxed);
+}
+pub(crate) fn repasa() -> bool {
+    REPASA.load(Relaxed)
 }
 /// Hilos con los que se trabaja.
 pub fn hilos() -> usize {

@@ -66,7 +66,8 @@ fn clave_m(m: &M) -> [u64; 6] {
 }
 
 /// Cuántas veces de media se pinta a medias cada píxel de una baldosa para volver a dibujarla con varios puntos por píxel. En las
-/// páginas corrientes no llega; y si pasa, es una maraña en la que no se distinguen los bordes.
+/// páginas corrientes no llega; y si pasa, es una maraña en la que no se distinguen los bordes. Cuesta tres veces más, así que las
+/// aplicaciones no lo hacen.
 const COSTURAS: std::ops::Range<f64> = 0.9..2.2;
 
 /// Dibuja `l` con la matriz `m` (de la lista a píxeles) sobre blanco. `sal` tiene `paso` bytes por fila.
@@ -107,7 +108,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
             p.lista(l, m, &Recorte::de(r), &mut capa);
             p.masc.clear();
             // bordes contra bordes por todas partes: cada uno deja ver un poco de lo de debajo, y juntos lo cambian todo
-            let costuras = COSTURAS.contains(&((p.medios + capa.medios) as f64 / r.area() as f64));
+            let costuras = freno::repasa() && COSTURAS.contains(&((p.medios + capa.medios) as f64 / r.area() as f64));
             if costuras {
                 let c = p.fino(l, m, r, 4, false);
                 p.suelta(std::mem::replace(&mut capa, c));

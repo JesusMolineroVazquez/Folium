@@ -17,6 +17,7 @@ const PUNTOS: usize = 10_000_000;
 pub fn arranca() {
     // hay alguien esperando a que se vea nítido: cuenta más acabar pronto que el último punto
     folium_core::freno::limita(folium_core::freno::hilos(), PUNTOS, usize::MAX);
+    folium_core::freno::sin_repaso();
     unsafe {
         // cada pantalla, con su escala
         if let Some(p) = quiza("user32.dll", "SetProcessDpiAwarenessContext") {

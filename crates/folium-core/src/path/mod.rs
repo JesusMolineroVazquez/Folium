@@ -1,6 +1,7 @@
 //! Trazados: curvas a segmentos, contornos de trazo y guiones.
 use crate::geom::{IRect, M, Rect};
 use crate::lista::{caja32, de32};
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 mod aristas;
@@ -15,6 +16,8 @@ pub const CURVA: u8 = 2;
 pub const CIERRA: u8 = 3;
 /// Un subtrazado de tantas órdenes ya no se mira entero cada vez, sino por pedazos.
 const LARGO: usize = 128;
+/// Las listas de trabajo de más puntos que estos no se guardan.
+const GUARDA: usize = 1 << 16;
 /// Las órdenes de un rectángulo, que lleva cuatro puntos.
 pub const RECTANGULO: [u8; 5] = [MUEVE, LINEA, LINEA, LINEA, CIERRA];
 
@@ -241,9 +244,14 @@ impl<'a> Tz<'a> {
     }
     /// Recorre los subtrazados ya aplanados: puntos y si se cierra. `tol` en las unidades de llegada.
     pub fn polilineas(&self, m: &M, tol: f64, mut f: impl FnMut(&[(f64, f64)], bool, &[bool])) {
-        let mut v: Vec<(f64, f64)> = vec![];
-        // qué puntos son esquinas de verdad (los de dentro de una curva, no)
-        let mut esq: Vec<bool> = vec![];
+        thread_local! {
+            /// En un plano hay cientos de miles de líneas de dos puntos, y pedir memoria para cada una cuesta tanto como dibujarla.
+            static LISTAS: Cell<(Vec<(f64, f64)>, Vec<bool>)> = const { Cell::new((vec![], vec![])) };
+        }
+        // `esq`: qué puntos son esquinas de verdad (los de dentro de una curva, no)
+        let (mut v, mut esq) = LISTAS.take();
+        v.clear();
+        esq.clear();
         let mut i = 0;
         let mut ini = (0.0, 0.0);
         let mut suelto = true;
@@ -300,6 +308,9 @@ impl<'a> Tz<'a> {
         }
         if !v.is_empty() {
             f(&v, false, &esq);
+        }
+        if v.capacity() <= GUARDA {
+            LISTAS.set((v, esq));
         }
     }
 }

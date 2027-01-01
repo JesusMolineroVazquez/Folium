@@ -1,6 +1,6 @@
 # Estado del trabajo
 
-La última versión es la 0.3.2, la misma para Android y Windows, que amplía más deprisa los planos. De la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
+La última versión es la 0.3.3, la misma para Android y Windows, que amplía más deprisa los planos. De la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
 retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
@@ -33,7 +33,7 @@ retomarlo si se corta.
 - Buscar, seleccionar y copiar texto en las dos aplicaciones. El texto se ha comparado con el de Chrome en 2105 PDFs: coincide en
   el 94 % de las palabras de media, y en muchas de las diferencias acierta Folium (capas escondidas, negritas repetidas, letras con
   la anchura mal puesta). Añadirlo no cambia ni un píxel de los 2133 PDFs de prueba, ni la nota ni el tiempo de la 0.1.2.
-- En Android el motor trabaja con topes (`freno.rs`): la mitad de los núcleos y cuatro como mucho, por debajo de la interfaz; un
+- En Android el motor trabaja con topes (`freno.rs`): todos los núcleos menos dos y seis como mucho, por debajo de la interfaz; un
   cuarto de la memoria del teléfono, entre 512 MB y 2 GB; y menos puntos por píxel en los grupos con fusiones muy anidados. En los
   2113 PDFs normales que se abren, el dibujo es idéntico con topes y sin ellos, también ampliado. El fractal pasa de 35 a 1,7 s
   y de 683 a 146 MB. Al dejar de verse un documento se para lo que se estuviera dibujando: no hacerlo era lo que ahogaba el teléfono.
@@ -47,6 +47,12 @@ retomarlo si se corta.
   (`Tz::a_la_vista`), con las cajas de sus puntos ya calculadas (`path::Cajas`). En un plano A0 de topografía de verdad, con 1,8 millones
   de tramos, las teselas más lentas pasan de 960 a unos 300 ms, y de media, de 71 a 31. Cambian 2 de 3071 PDFs, y a trozos 4 de 721, en
   píxeles sueltos y nunca más de 10 niveles de 255. Lo que queda en esas teselas son sobre todo los símbolos repetidos (`Que::Forma`).
+- Lo que se espera al ampliar (0.3.3) es la pantalla entera, no la peor tesela: en un teléfono de 1440 × 3168, de 8 a 15. En ese mismo
+  plano se iba más de la mitad en volver a dibujar las marañas con 16 puntos por píxel (`COSTURAS`). Las aplicaciones ya no lo hacen
+  (`freno::sin_repaso`); la línea de órdenes, que es la que se mide, sí. De 2113 PDFs a 1900 px cambia 18, y a la vista no se distingue.
+  Con cuatro hilos, a dos aumentos, una pantalla pasa de 1,7 a 0,55 s (la 0.3.1, 2,8). Además, en lo que cuesta se deja dibujada la
+  página a 2,5 aumentos antes de que se amplíe (`VistaPdf.adelanta`), y ampliado se empieza por el centro. Con `-Pmide`, la aplicación
+  de Android enseña lo que tarda.
 - Las teselas de Android no pasan de su tope de memoria aunque se amplíe muchas veces seguidas, y solo se adelantan las que caben; en
   los documentos que cuestan, menos.
 - Índice y enlaces (0.3.0): a otro sitio del documento se va y se puede volver; a internet, solo `http`, `https` y `mailto`, y enseñando
@@ -61,7 +67,7 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.3.2 en un teléfono de verdad con los documentos más pesados.
+2. Probar la 0.3.3 en un teléfono de verdad con los documentos más pesados.
 3. Instalador de Windows.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.

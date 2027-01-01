@@ -101,7 +101,7 @@ impl Raster {
             b = b.max(s.y0.max(s.y1));
         }
         let (a, b) = ((a - oy).max(0.0) as usize, ((b - oy).max(0.0).ceil() as usize).min(h));
-        if b > a + 12 {
+        if b > a + if segs.len() <= 8 { 64 } else { 12 } {
             return false;
         }
         self.dif.clear();
