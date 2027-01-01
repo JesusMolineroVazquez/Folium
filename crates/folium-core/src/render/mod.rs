@@ -387,7 +387,7 @@ impl<'a> Pintor<'a> {
             }
             Que::Trazo { t, trazo, tinta } => {
                 let (tr, n) = &l.trazos[*trazo as usize];
-                let (o, raya) = self.cubre_trazo(l.tz(t), m, tr, &n.por(&m.lineal()), r);
+                let (o, raya) = self.cubre_trazo(l.tz(t), m, tr, &n.por(&m.lineal()), r, || l.paso(t));
                 if raya {
                     rec.r = rec.r.en_pasos(self.menudo);
                 }

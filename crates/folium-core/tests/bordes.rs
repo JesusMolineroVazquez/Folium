@@ -180,3 +180,29 @@ fn lineas_largas_a_trozos() {
         }
     }
 }
+
+/// Un rayado derecho y apretado se ve tan claro como el mismo un poco inclinado, venga en un trazo o en muchos. Las líneas finas sueltas,
+/// y los filetes dobles de una tabla, siguen ocupando un píxel entero.
+#[test]
+fn rayados_apretados() {
+    let tinta = |nombre: &str, s: &str| {
+        let p = dibuja(nombre, &format!(".25 w {s}"));
+        let v: u32 = (20..44).flat_map(|y| (20..44).map(move |x| (x, y))).map(|(x, y)| 255 - p[y * LADO + x][0] as u32).sum();
+        v as f64 / 255.0 / (24.0 * 24.0)
+    };
+    let rayado = |sube: f64, cada: &str, fin: &str| (0..54).map(|i| format!("2 {0} m 62 {1} l {cada} ", 2.3 + i as f64 * 1.1, 2.3 + i as f64 * 1.1 + sube)).collect::<String>() + fin;
+    let inclinado = tinta("inclinado", &rayado(3.0, "S", ""));
+    for (n, s) in [("suelto", rayado(0.0, "S", "")), ("junto", rayado(0.0, "", "S"))] {
+        let t = tinta(n, &s);
+        assert!((t - inclinado).abs() < 0.03, "{n}: {t} y {inclinado}");
+    }
+    // ocho rayas separadas: cuatro de ellas se ven enteras
+    let lejos = tinta("lejos", &(0..8).map(|i| format!("2 {0} m 62 {0} l S ", 3.3 + i as f64 * 6.0)).collect::<String>());
+    assert!((lejos - 4.0 / 24.0).abs() < 1e-3, "{lejos}");
+    // de una celda a la siguiente, el filete doble vuelve a empezar
+    let doble = tinta("doble", &(0..6).map(|i| format!("{0} 30.3 m {1} 30.3 l S {0} 32.3 m {1} 32.3 l S ", 2 + i * 10, 12 + i * 10)).collect::<String>());
+    assert!((doble - 2.0 / 24.0).abs() < 1e-3, "{doble}");
+    // una línea inclinada hecha de escalones se ve seguida
+    let escalones = tinta("escalones", &(0..30).map(|i| format!("{0} {2} m {1} {2} l S ", 2 + i * 2, 4 + i * 2, 20.3 + i as f64 * 0.7)).collect::<String>());
+    assert!((escalones - 1.0 / 24.0).abs() < 1e-3, "{escalones}");
+}

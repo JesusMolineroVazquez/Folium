@@ -410,6 +410,87 @@ impl Tz<'_> {
     }
 }
 
+/// Cuántas rayas seguidas, paralelas y a la misma distancia hacen un rayado.
+const SEGUIDAS: usize = 5;
+/// Una raya: a qué altura va, y dónde empieza y acaba.
+type Raya = (f64, f64, f64);
+/// Lo que separa a una raya de la anterior. Infinito si no van una al lado de otra: una línea inclinada puede venir en escalones.
+fn separa(a: &Raya, b: &Raya) -> f64 {
+    let corta = (a.2 - a.1).min(b.2 - b.1);
+    if a.2.min(b.2) - a.1.max(b.1) >= 0.5 * corta { b.0 - a.0 } else { f64::INFINITY }
+}
+/// Lo que separa a unas rayas que van todas hacia el mismo lado y más o menos a la misma distancia. Los filetes dobles de una tabla,
+/// que van y vuelven, no son un rayado, ni las marcas de una regla de logaritmos.
+fn parejas(d: &[f64]) -> Option<f64> {
+    let (a, b) = d.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(*x), r.1.max(*x)));
+    let (a, b) = if b < 0.0 { (-b, -a) } else { (a, b) };
+    (a > 0.0 && b <= 1.5 * a).then_some(b)
+}
+/// De los trazos de una página (por dónde empiezan, con qué grosor y su trazado), los que son rayados derechos y a qué distancia va una
+/// raya de la siguiente, en orden. Un rayado puede venir en un solo trazo o en muchos de una raya cada uno.
+pub fn pasos<'a>(trazos: impl Iterator<Item = (u32, u32, Tz<'a>)>) -> Vec<(u32, f32)> {
+    let mut o: Vec<(u32, f32)> = vec![];
+    // las últimas rayas, de qué trazo es cada una y lo que la separa de la anterior, y la última
+    let mut u = [(0u32, f64::INFINITY); SEGUIDAS];
+    let (mut como, mut ult): (_, Option<Raya>) = (None, None);
+    let (mut v, mut d): (Vec<Raya>, Vec<f64>) = (vec![], vec![]);
+    for (id, grosor, t) in trazos {
+        let Some(tumbada) = t.rayas(&mut v) else { continue };
+        if v.len() >= SEGUIDAS {
+            d.clear();
+            d.extend(v.windows(2).map(|w| separa(&w[0], &w[1])));
+            // alguna puede saltar, de una parte del rayado a otra
+            let juntas = d.windows(SEGUIDAS - 1).filter(|w| parejas(w).is_some()).count();
+            if 2 * juntas >= d.len() + 2 - SEGUIDAS {
+                let m = d.len() / 2;
+                o.push((id, d.select_nth_unstable_by(m, |a, b| a.abs().total_cmp(&b.abs())).1.abs() as f32));
+            }
+            como = None;
+            continue;
+        }
+        if como != Some((grosor, tumbada)) {
+            como = Some((grosor, tumbada));
+            ult = None;
+        }
+        for y in &v {
+            if ult.is_some_and(|x| x.0 == y.0) {
+                continue;
+            }
+            u.rotate_left(1);
+            u[SEGUIDAS - 1] = (id, ult.map_or(f64::INFINITY, |x| separa(&x, y)));
+            ult = Some(*y);
+            let Some(p) = parejas(&std::array::from_fn::<f64, { SEGUIDAS - 1 }, _>(|i| u[i + 1].1)) else { continue };
+            for x in &u {
+                if o.last().is_none_or(|e| e.0 < x.0) {
+                    o.push((x.0, p as f32));
+                }
+            }
+        }
+    }
+    o
+}
+impl Tz<'_> {
+    /// Si son solo rayas sueltas, todas tumbadas o todas de pie, las apunta, menos las que siguen a la misma altura que la
+    /// anterior, y dice si son tumbadas.
+    fn rayas(&self, v: &mut Vec<Raya>) -> Option<bool> {
+        v.clear();
+        if self.ops.len() > RAYAS || self.ops.len() != self.p.len() || self.ops.len() % 2 != 0 || self.p.is_empty() {
+            return None;
+        }
+        let tumbada = (self.p[0].1 - self.p[1].1).abs() < (self.p[0].0 - self.p[1].0).abs();
+        for (o, p) in self.ops.chunks_exact(2).zip(self.p.chunks_exact(2)) {
+            let ((a, x0), (b, x1)) = if tumbada { ((p[0].1, p[0].0), (p[1].1, p[1].0)) } else { (p[0], p[1]) };
+            if o != [MUEVE, LINEA] || (a - b).abs() > 1e-3 {
+                return None;
+            }
+            if v.last().is_none_or(|x| x.0 != a) {
+                v.push((a, x0.min(x1), x0.max(x1)));
+            }
+        }
+        Some(tumbada)
+    }
+}
+
 /// Los puntos de una cúbica después del primero.
 #[inline]
 pub fn aplana(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), tol: f64, f: &mut impl FnMut((f64, f64))) {
