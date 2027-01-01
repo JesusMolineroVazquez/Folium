@@ -143,6 +143,8 @@ struct Ctx<'a> {
     /// Puntos por lado de píxel en los grupos que se dibujan finos.
     puntos: i32,
     texturas: fino::Texturas,
+    /// La lista de la página.
+    raiz: usize,
 }
 fn clave_m(m: &M) -> [u64; 6] {
     [m.a, m.b, m.c, m.d, m.e, m.f].map(|x| x.to_bits())
@@ -182,7 +184,7 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
     let ny = h.div_ceil(64);
     let corte = |i: usize, n: usize, t: usize| (i * t / n) as i32;
     let baldosas: Vec<IRect> = (0..ny).flat_map(|j| (0..nx).map(move |i| IRect::new(corte(i, nx, w), corte(j, ny, h), corte(i + 1, nx, w), corte(j + 1, ny, h)))).collect();
-    let mut cx = Ctx { doc, medias: Default::default(), indices: HashMap::new(), cancela, puntos: fino::puntos(w, h), texturas: Default::default() };
+    let mut cx = Ctx { doc, medias: Default::default(), indices: HashMap::new(), cancela, puntos: fino::puntos(w, h), texturas: Default::default(), raiz: l.id };
     let mut vistas = 0;
     indexa(l, m, &baldosas, (nx, ny, w, h), &mut cx.indices, 0, &mut vistas);
     let cx = &cx;
@@ -718,22 +720,33 @@ impl<'a> Pintor<'a> {
                     rec.r = rec.r.en_pasos(self.menudo);
                 }
                 let (tw, th) = (mt.a.hypot(mt.b), mt.c.hypot(mt.d));
-                let im = im.carga(self.cx.doc, tw, th);
+                let original = (im.w, im.h);
+                let im = im.carga(self.cx.doc, tw, th, mt.recta());
+                let lados = enorme(original, &im);
+                if lados.is_some() && im.alfa.is_none() && mt.recta() && l.id == self.cx.raiz && aislada(l, ind, m) {
+                    // nadie la toca: en su sitio exacto, y los bordes, según lo que ocupa de cada píxel
+                    let mut tmp = self.capa(r);
+                    let r = self.muestrea(&im, &mt, lados, false, &mut tmp);
+                    self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa, true);
+                    self.suelta(tmp);
+                    return;
+                }
                 let entera = rec.m.is_none() && rec.r.x0 <= r.x0 as f64 && rec.r.y0 <= r.y0 as f64 && rec.r.x1 >= r.x1 as f64 && rec.r.y1 >= r.y1 as f64;
-                if entera && est.llano() && !capa.ko && capa.forma.is_none() && im.alfa.is_none() && self.directa(&im, &mt, r, capa) {
+                if entera && est.llano() && !capa.ko && capa.forma.is_none() && im.alfa.is_none() && self.directa(&im, &mt, lados, r, capa) {
                     return;
                 }
                 let mut tmp = self.capa(r);
-                let r = self.muestrea(&im, &mt, true, &mut tmp);
+                let r = self.muestrea(&im, &mt, lados, true, &mut tmp);
                 self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa, true);
                 self.suelta(tmp);
             }
             Que::Plantilla { r: im, m: mi, tinta } => {
                 let mt = mi.por(m);
                 let (tw, th) = (mt.a.hypot(mt.b), mt.c.hypot(mt.d));
-                let im = im.carga(self.cx.doc, tw, th);
+                let original = (im.w, im.h);
+                let im = im.carga(self.cx.doc, tw, th, mt.recta());
                 let mut tmp = self.capa(r);
-                self.muestrea(&im, &mt, false, &mut tmp);
+                self.muestrea(&im, &mt, enorme(original, &im), false, &mut tmp);
                 // la cobertura es el primer canal por la opacidad
                 self.cob.prepara(r);
                 let w = r.w();
@@ -1451,7 +1464,7 @@ impl<'a> Pintor<'a> {
 
     /// Dibuja la imagen (el cuadrado unidad por `m`) en `c`. Devuelve los píxeles que ha tocado.
     /// Una imagen opaca y derecha, directamente sobre la capa. Falso si no es de esas.
-    fn directa(&mut self, im: &Imagen, m: &M, r: IRect, c: &mut Capa) -> bool {
+    fn directa(&mut self, im: &Imagen, m: &M, lados: Option<(f64, f64)>, r: IRect, c: &mut Capa) -> bool {
         let m = M::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0).por(m);
         if im.w == 0 || im.h == 0 || !m.recta() || m.a.abs() <= m.b.abs() {
             return false;
@@ -1463,7 +1476,8 @@ impl<'a> Pintor<'a> {
         if r.vacio() {
             return true;
         }
-        let (ex, ey) = (pesos(r.x0, r.x1, x0, x1, im.w, m.a < 0.0), pesos(r.y0, r.y1, y0, y1, im.h, m.d < 0.0));
+        let (lx, ly) = lados.unwrap_or((im.w as f64, im.h as f64));
+        let (ex, ey) = (pesos(r.x0, r.x1, x0, x1, im.w, lx, m.a < 0.0), pesos(r.y0, r.y1, y0, y1, im.h, ly, m.d < 0.0));
         let (w, n) = (c.r.w(), im.n);
         let x = (r.x0 - c.r.x0) as usize;
         let mut antes = u32::MAX;
@@ -1509,7 +1523,7 @@ impl<'a> Pintor<'a> {
         }
         true
     }
-    fn muestrea(&mut self, im: &Imagen, m: &M, ajusta: bool, c: &mut Capa) -> IRect {
+    fn muestrea(&mut self, im: &Imagen, m: &M, lados: Option<(f64, f64)>, ajusta: bool, c: &mut Capa) -> IRect {
         if im.w == 0 || im.h == 0 {
             return IRect::NADA;
         }
@@ -1536,17 +1550,17 @@ impl<'a> Pintor<'a> {
             }
             // al andar por x (o por y), ¿la imagen va al revés?
             let (inv_x, inv_y) = if girada { (m.c < 0.0, m.b < 0.0) } else { (m.a < 0.0, m.d < 0.0) };
-            let ejes = |w: usize, h: usize| {
-                let (nx, ny) = if girada { (h, w) } else { (w, h) };
-                (pesos(r.x0, r.x1, x0, x1, nx, inv_x), pesos(r.y0, r.y1, y0, y1, ny, inv_y))
+            let ejes = |w: usize, h: usize, (lx, ly): (f64, f64)| {
+                let ((nx, lx), (ny, ly)) = if girada { ((h, ly), (w, lx)) } else { ((w, lx), (h, ly)) };
+                (pesos(r.x0, r.x1, x0, x1, nx, lx, inv_x), pesos(r.y0, r.y1, y0, y1, ny, ly, inv_y))
             };
-            let (ex, ey) = ejes(im.w, im.h);
+            let (ex, ey) = ejes(im.w, im.h, lados.unwrap_or((im.w as f64, im.h as f64)));
             let ancho = r.w();
             let mut plano = vec![0f32; ancho * r.h() * im.n];
             caja(&im.px, im.w, im.n, &ex, &ey, girada, &mut plano);
             let alfa = im.alfa.as_ref().map(|a| {
                 let mut o = vec![0f32; ancho * r.h()];
-                let (ex, ey) = ejes(a.w, a.h);
+                let (ex, ey) = ejes(a.w, a.h, (a.w as f64, a.h as f64));
                 caja(&a.px, a.w, 1, &ex, &ey, girada, &mut o);
                 o
             });
@@ -1708,6 +1722,24 @@ fn a_enteros(a: f64, b: f64) -> (f64, f64) {
     }
 }
 
+/// Los lados de una imagen enorme en píxeles de la reducida, sin redondear. Nada si no es de esas.
+fn enorme((w, h): (usize, usize), im: &Imagen) -> Option<(f64, f64)> {
+    let (kx, ky) = im.red;
+    let vale = w.saturating_mul(h) >= crate::image::GRANDE && kx.max(ky) > 1 && (w.div_ceil(kx), h.div_ceil(ky)) == (im.w, im.h);
+    vale.then(|| (w as f64 / kx as f64, h as f64 / ky as f64))
+}
+/// ¿No hay nada que acabe donde ella empieza, o al revés, y pudiera ser el trozo siguiente? Entonces no hace falta llevarla a
+/// píxeles enteros. Lo que tenga encima o debajo no importa.
+fn aislada(l: &Lista, ind: u32, m: &M) -> bool {
+    let a = de32(&l.items[ind as usize].caja).con(m);
+    let junto = |x: f64, y: f64| (x - y).abs() < 1.0;
+    !l.items.iter().any(|it| {
+        let b = de32(&it.caja).con(m);
+        let (en_x, en_y) = (b.x0 < a.x1 && a.x0 < b.x1, b.y0 < a.y1 && a.y0 < b.y1);
+        (junto(a.x1, b.x0) || junto(a.x0, b.x1)) && en_y || (junto(a.y1, b.y0) || junto(a.y0, b.y1)) && en_x
+    })
+}
+
 /// Qué píxeles de la imagen tocan a cada uno de la página, a lo ancho o a lo alto.
 struct Eje {
     /// El primero de la imagen, dónde empiezan sus pesos y cuántos son.
@@ -1745,8 +1777,9 @@ impl Eje {
         s
     }
 }
-fn pesos(a: i32, b: i32, x0: f64, x1: f64, n: usize, inv: bool) -> Eje {
-    let k = n as f64 / (x1 - x0);
+/// `n` son los píxeles que hay, y `lado` los que mide: si se ha reducido, el último puede no estar entero.
+fn pesos(a: i32, b: i32, x0: f64, x1: f64, n: usize, lado: f64, inv: bool) -> Eje {
+    let k = lado / (x1 - x0);
     let m = (b - a) as usize;
     let mut e = Eje { v: Vec::with_capacity(m), k: Vec::with_capacity(m * (k as usize + 2)), c: Vec::with_capacity(m), simple: true, a0: usize::MAX, a1: 0 };
     for x in a..b {
@@ -1754,10 +1787,10 @@ fn pesos(a: i32, b: i32, x0: f64, x1: f64, n: usize, inv: bool) -> Eje {
         e.c.push((q - p).clamp(0.0, 1.0) as f32);
         let (mut s, mut t) = ((p - x0) * k, (q - x0) * k);
         if inv {
-            (s, t) = (n as f64 - t, n as f64 - s);
+            (s, t) = (lado - t, lado - s);
         }
-        let s = s.clamp(0.0, n as f64);
-        let t = t.clamp(s, n as f64);
+        let s = s.clamp(0.0, lado);
+        let t = t.clamp(s, lado);
         let i = (s.floor() as usize).min(n - 1);
         let j = (t.ceil() as usize).clamp(i + 1, n);
         let l = (t - s).max(1e-12);

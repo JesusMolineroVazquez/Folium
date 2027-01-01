@@ -125,7 +125,7 @@ pub struct Ref {
 }
 
 /// A partir de aquí, si se va a ver pequeña, se reduce mientras se descomprime.
-const GRANDE: usize = 1 << 25;
+pub const GRANDE: usize = 1 << 25;
 #[cfg(target_os = "android")]
 const CACHE: usize = 160 << 20;
 #[cfg(not(target_os = "android"))]
@@ -189,9 +189,9 @@ impl Ref {
     pub fn con_alfa(&self) -> bool {
         self.smask.is_some() || self.mascara.is_some() || self.clave.is_some() || self.smask_dentro
     }
-    /// Los píxeles, sabiendo que se va a ver a unos `tw`×`th`.
-    pub fn carga(&self, doc: &Doc, tw: f64, th: f64) -> Arc<Imagen> {
-        let red = self.reduccion(tw, th);
+    /// Los píxeles, sabiendo que se va a ver a unos `tw`×`th`, y si derecha o girada.
+    pub fn carga(&self, doc: &Doc, tw: f64, th: f64, recta: bool) -> Arc<Imagen> {
+        let red = self.reduccion(tw, th, recta);
         if let Some(i) = self.ya(doc, red) {
             return i;
         }
@@ -199,7 +199,7 @@ impl Ref {
         if let Some(i) = self.ya(doc, red) {
             return i;
         }
-        let i = Arc::new(self.descomprime(doc, red, tw, th));
+        let i = Arc::new(self.descomprime(doc, red, tw, th, recta));
         if self.id.0 != 0 {
             let mut c = doc.cachés.imagenes.lock().unwrap();
             let mut total: usize = c.values().map(|i| i.bytes()).sum::<usize>() + i.bytes();
@@ -228,7 +228,7 @@ impl Ref {
         }
         None
     }
-    fn reduccion(&self, tw: f64, th: f64) -> (usize, usize) {
+    fn reduccion(&self, tw: f64, th: f64, recta: bool) -> (usize, usize) {
         // las JPEG 2000 cuestan mucho y se pueden pedir a menor tamaño
         let jpx = match self.s.dict.get("Filter") {
             Obj::Array(a) => a.iter().any(|f| f.is_name("JPXDecode")),
@@ -237,11 +237,24 @@ impl Ref {
         if self.w.saturating_mul(self.h) < if jpx { 1 << 21 } else { GRANDE } {
             return (1, 1);
         }
-        let k = |n: usize, t: f64| ((n as f64 / t.max(1.0) / 2.0).floor() as usize).clamp(1, 4096);
+        // Girada se vuelve a reducir hasta dejar dos por píxel. Derecha, cuantos más queden menos se nota que los bordes de los
+        // bloques no coincidan con los de los píxeles; y si pueden coincidir, que coincidan.
+        let k = |n: usize, t: f64| {
+            let q = n as f64 / t.max(1.0);
+            if jpx || !recta {
+                return ((q / 2.0).floor() as usize).clamp(1, 4096);
+            }
+            let k = ((q / 4.0).floor() as usize).clamp(1, 4096);
+            let e = q.round();
+            if (q - e).abs() * t > 0.5 {
+                return k;
+            }
+            (k / 2 + 1..=k).rev().find(|k| e as usize % k == 0).unwrap_or(k)
+        };
         (k(self.w, tw), k(self.h, th))
     }
 
-    fn descomprime(&self, doc: &Doc, red: (usize, usize), tw: f64, th: f64) -> Imagen {
+    fn descomprime(&self, doc: &Doc, red: (usize, usize), tw: f64, th: f64, recta: bool) -> Imagen {
         let (mut im, clave) = self.color(doc, red);
         if self.plantilla {
             return im;
@@ -250,7 +263,7 @@ impl Ref {
             im.alfa = Some(Arc::new(a));
         }
         if let Some(m) = self.smask.as_ref().or(self.mascara.as_ref()) {
-            let a = m.carga(doc, tw, th);
+            let a = m.carga(doc, tw, th, recta);
             if a.w > 0 && a.h > 0 {
                 let px = if a.n == 1 { a.px.clone() } else { a.px.chunks_exact(3).map(|p| ((p[0] as u32 * 77 + p[1] as u32 * 151 + p[2] as u32 * 28) >> 8) as u8).collect() };
                 let a = Plano::new(a.w, a.h, px);

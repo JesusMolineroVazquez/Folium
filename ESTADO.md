@@ -12,7 +12,7 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
 - Documentos de internet, la lista fija de PDF Arena: 2421 de 2425 páginas (la 0.1.1, 2383). Las otras cuatro: bordes
   de rectángulos que tapan un píxel a medias (0760925, 1861254) y un «1» de una fuente de repuesto (7032068, dos páginas).
 - «Monstruos», diferencia a 1008 px (0 es idéntico): firmamento 0,05, enigma 0,06, helipuerto 0,25, infinito 0,34, ovillo 0,39,
-  fractal 0,73, guiones 0,64, babel 0,9 y 1,5, oráculo 1,3, gigapixel 1,6, cebolla 2,0. Tardan entre 0,05 y 30 s; el
+  fractal 0,73, guiones 0,64, babel 0,9 y 1,5, oráculo 1,3, gigapixel 0,18, cebolla 2,0. Tardan entre 0,05 y 30 s; el
   abismo, 3 (la 0.1.1, 8).
 - Fluidez: pasar página 4,7 ms de mediana, abrir 10,4 ms, ampliar a 4000 px 26,8 ms.
 - Buscar, seleccionar y copiar texto en las dos aplicaciones. El texto se ha comparado con el de Chrome en 2105 PDFs: coincide en
