@@ -22,6 +22,8 @@ pub(super) struct Capa {
     pub(super) borde: Option<Borde>,
     /// Píxeles que se han pintado a medias, contando las veces.
     pub(super) medios: u64,
+    /// Los colores que se ponen aquí se funden como tintas.
+    pub(super) cmyk: bool,
 }
 
 /// Lo que cubre de cada píxel la celda de un mosaico.

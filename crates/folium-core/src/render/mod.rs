@@ -99,7 +99,8 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
                 break;
             }
             p.baldosa = k;
-            p.medios = 0;
+            (p.medios, p.entra) = (0, 0);
+            p.cmyk = l.cmyk == Some(true);
             let mut capa = p.capa(r);
             // la página es un grupo aislado y el papel se pone al final; si no hay fusiones, da lo mismo ponerlo antes
             if l.llana {
@@ -179,22 +180,33 @@ fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize,
         out.insert(clave, v);
     }
 }
-/// ¿Es un rectángulo opaco que tapa todo lo que se está pintando? Lo de antes no hace falta dibujarlo.
-fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
+/// Si en una baldosa ya se ha entrado en tantos formularios, es que se llaman unos a otros y pueden ser billones. Los que aún llevan mucho
+/// dentro se ponen a cuartos de píxel, para que los que solo se diferencian en menos se dibujen una vez.
+const SIN_FIN: usize = 1 << 17;
+fn arrima(m: &M) -> M {
+    let q = |x: f64| (x * 4.0).round() / 4.0;
+    M::new(m.a, m.b, m.c, m.d, q(m.e), q(m.f))
+}
+/// ¿Es un rectángulo o una imagen opacos que tapan todo lo que se está pintando? Lo de antes no hace falta dibujarlo.
+fn tapa(doc: &Doc, l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
     let r = base.ir.f();
     let entero = |q: Rect| q.x0 <= r.x0 && q.y0 <= r.y0 && q.x1 >= r.x1 && q.y1 >= r.y1;
     if !entero(de32(&it.caja).con(m)) {
         return false;
     }
-    let (tinta, qr) = match &it.que {
-        Que::Rect { i, tinta } => (*tinta, Some(l.rects[*i as usize])),
-        Que::Relleno { t, tinta, .. } => (*tinta, l.tz(t).como_rect()),
+    let liso = |t: &u32| matches!(l.tintas[*t as usize], Tinta::Color(_));
+    let q = match &it.que {
+        Que::Rect { i, tinta } if liso(tinta) => l.rects[*i as usize].con(m),
+        Que::Relleno { t, tinta, .. } if liso(tinta) => match l.tz(t).como_rect() {
+            Some(q) => q.con(m),
+            None => return false,
+        },
+        Que::Imagen { r, m: mi } if r.opaca() && mi.por(m).recta() => Rect::new(0.0, 0.0, 1.0, 1.0).con(&mi.por(m)),
         _ => return false,
     };
     m.recta()
-        && matches!(l.tintas[tinta as usize], Tinta::Color(_))
         && l.estados[it.est as usize].llano()
-        && qr.is_some_and(|q| entero(q.con(m)))
+        && entero(q)
         && {
             let mut k = it.clip;
             loop {
@@ -207,6 +219,14 @@ fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
                     _ => break false,
                 }
             }
+        }
+        && match &it.que {
+            // que se pueda leer
+            Que::Imagen { r, m: mi } => {
+                let mt = mi.por(m);
+                r.carga(doc, mt.a.hypot(mt.b), mt.c.hypot(mt.d), true).w > 0
+            }
+            _ => true,
         }
 }
 /// ¿Son dos rectángulos opacos que comparten un lado entero?
@@ -257,17 +277,23 @@ struct Pintor<'a> {
     menudo: f64,
     /// Los píxeles pintados a medias de las capas ya soltadas.
     medios: u64,
+    /// Los formularios y grupos en los que se ha entrado en esta baldosa.
+    entra: usize,
+    /// Memoria de `motas`.
+    motas: Vec<(i32, i32, f32)>,
+    /// Los colores se funden como tintas (11.3.5.1).
+    cmyk: bool,
 }
 
 impl<'a> Pintor<'a> {
     fn new(cx: &'a Ctx<'a>) -> Self {
-        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], juntas: vec![], borde: Borde::default(), mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0 }
+        Pintor { cx, ras: Raster::default(), cob: Cob::default(), segs: vec![], bits: vec![], libres: vec![], juntas: vec![], borde: Borde::default(), mios: vec![], fila: vec![], masc: vec![], baldosa: usize::MAX, hechos: vec![], turno: 0, vistas: Default::default(), fina: false, exacto: 0, menudo: 1.0, medios: 0, entra: 0, motas: vec![], cmyk: false }
     }
     fn capa(&mut self, r: IRect) -> Capa {
         let mut px = self.libres.pop().unwrap_or_default();
         px.clear();
         px.resize(r.area(), [0.0; 4]);
-        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![], juntas: None, pegada: false, borde: None, medios: 0 }
+        Capa { r, px, fondo: None, ko: false, forma: None, pend: vec![], juntas: None, pegada: false, borde: None, medios: 0, cmyk: self.cmyk }
     }
     fn suelta(&mut self, c: Capa) {
         self.medios += c.medios;
@@ -292,7 +318,7 @@ impl<'a> Pintor<'a> {
     fn elementos(&mut self, l: &Lista, v: impl ExactSizeIterator<Item = u32> + DoubleEndedIterator + Clone, m: &M, base: &Recorte, capa: &mut Capa) {
         let cx = self.cx;
         let mut clips: Vec<(u32, Recorte)> = vec![];
-        let de = v.clone().rposition(|i| tapa(l, &l.items[i as usize], m, base)).unwrap_or(0);
+        let de = v.clone().rposition(|i| tapa(cx.doc, l, &l.items[i as usize], m, base)).unwrap_or(0);
         let mut v = v.skip(de);
         // hasta aquí ya se ha mirado si hay una cadena de recortes
         let mut mirado = 0;
@@ -310,7 +336,13 @@ impl<'a> Pintor<'a> {
             }
             mirado = mirado.saturating_sub(1);
             capa.pegada = capa.borde.is_some() && i > 0 && pegados(l, &l.items[i as usize - 1], &l.items[i as usize]);
+            let antes = self.cmyk;
+            // un grupo aislado puede decir en qué espacio se funde lo que lleva dentro; los demás, en el de fuera
+            if let Que::Grupo { l: g, aislado: true, .. } = &l.items[i as usize].que {
+                self.cmyk = g.cmyk.unwrap_or(antes);
+            }
             self.item(l, i, m, base, capa, &mut clips);
+            self.cmyk = antes;
             v.next();
         }
         capa.vuelca();
@@ -440,18 +472,23 @@ impl<'a> Pintor<'a> {
                 self.suelta(tmp);
                 self.pinta_cob(&rec, &l.tintas[*tinta as usize], m, est, 1.0, capa);
             }
-            Que::Degradado { s, m: ms } => {
+            Que::Degradado { s, m: ms, fondo } => {
                 let mut tmp = self.capa(r);
-                s.pinta(&ms.por(m), r, &mut tmp.px, false);
+                s.pinta(&ms.por(m), r, &mut tmp.px, *fondo);
                 self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa);
                 self.suelta(tmp);
             }
             Que::Forma { l: f, m: mf } => {
-                let mt = mf.por(m);
+                let mut mt = mf.por(m);
                 if self.diminuta(f, &mt, &rec, r, est, capa) {
                     return;
                 }
-                if f.peso > PESADA && !capa.ko && !self.fina && self.repetida(f, &mt, r) {
+                self.entra += 1;
+                let sin_fin = self.entra > SIN_FIN && f.peso > PESADA;
+                if sin_fin {
+                    mt = arrima(&mt);
+                }
+                if f.peso > PESADA && !capa.ko && !self.fina && (self.repetida(f, &mt, r) || sin_fin) {
                     let fondo = (!f.llana).then(|| self.fondo(capa, r));
                     let c = self.hecha(f, &mt, r, fondo, false, capa.forma.is_some());
                     self.pinta_capa(&rec, r, &c, 1.0, Mezcla::Normal, capa);
@@ -461,7 +498,7 @@ impl<'a> Pintor<'a> {
                 self.lista(f, &mt, &rec, capa);
             }
             Que::Grupo { l: g, m: mg, aislado, ko } => {
-                let mt = mg.por(m);
+                let mut mt = mg.por(m);
                 if self.toca_fino(g) && *aislado && !*ko && !capa.ko && capa.forma.is_none() {
                     let c = if self.fina { self.copia_fina(g, &mt, r) } else { Some(self.fino(g, &mt, r, self.cx.puntos, true)) };
                     if let Some(c) = c {
@@ -473,7 +510,12 @@ impl<'a> Pintor<'a> {
                 if self.diminuta(g, &mt, &rec, r, est, capa) {
                     return;
                 }
-                if g.peso > PESADA && !self.fina && self.repetida(g, &mt, r) {
+                self.entra += 1;
+                let sin_fin = self.entra > SIN_FIN && g.peso > PESADA;
+                if sin_fin {
+                    mt = arrima(&mt);
+                }
+                if g.peso > PESADA && !self.fina && (self.repetida(g, &mt, r) || sin_fin) {
                     let fondo = (!aislado && (!g.llana || *ko)).then(|| self.fondo(capa, r));
                     let c = self.hecha(g, &mt, r, fondo, *ko, capa.ko || capa.forma.is_some());
                     self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa);
@@ -503,6 +545,14 @@ impl<'a> Pintor<'a> {
         o.reserve(r.area());
         for y in r.y0..r.y1 {
             let i = (y - c.r.y0) as usize * c.r.w() + (r.x0 - c.r.x0) as usize;
+            if c.ko {
+                // en un grupo así, cada cosa se pone sobre lo que había al principio
+                match &c.fondo {
+                    None => o.resize(o.len() + r.w(), [0.0; 4]),
+                    Some(b) => o.extend_from_slice(&b[i..i + r.w()]),
+                }
+                continue;
+            }
             let f = &c.px[i..i + r.w()];
             match &c.fondo {
                 None => o.extend_from_slice(f),

@@ -8,7 +8,7 @@ mod aristas;
 mod trazo;
 
 pub use aristas::{Aristas, Seg};
-pub use trazo::{Tapado, Trazo, caja_trazo, contorno};
+pub use trazo::{Guion, Tapado, Trazo, caja_trazo, contorno};
 
 pub const MUEVE: u8 = 0;
 pub const LINEA: u8 = 1;

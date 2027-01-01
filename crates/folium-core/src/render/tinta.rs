@@ -34,8 +34,9 @@ impl<'a> Pintor<'a> {
         let raya = fino.is_some();
         let o = match fino {
             Some(p) => {
-                let t = Trazo { ancho: z, guion: t.guion.iter().map(|g| g * e).collect(), fase: t.fase * e, ..*t };
-                contorno(p.t(), &M::ID, &t, &M::ID, 0.0, &mut a)
+                // los puntos ya van en píxeles; los guiones, en las unidades de antes
+                let (u, t) = (M::new(e, 0.0, 0.0, e, 0.0, 0.0), Trazo { ancho: z / e, ..t.clone() });
+                contorno(p.t(), &M::ID, &t, &u, 0.0, &mut a)
             }
             None => contorno(p, mp, t, m, if ancho < nada { z } else { 0.0 }, &mut a),
         };
@@ -143,7 +144,7 @@ impl<'a> Pintor<'a> {
                     }
                 }
                 if r.x0 < r.x1 {
-                    let c = self.relleno_raro(t, m, r, capa.ko || capa.forma.is_some());
+                    let c = self.relleno_raro(t, m, r, capa);
                     tapa(self, &Fuente::Capa(&c), capa);
                     self.suelta(c);
                 }
@@ -226,7 +227,7 @@ impl<'a> Pintor<'a> {
                 Fuente::Solido(*c)
             }
             _ => {
-                tmp = Some(self.relleno_raro(t, m, r, capa.ko || capa.forma.is_some()));
+                tmp = Some(self.relleno_raro(t, m, r, capa));
                 Fuente::Capa(tmp.as_ref().unwrap())
             }
         };

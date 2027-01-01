@@ -356,6 +356,33 @@ pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgb {
     [o[0], o[1], o[2]]
 }
 
+/// Las tintas que dan un color, con todo el negro que se pueda: lo contrario de `cmyk`. Lo que no se puede imprimir se queda en lo más
+/// parecido.
+pub fn a_cmyk(c: Rgb) -> [f32; 4] {
+    // como si cada tinta quitara del todo su color y nada de los demás
+    let ideal = |c: Rgb| {
+        let k = 1.0 - c[0].max(c[1]).max(c[2]);
+        let q = if k < 1.0 { 1.0 / (1.0 - k) } else { 0.0 };
+        [(1.0 - k - c[0]) * q, (1.0 - k - c[1]) * q, (1.0 - k - c[2]) * q, k]
+    };
+    let quiere = ideal(c);
+    let mut t = quiere;
+    // y se corrige con lo que dan de verdad
+    for _ in 0..12 {
+        let da = ideal(cmyk(t[0], t[1], t[2], t[3]));
+        let mut mueve = 0.0f32;
+        for i in 0..4 {
+            let n = (t[i] + quiere[i] - da[i]).clamp(0.0, 1.0);
+            mueve = mueve.max((n - t[i]).abs());
+            t[i] = n;
+        }
+        if mueve < 1e-3 {
+            break;
+        }
+    }
+    t
+}
+
 /// Los espacios sin datos son siempre el mismo, para que dos estados iguales se reconozcan.
 fn comun(i: usize) -> Arc<Cs> {
     static C: std::sync::OnceLock<[Arc<Cs>; 4]> = std::sync::OnceLock::new();
@@ -549,7 +576,6 @@ impl Cs {
             Cs::Cmyk => vec![0.0, 0.0, 0.0, 1.0],
             Cs::Tinta { n, .. } => vec![1.0; *n],
             Cs::Lab { rango, .. } => vec![0.0, 0f64.clamp(rango[0], rango[1].max(rango[0])), 0f64.clamp(rango[2], rango[3].max(rango[2]))],
-            Cs::Icc { n: 4, .. } => vec![0.0, 0.0, 0.0, 1.0],
             Cs::Icc { n, rango, .. } => (0..*n).map(|i| rango.get(i).map_or(0.0, |r| 0f64.max(r.0).min(r.1))).collect(),
             _ => vec![0.0; self.n()],
         }
@@ -598,6 +624,10 @@ impl Cs {
             }
             Cs::Patron(_) => [0.0; 3],
         }
+    }
+    /// ¿Son cuatro tintas de imprenta?
+    pub fn es_cmyk(&self) -> bool {
+        matches!(self, Cs::Cmyk | Cs::Icc { n: 4, .. })
     }
     /// Separation None: no pinta nada.
     pub fn invisible(&self) -> bool {

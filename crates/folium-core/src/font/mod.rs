@@ -53,6 +53,23 @@ impl Default for Letra {
 pub struct Glifo {
     pub path: Path,
     pub caja: Rect,
+    tinta: OnceLock<f32>,
+}
+impl Glifo {
+    /// Lo que mide lo que pinta.
+    pub fn tinta(&self) -> f32 {
+        *self.tinta.get_or_init(|| {
+            let mut s = 0.0;
+            self.path.t().polilineas(&M::ID, 1e-3, |v, _, _| {
+                let mut a = v[v.len() - 1];
+                for b in v {
+                    s += a.0 * b.1 - b.0 * a.1;
+                    a = *b;
+                }
+            });
+            (s / 2.0).abs() as f32
+        })
+    }
 }
 
 pub enum Prog {
@@ -172,8 +189,6 @@ pub struct Fuente {
     rapidos: Box<[OnceLock<Arc<Glifo>>; 256]>,
     /// Inclinación fingida.
     inclina: bool,
-    /// Lo de `mancha()`, cuando ya se ha mirado.
-    mancha: OnceLock<f64>,
 }
 
 impl Fuente {
@@ -199,7 +214,6 @@ impl Fuente {
             contornos: Default::default(),
             rapidos: Box::new(std::array::from_fn(|_| OnceLock::new())),
             inclina: false,
-            mancha: OnceLock::new(),
         };
         if sub.is_name("Type0") || doc.at(d, "DescendantFonts").as_array().is_some() {
             f.compuesta(doc, d, nombre);
@@ -284,7 +298,7 @@ impl Fuente {
                 }
             }
             let caja = p.caja();
-            Arc::new(Glifo { path: p, caja })
+            Arc::new(Glifo { path: p, caja, tinta: OnceLock::new() })
         };
         if (g as usize) < 256 {
             return self.rapidos[g as usize].get_or_init(haz).clone();
@@ -299,14 +313,6 @@ impl Fuente {
         }
         c.insert(g, p.clone());
         p
-    }
-    /// Lo que mide, como mucho, la caja de una letra de cuerpo 1. Infinito si habría que mirar demasiadas.
-    pub fn mancha(&self) -> f64 {
-        let mide = |l: &Letra| {
-            let c = self.glifo(l.gid).caja;
-            if c.vacio() { 0.0 } else { c.w() * c.h() * l.ex.abs() as f64 }
-        };
-        *self.mancha.get_or_init(|| self.tabla().map_or(f64::INFINITY, |t| t.iter().map(mide).fold(0.0, f64::max)))
     }
     /// Las letras de un código, para buscar y copiar.
     pub fn texto(&self, l: &Letra, mut f: impl FnMut(char)) {

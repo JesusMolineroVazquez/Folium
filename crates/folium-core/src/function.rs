@@ -68,7 +68,8 @@ impl Funcion {
         }
         let o = doc.resolve(o);
         if let Some(a) = o.as_array() {
-            if a.len() > MAX_SAL {
+            // dentro de otra no puede ir una lista, que con unas pocas ya serían miles de millones de funciones
+            if a.len() > MAX_SAL || prof > 0 {
                 return None;
             }
             let f: Option<Vec<Arc<Funcion>>> = a.iter().map(|x| Self::rec(doc, x, prof + 1, ya)).collect();

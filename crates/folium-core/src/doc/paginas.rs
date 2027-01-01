@@ -19,6 +19,13 @@ pub(crate) struct Pagina {
 }
 const MUCHAS: i64 = 20_000;
 
+/// ¿Es la primera vez que se pasa por este nodo? Puede estar escrito dentro de la lista de su padre, sin número; entonces cuenta la lista
+/// de sus hijos, si lo tiene.
+pub(crate) fn nuevo(d: &Dict, id: u32, vistos: &mut HashSet<u32>) -> bool {
+    let nodo = id == 0 || vistos.insert(id);
+    nodo && if let Obj::Ref(k, _) = d.get("Kids") { vistos.insert(*k) } else { true }
+}
+
 impl Doc {
     fn raiz_paginas(&self) -> Obj {
         let r = self.resolve(self.trailer.get("Root"));
@@ -68,7 +75,7 @@ impl Doc {
             let kids = self.at(d, "Kids");
             match kids.as_array() {
                 Some(k) if !d.get("Type").is_name("Page") => {
-                    if id != 0 && !vistos.insert(id) {
+                    if !nuevo(d, id, &mut vistos) {
                         continue;
                     }
                     let h2 = self.hereda(d, &h);
@@ -157,7 +164,7 @@ impl Doc {
                             return;
                         }
                         i += 1;
-                    } else if (id == 0 || vistos.insert(id)) && pila.len() < 1000 {
+                    } else if nuevo(d, id, &mut vistos) && pila.len() < 1000 {
                         pila.push((kids, 0, p));
                     }
                 }
@@ -196,11 +203,11 @@ impl Doc {
         let mut vistos = HashSet::new();
         'baja: loop {
             let id = if let Obj::Ref(n, _) = nodo { n } else { 0 };
-            if id != 0 && !vistos.insert(id) {
-                return None;
-            }
             let o = self.resolve(&nodo);
             let d = o.as_dict()?;
+            if !nuevo(d, id, &mut vistos) {
+                return None;
+            }
             let kids = self.at(d, "Kids");
             let h2 = self.hereda(d, &h);
             let Some(k) = kids.as_array() else {

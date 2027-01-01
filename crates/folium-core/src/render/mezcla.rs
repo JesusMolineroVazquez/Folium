@@ -1,5 +1,6 @@
 //! Poner un color sobre otro: opacidad, modos de fusión y grupos que se tapan (ISO 32000-1, 11.3).
 use super::*;
+use crate::color::{a_cmyk, cmyk};
 use crate::procesador::con_avx2;
 
 /// De dónde sale el color.
@@ -48,6 +49,7 @@ pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32]
         return;
     }
     let fondo = capa.fondo.as_ref().map(|f| &f[i..i + n]);
+    let mut mz = Mezclador::new(bm, capa.cmyk);
     for (j, p) in px.iter_mut().enumerate() {
         let k = cov[j] * alfa;
         if k <= 0.0 {
@@ -65,7 +67,7 @@ pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32]
                 std::array::from_fn(|t| p[t] + f[j][t] * q)
             }
         };
-        let c = mezclado(bm, &b, cs);
+        let c = mz.mezclado(&b, cs);
         for t in 0..3 {
             p[t] += (c[t] - p[t]) * a;
         }
@@ -201,20 +203,58 @@ fn color_de(src: &Fuente, x: i32, y: i32, j: usize) -> (Rgb, f32) {
     }
 }
 
-/// (1-αb)·Cs + αb·B(Cb, Cs), con el fondo `b` premultiplicado.
-#[inline]
-fn mezclado(bm: Mezcla, b: &Px, cs: Rgb) -> Rgb {
-    if b[3] <= 0.0 || bm == Mezcla::Normal {
-        return cs;
+/// Un modo de fusión, en luz o en tinta.
+struct Mezclador {
+    bm: Mezcla,
+    cmyk: bool,
+    /// Los últimos colores pasados a tinta, el de debajo y el de encima, y lo que han dado: casi siempre se repiten.
+    ult: Option<(Rgb, [f32; 4])>,
+    ult_s: Option<(Rgb, [f32; 4])>,
+    hecho: Option<(Rgb, Rgb, Rgb)>,
+}
+impl Mezclador {
+    fn new(bm: Mezcla, cmyk: bool) -> Mezclador {
+        Mezclador { bm, cmyk, ult: None, ult_s: None, hecho: None }
     }
-    let ab = b[3].min(1.0);
-    let cb = [b[0] / b[3], b[1] / b[3], b[2] / b[3]].map(|x| x.clamp(0.0, 1.0));
-    let m = mezcla(bm, cb, cs);
-    std::array::from_fn(|t| cs[t] * (1.0 - ab) + m[t] * ab)
+    /// (1-αb)·Cs + αb·B(Cb, Cs), con el fondo `b` premultiplicado.
+    #[inline]
+    fn mezclado(&mut self, b: &Px, cs: Rgb) -> Rgb {
+        if b[3] <= 0.0 || self.bm == Mezcla::Normal {
+            return cs;
+        }
+        let ab = b[3].min(1.0);
+        let cb = [b[0] / b[3], b[1] / b[3], b[2] / b[3]].map(|x| x.clamp(0.0, 1.0));
+        let m = if self.cmyk { self.tintas(cb, cs) } else { mezcla(self.bm, cb, cs) };
+        std::array::from_fn(|t| cs[t] * (1.0 - ab) + m[t] * ab)
+    }
+    /// Las tintas se funden al revés que la luz: con lo que les falta para llenarse (11.3.5.1). El negro va por su cuenta, y en los
+    /// modos que no separan los colores es el de debajo o, en Luminosity, el de encima (11.3.5.3).
+    fn tintas(&mut self, b: Rgb, s: Rgb) -> Rgb {
+        if let Some((x, y, r)) = self.hecho {
+            if (x, y) == (b, s) {
+                return r;
+            }
+        }
+        let pasa = |u: &mut Option<(Rgb, [f32; 4])>, c: Rgb| match u {
+            Some((x, t)) if *x == c => *t,
+            _ => u.insert((c, a_cmyk(c).map(|x| 1.0 - x))).1,
+        };
+        let (tb, ts) = (pasa(&mut self.ult, b), pasa(&mut self.ult_s, s));
+        let c = mezcla(self.bm, [tb[0], tb[1], tb[2]], [ts[0], ts[1], ts[2]]);
+        let k = match self.bm {
+            Mezcla::Hue | Mezcla::Saturation | Mezcla::Color => tb[3],
+            Mezcla::Luminosity => ts[3],
+            bm => mezcla(bm, [tb[3]; 3], [ts[3]; 3])[0],
+        };
+        let r = cmyk(1.0 - c[0], 1.0 - c[1], 1.0 - c[2], 1.0 - k);
+        self.hecho = Some((b, s, r));
+        r
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn knockout(capa: &mut Capa, i: usize, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32, bm: Mezcla) {
+    let mut mz = Mezclador::new(bm, capa.cmyk);
     for (j, c) in cov.iter().enumerate() {
         if *c <= 0.0 {
             continue;
@@ -237,7 +277,7 @@ fn knockout(capa: &mut Capa, i: usize, y: i32, x: i32, cov: &[f32], src: &Fuente
         }
         let k = i + j;
         let cs = match &capa.fondo {
-            Some(f) => mezclado(bm, &f[k], cs),
+            Some(f) => mz.mezclado(&f[k], cs),
             None => cs,
         };
         let p = &mut capa.px[k];

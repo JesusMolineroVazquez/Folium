@@ -213,8 +213,10 @@ impl<'a> Pintor<'a> {
             None => {
                 let mut c = self.capa(rec.ir);
                 let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
+                let cmyk = std::mem::replace(&mut self.cmyk, ms.l.cmyk == Some(true));
+                c.cmyk = self.cmyk;
                 self.lista(&ms.l, &mt, &Recorte::de(rec.ir), &mut c);
-                self.baldosa = bal;
+                (self.baldosa, self.cmyk) = (bal, cmyk);
                 let luz = |c: &[f32]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
                 let lf = luz(&ms.fondo);
                 let d = c

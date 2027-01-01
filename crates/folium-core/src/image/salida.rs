@@ -45,7 +45,8 @@ impl<'a> Salida<'a> {
         let maxv = if bpc >= 8 { 255.0 } else { ((1usize << bpc) - 1) as f64 };
         let def = cs.decode_defecto(bpc.min(8));
         let dec: Vec<(f64, f64)> = match &r.decode {
-            Some(d) if d.len() >= 2 * nc => (0..nc).map(|i| (d[2 * i], d[2 * i + 1])).collect(),
+            // en JPEG 2000 no cuenta, salvo que sea una máscara (7.4.9)
+            Some(d) if d.len() >= 2 * nc && (r.plantilla || !r.es_jpx()) => (0..nc).map(|i| (d[2 * i], d[2 * i + 1])).collect(),
             _ => (0..nc).map(|i| def.get(i).copied().unwrap_or((0.0, 1.0))).collect(),
         };
         let val = |i: usize, v: usize| dec[i].0 + (v as f64).min(maxv) * (dec[i].1 - dec[i].0) / maxv;
@@ -184,10 +185,19 @@ impl<'a> Salida<'a> {
             }
         }
         if let (Some(a), Some(k)) = (a, &self.r.clave) {
-            let corre = if self.bpc == 16 { 8 } else { 0 };
-            for (a, s) in a.iter_mut().zip(m.chunks_exact(nc)) {
-                let tapa = k.len() >= 2 * nc && (0..nc).all(|i| (s[i] as i64) >= k[2 * i] >> corre && (s[i] as i64) <= k[2 * i + 1] >> corre);
-                *a = if tapa { 0 } else { 255 };
+            let dentro = |i: usize, v: i64| v >= k[2 * i] && v <= k[2 * i + 1];
+            if k.len() < 2 * nc {
+                a.fill(255);
+            } else if self.bpc == 16 {
+                // con los dos bytes: el color se queda con el alto, pero la clave los mira enteros
+                let v = |j: usize| (f.get(2 * j).copied().unwrap_or(0) as i64) << 8 | f.get(2 * j + 1).copied().unwrap_or(0) as i64;
+                for (x, a) in a.iter_mut().enumerate() {
+                    *a = if (0..nc).all(|i| dentro(i, v(x * nc + i))) { 0 } else { 255 };
+                }
+            } else {
+                for (a, s) in a.iter_mut().zip(m.chunks_exact(nc)) {
+                    *a = if (0..nc).all(|i| dentro(i, s[i] as i64)) { 0 } else { 255 };
+                }
             }
         }
     }
@@ -227,6 +237,10 @@ impl<'a> Salida<'a> {
     }
     /// Añade una fila, promediando con sus vecinas.
     pub(super) fn fila(&mut self, f: &[u8]) {
+        self.filas(f, 1);
+    }
+    /// La misma fila `veces` veces, sin pasar de las que hacen falta para la siguiente que sale.
+    fn filas(&mut self, f: &[u8], veces: usize) {
         if self.y >= self.h {
             return;
         }
@@ -243,7 +257,7 @@ impl<'a> Salida<'a> {
         let kx = self.red.0;
         if n == 1 {
             for (s, p) in self.suma.iter_mut().zip(o.chunks(kx)) {
-                *s += p.iter().map(|x| *x as u32).sum::<u32>();
+                *s += p.iter().map(|x| *x as u32).sum::<u32>() * veces as u32;
             }
         } else {
             for (s, p) in self.suma.chunks_exact_mut(3).zip(o.chunks(3 * kx)) {
@@ -254,15 +268,15 @@ impl<'a> Salida<'a> {
                     }
                 }
                 for i in 0..3 {
-                    s[i] += t[i];
+                    s[i] += t[i] * veces as u32;
                 }
             }
         }
         for (s, p) in self.suma_a.iter_mut().zip(a.chunks(kx)) {
-            *s += p.iter().map(|x| *x as u32).sum::<u32>();
+            *s += p.iter().map(|x| *x as u32).sum::<u32>() * veces as u32;
         }
         (self.tmp, self.tmp_a, self.muestras) = (o, a, ms);
-        self.y += 1;
+        self.y += veces;
         if self.y % self.red.1 == 0 || self.y == self.h {
             let filas = if self.y % self.red.1 == 0 { self.red.1 } else { self.y % self.red.1 };
             let cols = |x: usize| kx.min(w - x * kx);
@@ -279,7 +293,25 @@ impl<'a> Salida<'a> {
             self.suma_a.fill(0);
         }
     }
-    pub(super) fn fin(self) -> (Imagen, Option<Plano>) {
+    /// Las filas que faltan, sin datos, son todas iguales.
+    pub(super) fn fin(mut self) -> (Imagen, Option<Plano>) {
+        if self.y == 0 {
+            // no había nada
+            return (Imagen { red: (1, 1), n: 1, ..Default::default() }, None);
+        }
+        if self.y < self.h && self.y % self.red.1 > 0 {
+            self.filas(&[], (self.red.1 - self.y % self.red.1).min(self.h - self.y));
+        }
+        if self.y < self.h {
+            let (de, de_a) = (self.px.len(), self.alfa.len());
+            self.filas(&[], self.red.1.min(self.h - self.y));
+            let mas = self.h.div_ceil(self.red.1) - self.y.div_ceil(self.red.1);
+            let (f, a) = (self.px[de..].to_vec(), self.alfa[de_a..].to_vec());
+            for _ in 0..mas {
+                self.px.extend_from_slice(&f);
+                self.alfa.extend_from_slice(&a);
+            }
+        }
         let a = self.r.clave.is_some().then(|| Plano::new(self.sw, self.sh, self.alfa));
         (Imagen { w: self.sw, h: self.sh, n: self.n, px: self.px, alfa: None, red: self.red, ..Default::default() }, a)
     }

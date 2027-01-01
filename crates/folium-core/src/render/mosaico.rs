@@ -5,17 +5,21 @@ const PESADO: f64 = 64.0;
 const CELDA: usize = 64;
 
 impl<'a> Pintor<'a> {
-    /// Un mosaico o un degradado, ya dibujado en `r`.
-    pub(super) fn relleno_raro(&mut self, t: &Tinta, m: &M, r: IRect, forma: bool) -> Capa {
+    /// Un mosaico o un degradado, ya dibujado en `r`, para ponerlo en `en`.
+    pub(super) fn relleno_raro(&mut self, t: &Tinta, m: &M, r: IRect, en: &Capa) -> Capa {
         let mut c = self.capa(r);
-        if forma && matches!(t, Tinta::Mosaico(_)) {
+        if (en.ko || en.forma.is_some()) && matches!(t, Tinta::Mosaico(_)) {
             c.forma = Some(vec![0.0; r.area()]);
         }
         match t {
             Tinta::Degradado(s, ms) => s.pinta(&ms.por(m), r, &mut c.px, true),
             Tinta::Mosaico(p) => {
                 let k = (p.l.id, clave_m(&p.m.por(m)), [r.x0, r.y0, r.x1, r.y1], c.forma.is_some() as u64);
-                let repite = p.l.peso > PESADO || p.l.tintas.iter().any(|t| matches!(t, Tinta::Mosaico(_)));
+                // un mosaico es un grupo sin aislar: lo que lleva dentro se funde con lo que hay debajo (11.6.7)
+                if !p.l.llana {
+                    c.fondo = Some(self.fondo(en, r));
+                }
+                let repite = c.fondo.is_none() && (p.l.peso > PESADO || p.l.tintas.iter().any(|t| matches!(t, Tinta::Mosaico(_))));
                 if repite {
                     if let Some((_, g)) = self.hechos.iter().find(|x| x.0 == k) {
                         c.px.copy_from_slice(&g.px);
@@ -41,6 +45,10 @@ impl<'a> Pintor<'a> {
         let mt = p.m.por(m);
         let Some(inv) = mt.inv() else { return };
         let r = c.r;
+        if p.px == 0.0 {
+            // no se repite
+            return self.lista(&p.l, &mt, &Recorte::de(r), c);
+        }
         // qué celdas se ven
         let v = r.f().con(&inv);
         let cj = p.l.caja.corta(&p.caja);
@@ -67,6 +75,19 @@ impl<'a> Pintor<'a> {
         if sin_cuenta || area < 3.0 * z * z && n > 16.0 && tx < 2.5 * z && ty < 2.5 * z {
             let (k, s) = self.media(&p.l, &cj);
             let f = (cj.w() * cj.h() / (p.px * p.py)) as f32;
+            if let Some(b) = &c.fondo {
+                // lo que da depende de lo que haya debajo, que casi siempre es lo mismo en muchos píxeles
+                let mut ya: HashMap<[u8; 4], Px> = HashMap::new();
+                for (o, b) in c.px.iter_mut().zip(b) {
+                    let clave = b.map(|x| (x.clamp(0.0, 1.0) * 63.0 + 0.5) as u8);
+                    let k = *ya.entry(clave).or_insert_with(|| self.media_sobre(&p.l, &cj, *b));
+                    *o = k.map(|x| x * (f * k[3]).min(1.0) / k[3].max(1e-9));
+                }
+                if let Some(o) = &mut c.forma {
+                    o.fill((s * f).min(1.0));
+                }
+                return;
+            }
             let a = (k[3] * f).min(1.0);
             if let Some(o) = &mut c.forma {
                 o.fill((s * f).min(1.0));
@@ -83,7 +104,7 @@ impl<'a> Pintor<'a> {
         let cabe = d.w() * d.h() < 128.0 * 128.0 && p.l.llana;
         // celdas que se tocan justo por el borde: el píxel que comparten es de las dos a partes, y no una encima de otra
         let junto = |a: f64, b: f64| (a / b.abs() - 1.0).abs() < 2e-3;
-        let suma = p.l.llana && n > 1.0 && (junto(p.caja.w(), p.px) || junto(p.caja.h(), p.py)) && p.caja.w() <= p.px.abs() * 1.002 && p.caja.h() <= p.py.abs() * 1.002;
+        let suma = (p.l.llana || c.fondo.is_some()) && n > 1.0 && (junto(p.caja.w(), p.px) || junto(p.caja.h(), p.py)) && p.caja.w() <= p.px.abs() * 1.002 && p.caja.h() <= p.py.abs() * 1.002;
         // si todo lo que lleva son formas sueltas, cada una sabe qué parte cubre de los píxeles del borde de la celda
         let sencilla = suma && p.l.items.iter().all(|i| matches!(i.que, Que::Relleno { .. } | Que::Rect { .. } | Que::Trazo { .. } | Que::Glifos { .. }));
         if n > if suma { 1500.0 } else { 6.0 } && cabe {
@@ -100,7 +121,7 @@ impl<'a> Pintor<'a> {
                     let f = ((qx - ex * Q) as u8, (qy - ey * Q) as u8);
                     let e = hechas.entry(f).or_insert_with(|| {
                         let t = M { e: mt.e + f.0 as f64 / Q, f: mt.f + f.1 as f64 / Q, ..mt };
-                        let k = self.celda(p, &t, &cj, None, c.forma.is_some(), sencilla);
+                        let k = self.celda(p, &t, &cj, None, None, c.forma.is_some(), sencilla);
                         let q = k.r;
                         (k, q.x0, q.y0)
                     });
@@ -120,7 +141,7 @@ impl<'a> Pintor<'a> {
                 while i <= i1 {
                     let t = M::tras(i * p.px, j * p.py).por(&mt);
                     if suma {
-                        let k = self.celda(p, &t, &cj, Some(r), c.forma.is_some(), sencilla);
+                        let k = self.celda(p, &t, &cj, Some(r), c.fondo.as_deref(), c.forma.is_some(), sencilla);
                         copia(&k, k.r.x0, k.r.y0, c, true);
                         self.suelta(k);
                     } else {
@@ -200,8 +221,9 @@ impl<'a> Pintor<'a> {
         celdas.insert((p.l.id, n), t.clone());
         t
     }
-    /// Una celda en su propia capa, recortada por su caja una sola vez, cuando ya está entera.
-    fn celda(&mut self, p: &Mosaico, t: &M, cj: &Rect, r: Option<IRect>, forma: bool, sencilla: bool) -> Capa {
+    /// Una celda en su propia capa, recortada por su caja una sola vez, cuando ya está entera. `fondo`: lo que hay debajo en `r`.
+    #[allow(clippy::too_many_arguments)]
+    fn celda(&mut self, p: &Mosaico, t: &M, cj: &Rect, r: Option<IRect>, fondo: Option<&[Px]>, forma: bool, sencilla: bool) -> Capa {
         let mut q = cj.con(t).crece(1.0).enteros();
         if let Some(r) = r {
             q = q.corta(&r);
@@ -215,6 +237,10 @@ impl<'a> Pintor<'a> {
         }
         if q.area() == 0 {
             return k;
+        }
+        if let (Some(f), Some(r)) = (fondo, r) {
+            let fila = |y: i32| ((y - r.y0) as usize * r.w() + (q.x0 - r.x0) as usize, q.w());
+            k.fondo = Some((q.y0..q.y1).flat_map(|y| { let (i, n) = fila(y); &f[i..i + n] }).copied().collect());
         }
         // lo que cubre la caja de cada píxel
         let rec = self.recorta(Recorte::de(q), &nodo_caja(&p.caja), t);

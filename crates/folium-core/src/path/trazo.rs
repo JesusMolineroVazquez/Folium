@@ -1,5 +1,6 @@
 //! De una línea con grosor a la figura que ocupa: remates, uniones y guiones.
 use super::*;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trazo {
@@ -7,15 +8,76 @@ pub struct Trazo {
     pub remate: u8,
     pub union: u8,
     pub inglete: f64,
-    pub guion: Vec<f64>,
+    /// Nada si es una línea seguida.
+    pub guion: Option<Arc<Guion>>,
     pub fase: f64,
     /// Es el borde de una letra.
     pub letra: bool,
 }
 
+/// Un patrón de guiones y huecos. Hay listas de un millón, así que se prepara una vez y se comparte.
+#[derive(Debug, PartialEq)]
+pub struct Guion {
+    /// Siempre son pares.
+    g: Vec<f64>,
+    /// Lo que va sumando la lista hasta cada uno, si es larga.
+    suma: Vec<f64>,
+    total: f64,
+    /// La parte de los guiones.
+    tinta: f64,
+}
+impl Eq for Guion {}
+
+impl Guion {
+    /// Con más que estos, el guion por el que se empieza no se busca uno a uno.
+    const LARGO: usize = 64;
+    /// Nada si la lista no sirve: con algún número imposible o todo ceros.
+    pub fn new(v: impl Iterator<Item = f64>) -> Option<Arc<Guion>> {
+        let mut g: Vec<f64> = v.map(|g| g.max(0.0)).collect();
+        if g.len() % 2 == 1 {
+            g.extend_from_within(..);
+        }
+        let total: f64 = g.iter().sum();
+        if !(total > 0.0) || !total.is_finite() {
+            return None;
+        }
+        let tinta = g.iter().step_by(2).sum();
+        let mut a = 0.0;
+        let suma = if g.len() > Self::LARGO { g.iter().map(|g| (a, a += g).0).collect() } else { vec![] };
+        Some(Arc::new(Guion { g, suma, total, tinta }))
+    }
+    pub fn huella(&self, h: &mut impl std::hash::Hasher) {
+        h.write_usize(self.g.len());
+        // de las larguísimas basta con unos cuantos y las sumas
+        self.g.iter().step_by(1 + self.g.len() / 4096).chain([&self.total, &self.tinta]).for_each(|x| h.write_u64(x.to_bits()));
+    }
+    /// El guion en el que cae `x`, medido en `esc`, y lo que le falta para acabar.
+    fn busca(&self, x: f64, esc: f64) -> (usize, f64) {
+        let mut q = x.rem_euclid(self.total * esc);
+        let mut i = 0;
+        if !self.suma.is_empty() {
+            i = self.suma.partition_point(|s| s * esc < q).saturating_sub(1);
+            q -= self.suma[i] * esc;
+        }
+        // un guion de largo cero en el que se cae justo es un punto
+        while q > self.g[i] * esc || q == self.g[i] * esc && (q > 0.0 || i % 2 == 1) {
+            q -= self.g[i] * esc;
+            i += 1;
+            if i == self.g.len() {
+                i = 0;
+                if q <= 0.0 {
+                    q = 0.0;
+                    break;
+                }
+            }
+        }
+        (i, self.g[i] * esc - q)
+    }
+}
+
 impl Default for Trazo {
     fn default() -> Self {
-        Trazo { ancho: 1.0, remate: 0, union: 0, inglete: 10.0, guion: vec![], fase: 0.0, letra: false }
+        Trazo { ancho: 1.0, remate: 0, union: 0, inglete: 10.0, guion: None, fase: 0.0, letra: false }
     }
 }
 
@@ -42,30 +104,23 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
     let r = ancho * esc / 2.0;
     let tol = 0.1 / if conf { 1.0 } else { smax };
     let tol_disco = tol;
-    let mut guion: Vec<f64> = t.guion.iter().map(|g| g.max(0.0) * esc).collect();
-    let mut total: f64 = guion.iter().sum();
-    if guion.iter().any(|g| !g.is_finite()) || !(total > 0.0) {
-        guion.clear();
-    }
-    if guion.len() % 2 == 1 {
-        guion.extend_from_within(..);
-        total *= 2.0;
-    }
-    if !guion.is_empty() {
+    let mut guion = t.guion.as_deref();
+    if let Some(g) = guion {
+        let (total, pares) = (g.total * esc, (g.g.len() / 2) as f64);
         let px = total * if conf { 1.0 } else { smax };
-        if px < 0.12 * (guion.len() / 2) as f64 {
+        if px < 0.12 * pares && p.largo(&mu) * pares / total > SUELTOS * (p.ops.iter().filter(|o| **o == MUEVE).count() as f64 + 64.0) {
             // guiones que no se ven: la línea entera, con la parte de tinta que le toca
-            let mut tinta: f64 = guion.iter().step_by(2).sum();
+            let mut tinta = g.tinta * esc;
             if t.remate != 0 {
-                tinta = (tinta + 2.0 * r * (guion.len() / 2) as f64).min(total);
+                tinta = (tinta + 2.0 * r * pares).min(total);
             }
             opac = tinta / total;
-            guion.clear();
+            guion = None;
         }
     }
     // en un trazo tan fino, lo que añade una esquina no llega a una milésima de píxel
     let rp = ancho * smax / 2.0;
-    let hilo = rp * rp * if t.union == 0 { t.inglete.max(1.0) } else { 1.0 } < 1e-3 && guion.is_empty();
+    let hilo = rp * rp * if t.union == 0 { t.inglete.max(1.0) } else { 1.0 } < 1e-3 && guion.is_none();
     let cos2 = (2.0 * Trazador::paso(tol_disco, r)).min(3.0).cos();
     let mut s = Trazador { r, t, md, id: conf, tol: tol_disco, hilo, cos2, out, m: MEMORIA.take() };
     // lo que se ve, en el espacio de trabajo
@@ -89,17 +144,14 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
         let v = std::mem::take(&mut s.out.hueco);
         s.out.tapado = Some(Tapado::new(s.out.r.enteros(), v));
     }
-    let aros = conf && !hilo && guion.is_empty() && s.out.tapado.is_some();
+    let aros = conf && !hilo && guion.is_none() && s.out.tapado.is_some();
     let suelto = |s: &mut Trazador, t: Tz| {
-        if guion.is_empty() && t.ops.len() >= LARGO {
+        if guion.is_none() && t.ops.len() >= LARGO {
             return t.a_la_vista(&mu, &vis, |t| t.polilineas(&mu, tol, |v, cerrado, esq| s.poli(v, cerrado, esq)));
         }
-        t.polilineas(&mu, tol, |v, cerrado, esq| {
-            if guion.is_empty() {
-                s.poli(v, cerrado, esq);
-            } else {
-                guiones(v, cerrado, esq, &guion, total, fase, &vis, &mut |v, c, e| s.poli(v, c, e));
-            }
+        t.polilineas(&mu, tol, |v, cerrado, esq| match guion {
+            None => s.poli(v, cerrado, esq),
+            Some(g) => guiones(v, cerrado, esq, g, esc, fase, &vis, &mut |v, c, e| s.poli(v, c, e)),
         })
     };
     p.visibles(&mu, &vis, |t| {
@@ -126,10 +178,33 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
     opac
 }
 
+/// Cada subtrazado empieza el patrón de nuevo. Si en cada uno, de media, no caben más guiones que estos, no da lo mismo pintarlos que
+/// pintar la línea entera con menos tinta, y tampoco cuesta tanto.
+const SUELTOS: f64 = 32.0;
+
 /// Las órdenes de cada pedazo de un subtrazado de más de `LARGO`.
 const PEDAZO: usize = 32;
 
 impl Tz<'_> {
+    /// Más o menos, lo que mide.
+    fn largo(&self, m: &M) -> f64 {
+        let (mut i, mut s) = (0, 0.0);
+        for o in self.ops {
+            let n = match *o {
+                CURVA => 3,
+                CIERRA => 0,
+                _ => 1,
+            };
+            if *o != MUEVE && i > 0 {
+                for w in self.p[i - 1..i + n].windows(2) {
+                    let (a, b) = (m.ap(w[0].0, w[0].1), m.ap(w[1].0, w[1].1));
+                    s += (b.0 - a.0).hypot(b.1 - a.1);
+                }
+            }
+            i += n;
+        }
+        s
+    }
     /// Los subtrazados, y de los largos, como las curvas de nivel de un plano, solo los pedazos que pueden tocar `vis`. Se cortan donde no
     /// se ve: los remates que salen de más quedan fuera.
     fn a_la_vista(&self, m: &M, vis: &Rect, mut f: impl FnMut(Tz)) {
@@ -244,7 +319,9 @@ fn cruza(a: (f64, f64), b: (f64, f64), r: &Rect) -> Option<(f64, f64)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64, fase: f64, vis: &Rect, f: &mut impl FnMut(&[(f64, f64)], bool, &[bool])) {
+fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], gu: &Guion, esc: f64, fase: f64, vis: &Rect, f: &mut impl FnMut(&[(f64, f64)], bool, &[bool])) {
+    let (total, pares) = (gu.total * esc, gu.g.len());
+    let g = |i: usize| gu.g[i] * esc;
     let mut pts: Vec<(f64, f64)> = v.to_vec();
     let mut es = esq.to_vec();
     if cerrado && v.len() > 1 && v[0] != v[v.len() - 1] {
@@ -273,24 +350,7 @@ fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64,
         }
         (pts, es) = (q, e);
     }
-    // de la fase al guion por el que se empieza
-    let busca = |x: f64| -> (usize, f64) {
-        let mut q = x.rem_euclid(total);
-        let mut i = 0;
-        // un guion de largo cero en el que se cae justo es un punto
-        while q > g[i] || q == g[i] && (q > 0.0 || i % 2 == 1) {
-            q -= g[i];
-            i += 1;
-            if i == g.len() {
-                i = 0;
-                if q <= 0.0 {
-                    q = 0.0;
-                    break;
-                }
-            }
-        }
-        (i, g[i] - q)
-    };
+    let busca = |x: f64| gu.busca(x, esc);
     let (mut i, mut falta) = busca(fase);
     let mut act: Vec<(f64, f64)> = vec![];
     let mut ae: Vec<bool> = vec![];
@@ -364,7 +424,7 @@ fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64,
                     act.push(p);
                     ae.push(true);
                 }
-                if act.len() == 1 && g[i] == 0.0 {
+                if act.len() == 1 && g(i) == 0.0 {
                     // guion de largo cero: un punto, con la dirección de la línea
                     let e = 1e-7 * (1.0 + a.0.abs() + a.1.abs());
                     act.push((act[0].0 + (b.0 - a.0) / largo * e, act[0].1 + (b.1 - a.1) / largo * e));
@@ -387,8 +447,8 @@ fn guiones(v: &[(f64, f64)], cerrado: bool, esq: &[bool], g: &[f64], total: f64,
                 act.push(p);
                 ae.push(true);
             }
-            i = (i + 1) % g.len();
-            falta = g[i];
+            i = (i + 1) % pares;
+            falta = g(i);
         }
         if hasta < largo {
             // lo que sigue no se ve: se cierra lo abierto y se salta

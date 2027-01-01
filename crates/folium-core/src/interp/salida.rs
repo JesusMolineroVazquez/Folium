@@ -239,7 +239,9 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let v = &self.l.items[de..];
         let est = |i: &Item| &self.l.estados[i.est as usize];
-        if v.iter().all(|i| est(i).llano()) || v.iter().any(|i| i.clip != v[0].clip) {
+        // una letra que se rellena y se traza es un grupo que lleva la opacidad dentro
+        let por_dentro = |i: &Item| matches!(i.que, Que::Grupo { ko: true, .. });
+        if v.iter().all(|i| est(i).llano() && !por_dentro(i)) || v.iter().any(|i| i.clip != v[0].clip) {
             return;
         }
         // ¿se pisa algo?
@@ -266,7 +268,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         if !pisa {
             return;
         }
-        let igual = v.iter().all(|i| i.est == v[0].est);
+        let igual = v.iter().all(|i| i.est == v[0].est && !por_dentro(i));
         let (clip, e0) = (v[0].clip, v[0].est);
         let viejos = self.l.items.split_off(de);
         let mut l = Lista::default();

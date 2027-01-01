@@ -1,11 +1,14 @@
 //! Las fuentes compuestas (Type 0), con códigos de varios bytes.
 use super::*;
 
-/// El CMap de un flujo, con los que llama por `/UseCMap`, que a su vez pueden llamar a otros.
-fn cmap_de(doc: &Doc, s: &Stream, hondo: u32) -> CMap {
+/// Los CMaps que pueden ir en cadena. Solo protege la pila: los que dan vueltas se ven porque se repiten.
+const CADENA: usize = 500;
+/// El CMap de un flujo, con los que llama por `/UseCMap`, que a su vez pueden llamar a otros. `ya` son los que han llevado hasta él.
+fn cmap_de(doc: &Doc, s: &Stream, ya: &mut Vec<u32>) -> CMap {
+    ya.push(s.id.0);
     let base = match doc.at(&s.dict, "UseCMap") {
         Obj::Name(n) => std::str::from_utf8(&n).ok().and_then(CMap::conocido),
-        Obj::Stream(b) if hondo < 16 => Some(Arc::new(cmap_de(doc, &b, hondo + 1))),
+        Obj::Stream(b) if ya.len() < CADENA && !ya.contains(&b.id.0) => Some(Arc::new(cmap_de(doc, &b, ya))),
         _ => None,
     };
     let mut c = CMap::lee(&doc.stream(s), base);
@@ -26,7 +29,7 @@ impl Fuente {
         let e = doc.at(d, "Encoding");
         let cmap = match &e {
             Obj::Name(n) => std::str::from_utf8(n).ok().and_then(CMap::conocido),
-            Obj::Stream(s) => Some(Arc::new(cmap_de(doc, s, 0))),
+            Obj::Stream(s) => Some(Arc::new(cmap_de(doc, s, &mut vec![]))),
             _ => None,
         }
         .unwrap_or_else(|| Arc::new(CMap::identidad(e.as_name().is_some_and(|n| n.ends_with(b"-V")))));
