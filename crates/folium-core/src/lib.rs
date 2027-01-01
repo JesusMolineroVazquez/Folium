@@ -35,7 +35,11 @@ mod vm;
 mod cinta;
 mod interp;
 mod lista;
+mod noche;
 mod render;
 pub mod texto;
 
 pub mod hoja;
+
+// a dónde se puede ir: el índice y los enlaces
+pub mod indice;

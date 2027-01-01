@@ -15,6 +15,7 @@ pub fn abre(nombre: &str, objetos: &[&str]) -> Doc {
     let _ = std::fs::remove_file(&f);
     doc
 }
+#[allow(dead_code)]
 pub fn flujo(dic: &str, s: &str) -> String {
     format!("<<{dic}/Length {}>>stream\n{s}\nendstream", s.len())
 }

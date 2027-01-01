@@ -185,6 +185,14 @@ impl Ref {
         }
         Some(r)
     }
+    /// La imagen que dice lo opaca que es cada parte de esta, si la trae aparte.
+    pub fn opacidad(&self) -> Option<&Arc<Ref>> {
+        self.smask.as_ref().or(self.mascara.as_ref())
+    }
+    /// ¿Puede ser una foto? No, si solo tiene dos colores o si uno de ellos no se pinta.
+    pub fn con_tonos(&self) -> bool {
+        !self.plantilla && self.bpc > 1 && self.clave.is_none()
+    }
     /// ¿Trae máscara blanda? Entonces la del estado gráfico no cuenta (11.6.5.3).
     pub fn manda_la_suya(&self) -> bool {
         self.smask_dentro || self.s.dict.has("SMask") && self.smask.is_some()

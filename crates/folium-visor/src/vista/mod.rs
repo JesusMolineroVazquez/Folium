@@ -4,10 +4,12 @@ use crate::lector::Lector;
 use crate::libro::{Libro, Sitio};
 use crate::plano::Plano;
 use crate::taller::Taller;
-use std::sync::{Arc, Mutex};
+use folium_core::indice::Entrada;
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod letras;
 mod pinta;
+mod saltos;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Ajuste {
@@ -47,6 +49,11 @@ pub struct Vista {
     /// Aún no se sabe cuál es la primera.
     espera: bool,
     marcas: Vec<u8>,
+    /// El índice, en cuanto se haya leído.
+    indice: Arc<OnceLock<Vec<Entrada>>>,
+    /// Por dónde se iba antes de cada salto, y lo que se ha deshecho.
+    atras: Vec<(usize, f64)>,
+    adelante: Vec<(usize, f64)>,
 }
 
 impl Vista {
@@ -55,6 +62,15 @@ impl Vista {
         let n = libro.paginas();
         let plano = Plano::nuevo(n, libro.medidas(0));
         let medidas = Arc::new(Mutex::new(None));
+        let indice: Arc<OnceLock<Vec<Entrada>>> = Default::default();
+        {
+            // el índice no espera a las medidas, que tardan más
+            let (l, n, a) = (libro.clone(), indice.clone(), avisa.clone());
+            std::thread::spawn(move || {
+                let _ = n.set(l.indice());
+                a();
+            });
+        }
         {
             // las páginas pueden ser un millón: se miden aparte
             let (l, m, a) = (libro.clone(), medidas.clone(), avisa.clone());
@@ -68,7 +84,12 @@ impl Vista {
         let a = avisa.clone();
         let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || a()));
         let lector = Lector::nuevo(libro.clone(), avisa.clone());
-        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], libro, taller, plano, medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false }
+        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false }
+    }
+
+    /// ¿Queda algo por dibujar?
+    pub fn ocupada(&self) -> bool {
+        self.taller.ocupado()
     }
 
     // ---- dónde estamos ----
@@ -168,8 +189,8 @@ impl Vista {
         if self.ajuste == Ajuste::Pagina {
             self.reajusta((i, f, 0.0));
         }
-        let m = if f == 0.0 { crate::plano::HUECO * self.escala } else { 0.0 };
-        self.vuelve((i, f, m));
+        // lo mismo que se descuenta en `marca`: si no, cada vez que se abriera se habría movido un poco
+        self.vuelve((i, f, crate::plano::HUECO * self.escala));
     }
     /// Por dónde va la lectura, para recordarlo: la página y qué parte de ella.
     pub fn marca(&self) -> (usize, f64) {

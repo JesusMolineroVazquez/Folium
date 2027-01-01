@@ -56,6 +56,9 @@ pub struct Doc {
     rescates: std::sync::atomic::AtomicUsize,
     /// Dónde hay un `endstream`, si ha hecho falta buscarlos.
     finales: std::sync::OnceLock<Vec<usize>>,
+    /// Qué número de página tiene cada objeto, y los sitios con nombre: solo si se sigue un enlace.
+    numeros: std::sync::OnceLock<HashMap<u32, u32>>,
+    nombres: std::sync::OnceLock<crate::indice::Nombres>,
     /// Datos derivados (fuentes, imágenes, forms compilados...) que se guardan con el documento.
     pub(crate) cachés: crate::cache::Caches,
 }
@@ -79,6 +82,8 @@ impl Doc {
             reparado: false.into(),
             rescates: 0.into(),
             finales: Default::default(),
+            numeros: Default::default(),
+            nombres: Default::default(),
             cachés: Default::default(),
         };
         let mut bien = false;
@@ -367,6 +372,10 @@ impl Doc {
     /// Suelta las imágenes ya descomprimidas, que es lo que más ocupa. Si hacen falta otra vez, se vuelven a leer.
     pub fn aligera(&self) {
         self.cachés.imagenes.lock().unwrap().clear();
+    }
+    /// El sitio que tiene ese nombre, o nada.
+    pub(crate) fn nombre(&self, n: &[u8]) -> Obj {
+        self.nombres.get_or_init(|| crate::indice::nombres(self)).get(n).map(|o| self.resolve(o)).unwrap_or_default()
     }
     pub(crate) fn catalogo(&self) -> Arc<Dict> {
         self.resolve(self.trailer.get("Root")).as_dict().cloned().unwrap_or_default()
