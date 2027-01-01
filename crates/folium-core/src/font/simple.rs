@@ -89,16 +89,7 @@ impl Fuente {
         let anchos = Self::anchos(doc, d, ds.falta);
         let mut let_ = Box::new([Letra::default(); 256]);
         let propio = ds.prog.is_some();
-        let (fam, seguro) = familia(&ds);
-        let prog = match ds.prog.take() {
-            Some(p) => p,
-            None => {
-                let l = ds.nombre.to_ascii_lowercase();
-                let rara = ["narrow", "condensed", "black", "light", "medium", "unicode", "rounded"].iter().any(|k| l.contains(k));
-                let sis = if seguro && !rara { None } else { sistema::por_nombre(&ds.nombre) };
-                sis.unwrap_or_else(|| de_casa(fam, ds.negrita, ds.cursiva))
-            }
-        };
+        let (fam, _) = familia(&ds);
         // los nombres que salen de la codificación del PDF
         let base_nom = base.or(if propio {
             None
@@ -122,6 +113,7 @@ impl Fuente {
             }
             base_nom.map(|b| cod::tabla(b)[c]).filter(|n| *n != ".notdef")
         };
+        let prog = ds.prog.take().unwrap_or_else(|| suplente(&ds, &nom));
         let mut unis = Box::new([0u32; 256]);
         for c in 0..256 {
             // las que salen de la codificación de la propia fuente se miran luego en ella
@@ -157,6 +149,12 @@ impl Fuente {
                     };
                 }
             }
+            Prog::Dos(d) => {
+                let otra = Self::tt_casa(&d.1, &nom);
+                for c in 0..256 {
+                    let_[c].gid = nom(c).and_then(|n| por_nombre(&prog, n)).unwrap_or(if otra[c] == NADA { NADA } else { OTRA + otra[c] });
+                }
+            }
             Prog::Nada => {}
         }
         for c in 0..256 {
@@ -175,6 +173,8 @@ impl Fuente {
                         }
                     }
                 }
+                // hay quien quita el espacio de la codificación, que no se ve, pero sigue ocupando lo suyo
+                None if l.gid == NADA && c == 32 && !propio => l.ancho = por_nombre(&prog, "space").and_then(|g| prog.ancho(g)).unwrap_or(0.25),
                 None => l.ancho = suyo().unwrap_or(ds.falta / 1000.0),
             }
         }

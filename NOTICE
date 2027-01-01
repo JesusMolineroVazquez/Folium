@@ -103,7 +103,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER
 DEALINGS IN THE FONT SOFTWARE.
 
 ================================================================================
-2. Fuentes Foxit Symbol y Foxit Dingbats, y la tabla de color CMYK, de PDFium
+2. Fuentes Foxit (Sans, Serif, Mono, Symbol y Dingbats) y la tabla de color CMYK, de PDFium
    (crates/folium-core/datos/Foxit*.cff, cmyk.bin.z)
 
 // Copyright 2014 PDFium Authors. All rights reserved.

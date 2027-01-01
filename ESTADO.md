@@ -11,6 +11,10 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
   `issue20453` da números de glifo de una Arial que no lleva, y cada juez dibuja letras distintas y ninguna es la buena.
 - Documentos de internet, la lista fija de PDF Arena: 2421 de 2425 páginas (la 0.1.1, 2383). Las otras cuatro: bordes
   de rectángulos que tapan un píxel a medias (0760925, 1861254) y un «1» de una fuente de repuesto (7032068, dos páginas).
+- Medición oficial de PDF Arena (1-1-2027, versión `9ca5f93`): 97,8 %, puesto 16 de 61. Perdía 13 PDFs reales por las letras de
+  repuesto: Times, Helvetica y Courier sin incrustar salen ahora de las fuentes Foxit, y Arial, Times New Roman y las demás de
+  Windows, del sistema si están (en el Mac de la arena lo están; aquí se ha comprobado poniéndolas un rato en su carpeta). Y una
+  página ampliada, la 1 de 6152984, porque a las fuentes chinas de los noventa hay que ejecutarles el programa (`font/programa.rs`).
 - «Monstruos», diferencia a 1008 px (0 es idéntico): firmamento 0,05, enigma 0,06, helipuerto 0,25, infinito 0,34, ovillo 0,39,
   fractal 0,73, guiones 0,03, babel 0,57 y 0,62, oráculo 0,22, gigapixel 0,18, cebolla 0,12. Tardan entre 0,05 y 30 s; el
   abismo, 3 (la 0.1.1, 8).

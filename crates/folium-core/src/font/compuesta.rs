@@ -55,7 +55,7 @@ impl Fuente {
                 let uni = cmap::cid_a_unicode(&orden);
                 let cjk = uni.is_some();
                 let (fam, _) = familia(&desc);
-                let sis = if cjk { sistema::cjk(&orden, fam == Familia::Serif || desc.nombre.contains("Min") || desc.nombre.contains("Song") || desc.nombre.contains("Ming")) } else { sistema::por_nombre(&desc.nombre) };
+                let sis = if cjk { sistema::cjk(&orden, fam == Familia::Serif || desc.nombre.contains("Min") || desc.nombre.contains("Song") || desc.nombre.contains("Ming")) } else { sistema::habitual(&pelado(&desc.nombre), desc.negrita, desc.cursiva).or_else(|| sistema::por_nombre(&desc.nombre)) };
                 let p = sis.unwrap_or_else(|| de_casa(fam, desc.negrita, desc.cursiva));
                 let o = match &p {
                     Prog::Tt(t) => t.unicode().unwrap_or(usize::MAX),

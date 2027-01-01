@@ -31,7 +31,7 @@ tocarlas.
 | `interp/` | El contenido de la página: `estado`, `letras`, `objetos` (imágenes, formularios y anotaciones), `recursos`, `salida` |
 | `cinta` | Lo mismo para contenidos enormes, repartido en varios hilos |
 | `capas` | Las capas que el documento puede tener apagadas |
-| `font/` | Las fuentes: TrueType, CFF, Type 1, CMaps, y qué se usa cuando el documento no trae la suya |
+| `font/` | Las fuentes: TrueType, CFF, Type 1, CMaps, qué se usa cuando el documento no trae la suya y los programas de las que sin ellos salen descolocadas |
 | `color`, `function`, `ps`, `vm`, `shading` | Espacios de color, funciones y degradados |
 | `image/` | De los datos de una imagen a sus píxeles |
 | `lista` | La página ya interpretada |

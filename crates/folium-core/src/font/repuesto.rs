@@ -37,13 +37,65 @@ pub(super) fn familia(d: &Desc) -> (Familia, bool) {
     (Familia::Sans, false)
 }
 
-/// Las fuentes que Folium lleva dentro para cuando el PDF no trae la suya.
-pub(super) fn de_casa(f: Familia, negrita: bool, cursiva: bool) -> Prog {
-    macro_rules! d {
-        ($n:literal) => {
-            include_bytes!(concat!("../../datos/", $n)) as &[u8]
+macro_rules! d {
+    ($n:literal) => {
+        include_bytes!(concat!("../../datos/", $n)) as &[u8]
+    };
+}
+
+/// El nombre de la familia, sin el estilo ni las siglas que le ponen detrás: `Arial-BoldMT`, `TimesNewRomanPS`…
+pub(super) fn pelado(nombre: &str) -> String {
+    let mut l: String = nombre.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    while let Some(k) = ["psmt", "mt", "ps", "bold", "italic", "oblique", "regular"].iter().find_map(|f| l.strip_suffix(f)).map(str::len) {
+        l.truncate(k);
+    }
+    l
+}
+
+/// La fuente que hace las veces de una que el documento nombra y no trae. `nom` dice las letras que va a pedir.
+pub(super) fn suplente<'a>(ds: &Desc, nom: &impl Fn(usize) -> Option<&'a str>) -> Prog {
+    let (fam, segura) = familia(ds);
+    let l = pelado(&ds.nombre);
+    if let Some(c) = de_norma(&l, ds.negrita, ds.cursiva) {
+        // le faltan las letras de media Europa: esas, de las de casa
+        let falta = (0..256).filter_map(nom).any(|n| n != ".notdef" && por_nombre(&c, n).is_none() && cod::unicode(n.as_bytes()).is_some());
+        return match (c, falta.then(|| de_casa(fam, ds.negrita, ds.cursiva))) {
+            (Prog::Cff(c), Some(Prog::Tt(t))) => Prog::Dos(Box::new((c, t))),
+            (c, _) => c,
         };
     }
+    if let Some(p) = sistema::habitual(&l, ds.negrita, ds.cursiva) {
+        return p;
+    }
+    let l = ds.nombre.to_ascii_lowercase();
+    let rara = ["narrow", "condensed", "black", "light", "medium", "unicode", "rounded"].iter().any(|k| l.contains(k));
+    let sis = if segura && !rara { None } else { sistema::por_nombre(&ds.nombre) };
+    sis.unwrap_or_else(|| de_casa(fam, ds.negrita, ds.cursiva))
+}
+
+/// Las de la norma, que ningún documento tiene por qué traer. Times, Helvetica y Courier no son Times New Roman, Arial ni
+/// Courier New, a las que imitan las de casa.
+fn de_norma(pelado: &str, negrita: bool, cursiva: bool) -> Option<Prog> {
+    let z = match (pelado, negrita, cursiva) {
+        ("helvetica", false, false) => d!("FoxitSans.cff"),
+        ("helvetica", true, false) => d!("FoxitSansB.cff"),
+        ("helvetica", false, true) => d!("FoxitSansI.cff"),
+        ("helvetica", true, true) => d!("FoxitSansBI.cff"),
+        ("times" | "timesroman", false, false) => d!("FoxitSerif.cff"),
+        ("times" | "timesroman", true, false) => d!("FoxitSerifB.cff"),
+        ("times" | "timesroman", false, true) => d!("FoxitSerifI.cff"),
+        ("times" | "timesroman", true, true) => d!("FoxitSerifBI.cff"),
+        ("courier", false, false) => d!("FoxitMono.cff"),
+        ("courier", true, false) => d!("FoxitMonoB.cff"),
+        ("courier", false, true) => d!("FoxitMonoI.cff"),
+        ("courier", true, true) => d!("FoxitMonoBI.cff"),
+        _ => return None,
+    };
+    Prog::new(z.to_vec(), 0)
+}
+
+/// Las fuentes que Folium lleva dentro para cuando el PDF no trae la suya.
+pub(super) fn de_casa(f: Familia, negrita: bool, cursiva: bool) -> Prog {
     let z = match (f, negrita, cursiva) {
         (Familia::Simbolo, ..) => return Prog::new(d!("FoxitSymbol.cff").to_vec(), 0).unwrap_or(Prog::Nada),
         (Familia::Dingbats, ..) => return Prog::new(d!("FoxitDingbats.cff").to_vec(), 0).unwrap_or(Prog::Nada),
@@ -69,6 +121,7 @@ pub(super) fn por_nombre(p: &Prog, n: &str) -> Option<u32> {
         Prog::Cff(c) => c.nombre(n),
         Prog::T1(t) => t.nombre(n),
         Prog::Tt(t) => t.nombre(n),
+        Prog::Dos(d) => d.0.nombre(n),
         Prog::Nada => None,
     };
     if let Some(g) = f(n.as_bytes()) {
