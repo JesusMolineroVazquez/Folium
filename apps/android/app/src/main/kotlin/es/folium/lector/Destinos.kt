@@ -93,7 +93,8 @@ class Enlaces(private val doc: Documento, private val alLeer: () -> Unit) {
         }
         pedidos.add(i)
         hilo.execute {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            // menos prisa que las teselas, pero no la mínima: a esa el teléfono casi no le da tiempo, y las teselas esperan a que suelte el documento
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4 * Process.THREAD_PRIORITY_LESS_FAVORABLE)
             val t = if (cerrado) null else doc.con { Motor.enlaces(it, i) }
             val v = t?.let { Enlace.lee(String(it, Charsets.UTF_8)) }
             aqui.post {

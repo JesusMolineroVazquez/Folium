@@ -389,12 +389,14 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             if (!ampliando) enlaces?.toma(i)
             i++
         }
+        val vistas = pide.size
         if (!ampliando) {
-            // lo de al lado, por si se sigue avanzando
-            for (j in primera until i) vecina(j, w, px, pide)
-            for (j in intArrayOf(i, primera - 1, i + 1)) if (j in 0 until p.paginas) vecina(j, w, px, pide)
+            // lo de al lado, por si se sigue avanzando: una pantalla, o una orilla si el documento cuesta
+            val mas = if (t.lento) height / 4 else height
+            for (j in primera until i) vecina(j, w, px, mas, pide)
+            for (j in intArrayOf(i, primera - 1, i + 1)) if (j in 0 until p.paginas) vecina(j, w, px, mas, pide)
         }
-        t.pide(pide) { altoDe(it.pagina, it.ancho) }
+        t.pide(pide, vistas, w, base) { altoDe(it.pagina, it.ancho) }
         if (trabajando == entero) {
             trabajando = !entero
             alTrabajar?.invoke(trabajando)
@@ -404,9 +406,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         bordes(c)
     }
 
-    private fun vecina(j: Int, w: Int, px: Long, pide: ArrayList<Clave>) {
+    private fun vecina(j: Int, w: Int, px: Long, mas: Int, pide: ArrayList<Clave>) {
         val arriba = (plano!!.arriba(j) * ancho - y).roundToLong()
-        ventana(j, w, altoDe(j, w).toLong(), w, px, arriba, height, pide)
+        ventana(j, w, altoDe(j, w).toLong(), w, px, arriba, mas, pide)
     }
 
     /** Las teselas de ancho [k] de la página [i] que tocan la pantalla, agrandada [mas] píxeles por arriba y por abajo. */

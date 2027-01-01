@@ -1,6 +1,6 @@
 # Estado del trabajo
 
-La última versión es la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
+La última versión es la 0.3.1, que arregla el zoom lento en Android. De la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
 retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
@@ -39,6 +39,12 @@ retomarlo si se corta.
   y de 683 a 146 MB. Al dejar de verse un documento se para lo que se estuviera dibujando: no hacerlo era lo que ahogaba el teléfono.
 - En Windows, solo menos puntos por píxel en esos mismos grupos (`PUNTOS`, en `ventana.rs` de la aplicación): al ampliar el fractal se ve nítido en
   3 a 5 s y antes tardaba de 79 a 164. La línea de órdenes, que es la que se mide, no lleva topes.
+- Zoom en Android (0.3.1). En la 0.3.0, leer los enlaces con prioridad de fondo dejaba en `pool.rs` hilos con esa prioridad, que luego
+  dibujaban teselas con todos los demás esperándolos: ahora cada hilo solo trabaja para quien tenga su misma prisa. Además, para cada
+  tesela se repasaba la página entera, elemento a elemento: `Lista::cajones` descarta de 64 en 64 lo que no se ve. Un plano de 9 millones
+  de líneas, ampliado, pasa de 155 a 28 ms por tesela. El dibujo es idéntico byte a byte en 3071 PDFs, y a trozos en 720.
+- Las teselas de Android no pasan de su tope de memoria aunque se amplíe muchas veces seguidas, y solo se adelantan las que caben; en
+  los documentos que cuestan, menos.
 - Índice y enlaces (0.3.0): a otro sitio del documento se va y se puede volver; a internet, solo `http`, `https` y `mailto`, y enseñando
   antes la dirección. Un documento no puede abrir ficheros ni programas.
 - Modo noche (`noche.rs`): se dibuja de día y se da la vuelta a la claridad de todo menos de las fotos, que se distinguen de los
@@ -51,11 +57,9 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.3.0 en un teléfono de verdad con los documentos más pesados.
+2. Probar la 0.3.1 en un teléfono de verdad con los documentos más pesados.
 3. Instalador de Windows.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
-5. En Android, al llegar a la fase de interfaz: los hilos de dibujo ahora se reutilizan (`pool.rs`) y se quedan con la prioridad de
-   quien los creó, así que los de la búsqueda (más baja) y los de las teselas se pueden mezclar. Comprobarlo en el teléfono.
-6. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y
+5. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y
    `sistema.rs` solo sabe usar las TrueType.

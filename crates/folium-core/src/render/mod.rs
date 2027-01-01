@@ -142,28 +142,36 @@ fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize,
         return;
     }
     let mut v: Vec<Vec<u32>> = vec![vec![]; if grande { bal.len() } else { 0 }];
-    for (i, it) in l.items.iter().enumerate() {
-        if grande {
-            let r = holgura(&it.que, &de32(&it.caja).con(m), 1.0);
-            if !(r.x1 >= 0.0 && r.y1 >= 0.0 && r.x0 <= w as f64 && r.y0 <= h as f64) {
-                continue;
-            }
-            // las baldosas miden ±1, así que se mira una de más por cada lado y se comprueba
-            let d = |a: f64, n: usize, t: usize| ((a.max(0.0) * n as f64 / t as f64) as usize).min(n - 1);
-            let (a, b) = (d(r.x0, nx, w).saturating_sub(1), (d(r.x1, nx, w) + 1).min(nx - 1));
-            let (c, e) = (d(r.y0, ny, h).saturating_sub(1), (d(r.y1, ny, h) + 1).min(ny - 1));
-            for y in c..=e {
-                for x in a..=b {
-                    let k = y * nx + x;
-                    let q = &bal[k];
-                    if r.x1 >= q.x0 as f64 && r.x0 <= q.x1 as f64 && r.y1 >= q.y0 as f64 && r.y0 <= q.y1 as f64 {
-                        v[k].push(i as u32);
+    let fuera = |r: &Rect| !(r.x1 >= 0.0 && r.y1 >= 0.0 && r.x0 <= w as f64 && r.y0 <= h as f64);
+    for (n, trozo) in l.items.chunks(CAJON).enumerate() {
+        // ampliado, casi todo cae fuera: se descarta de golpe
+        if grande && fuera(&de32(&l.cajones()[n]).con(m).crece(1.0)) {
+            continue;
+        }
+        for (i, it) in trozo.iter().enumerate() {
+            let i = n * CAJON + i;
+            if grande {
+                let r = holgura(&it.que, &de32(&it.caja).con(m), 1.0);
+                if fuera(&r) {
+                    continue;
+                }
+                // las baldosas miden ±1, así que se mira una de más por cada lado y se comprueba
+                let d = |a: f64, n: usize, t: usize| ((a.max(0.0) * n as f64 / t as f64) as usize).min(n - 1);
+                let (a, b) = (d(r.x0, nx, w).saturating_sub(1), (d(r.x1, nx, w) + 1).min(nx - 1));
+                let (c, e) = (d(r.y0, ny, h).saturating_sub(1), (d(r.y1, ny, h) + 1).min(ny - 1));
+                for y in c..=e {
+                    for x in a..=b {
+                        let k = y * nx + x;
+                        let q = &bal[k];
+                        if r.x1 >= q.x0 as f64 && r.x0 <= q.x1 as f64 && r.y1 >= q.y0 as f64 && r.y0 <= q.y1 as f64 {
+                            v[k].push(i as u32);
+                        }
                     }
                 }
             }
-        }
-        if let Que::Forma { l, m: n } | Que::Grupo { l, m: n, .. } = &it.que {
-            indexa(l, &n.por(m), bal, (nx, ny, w, h), out, prof + 1, vistas);
+            if let Que::Forma { l, m: n } | Que::Grupo { l, m: n, .. } = &it.que {
+                indexa(l, &n.por(m), bal, (nx, ny, w, h), out, prof + 1, vistas);
+            }
         }
     }
     if grande {
