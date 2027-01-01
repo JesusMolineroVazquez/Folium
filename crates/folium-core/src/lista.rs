@@ -32,6 +32,8 @@ pub struct Lista {
     /// Lo que da `cajones`, en cuanto se haya pedido.
     pub cajones: OnceLock<Vec<[f32; 4]>>,
     pub cajas: Cajas,
+    /// Lo que da `paso`, en cuanto se haya pedido.
+    pub pasos: OnceLock<Vec<(u32, f32)>>,
 }
 /// Cuántos elementos seguidos comparten caja en `Lista::cajones`.
 pub const CAJON: usize = 64;
@@ -205,6 +207,11 @@ impl Lista {
             };
             self.items.chunks(CAJON).map(junta).collect()
         })
+    }
+    /// Si el trazo `t` es parte de un rayado derecho, a qué distancia va una raya de la siguiente.
+    pub fn paso(&self, t: &Trozo) -> Option<f32> {
+        let v = self.pasos.get_or_init(|| crate::path::pasos(self.items.iter().filter_map(|i| if let Que::Trazo { t, trazo, .. } = &i.que { Some((t.o, *trazo, self.tz(t))) } else { None })));
+        v.binary_search_by_key(&t.o, |x| x.0).ok().map(|i| v[i].1)
     }
     #[inline]
     pub fn tz(&self, t: &Trozo) -> Tz<'_> {

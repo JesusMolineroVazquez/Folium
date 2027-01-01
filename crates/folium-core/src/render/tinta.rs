@@ -2,6 +2,10 @@
 use super::*;
 use crate::path::{Aristas, contorno};
 
+/// Con menos píxeles que estos de una raya a la siguiente, un rayado se ve como un tono, y las rayas van con el grosor que tienen: a
+/// píxel entero cada una, saldría casi macizo.
+const APRETADO: f64 = 4.0;
+
 impl<'a> Pintor<'a> {
     /// Cobertura de un trazado relleno, en `self.cob`.
     pub(super) fn cubre(&mut self, p: crate::path::Tz, m: &M, par: bool, sueltos: bool, r: IRect) {
@@ -15,21 +19,25 @@ impl<'a> Pintor<'a> {
         self.ras.rellena(&a.v, par, r, &mut self.cob);
         self.segs = a.v;
     }
-    pub(super) fn cubre_trazo(&mut self, p: crate::path::Tz, mp: &M, t: &Trazo, m: &M, r: IRect) -> (f32, bool) {
+    /// Cobertura de un trazo. `paso` dice, si es de un rayado, a qué distancia va una raya de la siguiente.
+    pub(super) fn cubre_trazo(&mut self, p: crate::path::Tz, mp: &M, t: &Trazo, m: &M, r: IRect, paso: impl Fn() -> Option<f32>) -> (f32, bool) {
         let mut a = Aristas::new(r.f());
         a.v = std::mem::take(&mut self.segs);
         a.hueco = std::mem::take(&mut self.bits);
         a.v.clear();
         let (e, z) = (m.estira().0, self.menudo);
         let ancho = t.ancho.abs() * e;
+        // tan fina que es como si no tuviera grosor: siempre va a un píxel
+        let nada = 0.01 * z;
         let fino = if ancho < z && self.exacto == 0 && !t.letra && m.casi_conforme(0.02) { p.al_centro(mp, z) } else { None };
+        let fino = fino.filter(|_| ancho < nada || paso().is_none_or(|d| d as f64 * mp.estira().0 >= APRETADO * z));
         let raya = fino.is_some();
         let o = match fino {
             Some(p) => {
                 let t = Trazo { ancho: z, guion: t.guion.iter().map(|g| g * e).collect(), fase: t.fase * e, ..*t };
                 contorno(p.t(), &M::ID, &t, &M::ID, 0.0, &mut a)
             }
-            None => contorno(p, mp, t, m, if ancho < 0.01 * z { z } else { 0.0 }, &mut a),
+            None => contorno(p, mp, t, m, if ancho < nada { z } else { 0.0 }, &mut a),
         };
         match a.tapado {
             Some(t) => {
