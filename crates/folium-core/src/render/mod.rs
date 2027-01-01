@@ -172,15 +172,17 @@ fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize,
 }
 /// ¿Es un rectángulo opaco que tapa todo lo que se está pintando? Lo de antes no hace falta dibujarlo.
 fn tapa(l: &Lista, it: &Item, m: &M, base: &Recorte) -> bool {
+    let r = base.ir.f();
+    let entero = |q: Rect| q.x0 <= r.x0 && q.y0 <= r.y0 && q.x1 >= r.x1 && q.y1 >= r.y1;
+    if !entero(de32(&it.caja).con(m)) {
+        return false;
+    }
     let (tinta, qr) = match &it.que {
         Que::Rect { i, tinta } => (*tinta, Some(l.rects[*i as usize])),
         Que::Relleno { t, tinta, .. } => (*tinta, l.tz(t).como_rect()),
         _ => return false,
     };
-    let r = base.ir.f();
-    let entero = |q: Rect| q.x0 <= r.x0 && q.y0 <= r.y0 && q.x1 >= r.x1 && q.y1 >= r.y1;
     m.recta()
-        && entero(de32(&it.caja).con(m))
         && matches!(l.tintas[tinta as usize], Tinta::Color(_))
         && l.estados[it.est as usize].llano()
         && qr.is_some_and(|q| entero(q.con(m)))

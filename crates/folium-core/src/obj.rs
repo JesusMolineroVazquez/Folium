@@ -154,7 +154,7 @@ pub fn is_delim(c: u8) -> bool {
     matches!(c, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
 }
 #[inline]
-fn is_regular(c: u8) -> bool {
+pub fn is_regular(c: u8) -> bool {
     !is_space(c) && !is_delim(c)
 }
 

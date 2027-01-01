@@ -17,7 +17,12 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
   página ampliada, la 1 de 6152984, porque a las fuentes chinas de los noventa hay que ejecutarles el programa (`font/programa.rs`).
 - «Monstruos», diferencia a 1008 px (0 es idéntico): firmamento 0,05, enigma 0,06, helipuerto 0,25, infinito 0,34, ovillo 0,39,
   fractal 0,73, guiones 0,03, babel 0,57 y 0,62, oráculo 0,22, gigapixel 0,18, cebolla 0,12. Tardan entre 0,05 y 30 s; el
-  abismo, 3 (la 0.1.1, 8).
+  abismo, 2 (la 0.1.1, 8).
+- El abismo (1,4 millones de rótulos, 1 millón de figuras y trazos de 6 millones de tramos) baja de 3,2 a 2,0 s: los rótulos sueltos se
+  leen de una vez (`cinta::Letrero`), las medidas de las letras se calculan una sola vez (`interp/letras.rs`, `Compuesta`), el borde de
+  cada figurita se pinta de una vez (`Trazador::aro`), las figuras pequeñas que no se cruzan se rellenan sin buscar cruces
+  (`Raster::simple`), y descomprimir cuesta un 25 % menos en todos los PDFs. De 3071 PDFs cambian 30, en unos pocos píxeles y nunca más
+  de 8 niveles de 255.
 - El oráculo no da más de sí: lo que queda son puntos caóticos, que cambian de color con el último decimal de la cuenta. Hacer la
   misma cuenta en otro orden ya los mueve 0,98, más que los 0,15 que se aleja Folium en esa franja.
 - Fluidez (páginas de internet): pasar página 3,5 ms de mediana, abrir 9 ms, ampliar a 4000 px 24 ms. De 576 páginas, 544 se
@@ -43,8 +48,8 @@ faltan los documentos que PDF Arena no enseña.
 1. Índice y enlaces, en las dos aplicaciones.
 2. Probar la 0.2.0 en un teléfono de verdad con los documentos más pesados.
 3. Instalador de Windows.
-4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja, y el tiempo del abismo: 1,7 s de
-   lectura (casi todo, poner en la lista 15 millones de letras y 20 de puntos) y 1,3 de dibujo (los rectángulos del último nivel).
+4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
+   un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
 5. En Android, al llegar a la fase de interfaz: los hilos de dibujo ahora se reutilizan (`pool.rs`) y se quedan con la prioridad de
    quien los creó, así que los de la búsqueda (más baja) y los de las teselas se pueden mezclar. Comprobarlo en el teléfono.
 6. En Android, al volver a hacer la aplicación: el motor se ha reordenado por dentro. Su parte en Rust compila, pero no se ha

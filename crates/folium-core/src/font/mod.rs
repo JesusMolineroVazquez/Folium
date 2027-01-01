@@ -172,6 +172,8 @@ pub struct Fuente {
     rapidos: Box<[OnceLock<Arc<Glifo>>; 256]>,
     /// Inclinación fingida.
     inclina: bool,
+    /// Lo de `mancha()`, cuando ya se ha mirado.
+    mancha: OnceLock<f64>,
 }
 
 impl Fuente {
@@ -197,6 +199,7 @@ impl Fuente {
             contornos: Default::default(),
             rapidos: Box::new(std::array::from_fn(|_| OnceLock::new())),
             inclina: false,
+            mancha: OnceLock::new(),
         };
         if sub.is_name("Type0") || doc.at(d, "DescendantFonts").as_array().is_some() {
             f.compuesta(doc, d, nombre);
@@ -246,6 +249,13 @@ impl Fuente {
     pub fn trozos<'a>(&self, s: &'a [u8]) -> std::slice::Chunks<'a, u8> {
         s.chunks(if let Modo::Simple(_) = &self.modo { 4096 } else { s.len().max(1) })
     }
+    /// Las 256 letras, si cada byte es una.
+    pub fn tabla(&self) -> Option<&[Letra; 256]> {
+        match &self.modo {
+            Modo::Simple(t) => Some(t),
+            Modo::Compuesta(_) => None,
+        }
+    }
     pub fn letras(&self, s: &[u8], mut f: impl FnMut(Letra)) {
         match &self.modo {
             Modo::Simple(t) => {
@@ -289,6 +299,14 @@ impl Fuente {
         }
         c.insert(g, p.clone());
         p
+    }
+    /// Lo que mide, como mucho, la caja de una letra de cuerpo 1. Infinito si habría que mirar demasiadas.
+    pub fn mancha(&self) -> f64 {
+        let mide = |l: &Letra| {
+            let c = self.glifo(l.gid).caja;
+            if c.vacio() { 0.0 } else { c.w() * c.h() * l.ex.abs() as f64 }
+        };
+        *self.mancha.get_or_init(|| self.tabla().map_or(f64::INFINITY, |t| t.iter().map(mide).fold(0.0, f64::max)))
     }
     /// Las letras de un código, para buscar y copiar.
     pub fn texto(&self, l: &Letra, mut f: impl FnMut(char)) {

@@ -87,7 +87,8 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
         let v = std::mem::take(&mut s.out.hueco);
         s.out.tapado = Some(Tapado::new(s.out.r.enteros(), v));
     }
-    p.visibles(&mu, &vis, |t| {
+    let aros = conf && !hilo && guion.is_empty() && s.out.tapado.is_some();
+    let suelto = |s: &mut Trazador, t: Tz| {
         t.polilineas(&mu, tol, |v, cerrado, esq| {
             if guion.is_empty() {
                 s.poli(v, cerrado, esq);
@@ -95,6 +96,24 @@ pub fn contorno(p: Tz, mp: &M, t: &Trazo, m: &M, minimo: f64, out: &mut Aristas)
                 guiones(v, cerrado, esq, &guion, total, fase, &vis, &mut |v, c, e| s.poli(v, c, e));
             }
         })
+    };
+    p.visibles(&mu, &vis, |t| {
+        if !aros {
+            return suelto(&mut s, t);
+        }
+        // lo que va seguido y no son aros, junto
+        let (mut de, mut a) = ((0, 0), (0, 0));
+        while a.0 < t.ops.len() {
+            let b = t.sub(a.0, a.1);
+            if s.aro(t.trozo(a, b), &mu) {
+                if de.0 < a.0 {
+                    suelto(&mut s, t.trozo(de, a));
+                }
+                de = b;
+            }
+            a = b;
+        }
+        suelto(&mut s, t.trozo(de, a));
     });
     opac
 }
@@ -348,6 +367,11 @@ impl Tapado {
         Tapado { r, d }
     }
     fn convexo(&mut self, v: &[P]) {
+        self.aro(v, &[]);
+    }
+    /// Un polígono convexo y, si hay, su hueco: los puntos en los que `a·x + b·y > c` para todos los `(a, b, c)`.
+    #[inline(always)]
+    fn aro(&mut self, v: &[P], hueco: &[(f64, f64, f64)]) {
         let (ox, oy) = (self.r.x0 as f64, self.r.y0 as f64);
         let (mut y0, mut y1, mut x0, mut x1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         for p in v {
@@ -367,7 +391,7 @@ impl Tapado {
         if a >= b {
             return;
         }
-        if let [p, q, s, t] = v {
+        if let ([p, q, s, t], []) = (v, hueco) {
             // lo más corriente: un rectángulo derecho
             if p.0 == q.0 && q.1 == s.1 && s.0 == t.0 && t.1 == p.1 || p.1 == q.1 && q.0 == s.0 && s.1 == t.1 && t.0 == p.0 {
                 self.pinta(a, (a..b).map(|_| (x0, x1)));
@@ -398,7 +422,38 @@ impl Tapado {
                 c.1 = mayor(c.1, x);
             }
         }
+        if hueco.is_empty() {
+            return self.pinta(a, corte.iter().copied());
+        }
+        // lo que queda a cada lado del hueco, o la línea entera
+        let mut otro = [(0.0, 0.0); 24];
+        let mut otros = vec![];
+        let otro = if b - a <= otro.len() {
+            &mut otro[..b - a]
+        } else {
+            otros.resize(b - a, (0.0, 0.0));
+            &mut otros[..]
+        };
+        for (i, (c, o)) in corte.iter_mut().zip(otro.iter_mut()).enumerate() {
+            let y = oy + ((a + i) as f64 + 0.5) * (1.0 / L);
+            let (mut u, mut w) = *c;
+            for &(a, b, c) in hueco {
+                let c = c - b * y;
+                if a > 0.0 {
+                    u = mayor(u, c / a);
+                } else if a < 0.0 {
+                    w = menor(w, c / a);
+                } else if if b > 0.0 { c >= 0.0 } else { c > 0.0 } {
+                    w = f64::MIN;
+                }
+            }
+            if u < w {
+                *o = (w, c.1);
+                c.1 = u;
+            }
+        }
         self.pinta(a, corte.iter().copied());
+        self.pinta(a, otro.iter().copied());
     }
     /// Un tramo en cada línea, desde la `a`.
     #[inline(always)]
@@ -548,6 +603,91 @@ impl Trazador<'_, '_> {
         } else {
             self.pon(&mut [p, (p.0 + n1.0, p.1 + n1.1), (p.0 + n2.0, p.1 + n2.1)]);
         }
+    }
+    /// El borde de un polígono pequeño, cerrado y convexo, de una vez: por fuera es otro polígono convexo, y por dentro queda lo que esté a
+    /// más de `r` de todos los lados. Falso si no es una figura así, y entonces no ha pintado nada.
+    fn aro(&mut self, t: Tz, m: &M) -> bool {
+        const N: usize = 6;
+        let n = t.p.len();
+        if !(3..=N).contains(&n) || t.ops.len() != n + 1 || t.ops[n] != CIERRA || t.ops.contains(&CURVA) {
+            return false;
+        }
+        let (r, mut p, mut k) = (self.r, [(0.0, 0.0); N], 0);
+        for q in t.p {
+            let q = m.ap(q.0, q.1);
+            if k == 0 || p[k - 1] != q {
+                p[k] = q;
+                k += 1;
+            }
+        }
+        if k > 1 && p[0] == p[k - 1] {
+            k -= 1;
+        }
+        if k < 3 {
+            return false;
+        }
+        let p = &p[..k];
+        let sig = |i: usize| if i + 1 < k { i + 1 } else { 0 };
+        let mut dir = [(0.0, 0.0); N];
+        for i in 0..k {
+            let (a, b) = (p[i], p[sig(i)]);
+            let l = largo(b.0 - a.0, b.1 - a.1);
+            dir[i] = ((b.0 - a.0) / l, (b.1 - a.1) / l);
+        }
+        let (mut fuera, mut f, mut lado) = ([(0.0, 0.0); 3 * N], 0, 0.0);
+        let (mut hueco, mut h) = ([(0.0, 0.0, 0.0); N], 0);
+        let mut vueltas = 0;
+        for i in 0..k {
+            let j = sig(i);
+            let (d1, d2, q) = (dir[i], dir[j], p[j]);
+            let cruz = d1.0 * d2.1 - d1.1 * d2.0;
+            let cos = d1.0 * d2.0 + d1.1 * d2.1;
+            if cruz.abs() < 1e-9 && cos > 0.0 {
+                continue;
+            }
+            // siempre hacia el mismo lado, y sin dar más de una vuelta
+            let s = if cruz > 0.0 { -1.0 } else { 1.0 };
+            vueltas += (d1.1 < 0.0 && d2.1 >= 0.0) as u8 + (d1.1 >= 0.0 && d2.1 < 0.0) as u8;
+            if !(cruz.abs() > 1e-6) || lado * s < 0.0 {
+                return false;
+            }
+            lado = s;
+            let n1 = (-d1.1 * r * s, d1.0 * r * s);
+            let n2 = (-d2.1 * r * s, d2.0 * r * s);
+            let mitad = ((1.0 + cos) / 2.0).max(0.0).sqrt();
+            let medio = match self.t.union {
+                1 if r * (1.0 - mitad) <= self.tol => None,
+                1 if cos > self.cos2 => Some(1.0 / (2.0 + 2.0 * cos).sqrt()),
+                1 => return false,
+                0 if 1.0 / mitad <= self.t.inglete.max(1.0) + 1e-9 => Some(1.0 / (1.0 + cos)),
+                _ => None,
+            };
+            fuera[f] = (q.0 + n1.0, q.1 + n1.1);
+            f += 1;
+            if let Some(k) = medio {
+                fuera[f] = (q.0 + (n1.0 + n2.0) * k, q.1 + (n1.1 + n2.1) * k);
+                f += 1;
+            }
+            fuera[f] = (q.0 + n2.0, q.1 + n2.1);
+            f += 1;
+            // hacia dentro, desde el lado que acaba aquí
+            let (a, b) = (d1.1 * s, -d1.0 * s);
+            hueco[h] = (a, b, a * q.0 + b * q.1 + r);
+            h += 1;
+        }
+        if h < 3 || vueltas != 2 {
+            return false;
+        }
+        // si entre un lado y lo que queda más lejos no caben dos bordes, no hay hueco
+        let lleno = |&(a, b, c): &(f64, f64, f64)| p.iter().all(|p| a * p.0 + b * p.1 <= c + r);
+        if hueco[..h].iter().any(lleno) {
+            h = 0;
+        }
+        match &mut self.out.tapado {
+            Some(t) => t.aro(&fuera[..f], &hueco[..h]),
+            None => return false,
+        }
+        true
     }
     fn poli(&mut self, v: &[P], cerrado: bool, esq: &[bool]) {
         let mut m = std::mem::take(&mut self.m);

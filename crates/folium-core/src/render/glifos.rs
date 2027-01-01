@@ -48,6 +48,11 @@ impl<'a> Pintor<'a> {
             }
             return;
         }
+        // letras tan pequeñas que, redondeando, ninguna deja marca en ningún píxel
+        let mide = (l.a * l.d - l.b * l.c).abs();
+        if mide < 0.5 / 255.0 && mide * f.mancha() < 0.49 / 255.0 {
+            return;
+        }
         let src = Fuente::Solido(solido.unwrap());
         let lm = [l.a, l.b, l.c, l.d].map(|x| (x as f32).to_bits());
         let mut fila = std::mem::take(&mut self.fila);

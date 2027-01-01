@@ -22,6 +22,25 @@ const GASTO: usize = 1 << 29;
 /// Las veces que se pinta una letra encima de sí misma: a partir de ahí ya no oscurece más.
 const ENCIMA: usize = 1 << 14;
 
+/// Una letra de las de un byte, con su avance y su caja ya en la lista: solo falta ponerla en su sitio.
+#[derive(Clone, Copy)]
+struct Tipo {
+    gid: u32,
+    ex: f32,
+    hecha: bool,
+    /// Lo que avanza, en la dirección de la línea.
+    av: (f64, f64),
+    /// Desde el origen de la letra; al revés si no se pinta.
+    caja: Rect,
+}
+/// Las letras de una fuente, con todo lo demás de lo que dependen: suelen servir para muchas cadenas seguidas.
+#[derive(Default)]
+pub(super) struct Compuesta {
+    fuente: usize,
+    con: [f64; 12],
+    tipos: Vec<Tipo>,
+}
+
 /// Los operadores que cambian el texto o su sitio.
 pub(super) fn de_texto(k: &[u8]) -> bool {
     matches!(
@@ -34,6 +53,11 @@ impl<'a, 'b> Interp<'a, 'b> {
     pub(super) fn salto(&mut self, x: f64, y: f64) {
         self.tlm = M::tras(x, y).por(&self.tlm);
         self.tm = self.tlm;
+    }
+    /// `Tm`.
+    pub(super) fn coloca(&mut self, v: &[f64; 6]) {
+        self.tm = M::de(v).unwrap_or(M::ID);
+        self.tlm = self.tm;
     }
     #[inline]
     pub(super) fn avanza(&mut self, x: f64, y: f64) {
@@ -80,7 +104,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         // solo si pintar más veces lo mismo acaba por no cambiar nada
         let tope = if matches!(self.gs.bm, Mezcla::Normal) { (ENCIMA as f64 / self.gs.af.clamp(0.01, 1.0) as f64) as usize } else { usize::MAX };
         let (mut previa, mut iguales) = ((NADA, 0.0, 0.0), 0);
-        for s in f.trozos(s) {
+        let hecho = llano && tope > 0 && self.pone(f, s, &lin, tope, &mut caja);
+        for s in f.trozos(if hecho { &[] } else { s }) {
             f.letras(s, |l| letras.push(l));
             for l in letras.drain(..) {
                 if llano && l.vert == (0.0, 0.0) {
@@ -168,6 +193,68 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         self.l.items.push(Item { que: Que::Glifos { f: f.clone(), m: m32, de: de as u32, a: a as u32, tinta }, clip: self.gs.clip, est: e, caja: c });
+    }
+    /// Lo que hace `muestra` con cada letra, para las de un byte que solo se rellenan, que son casi todas. Falso si la fuente es de las
+    /// otras, y entonces no ha hecho nada.
+    fn pone(&mut self, f: &Fuente, s: &[u8], lin: &M, tope: usize, caja: &mut Rect) -> bool {
+        let Some(t) = f.tabla() else { return false };
+        let (g, tm) = (&self.gs, self.tm);
+        let con = [g.cuerpo, g.th, g.tc, g.tw, lin.a, lin.b, lin.c, lin.d, tm.a, tm.b, tm.c, tm.d];
+        let (v, k) = &mut self.vistos.compuestas;
+        if let Some(i) = v.iter().position(|c| c.fuente == f.id && c.con == con && !c.tipos.is_empty()) {
+            *k = i;
+        } else {
+            *k = (*k + 1) % v.len();
+            let c = &mut v[*k];
+            (c.fuente, c.con) = (f.id, con);
+            c.tipos.clear();
+            c.tipos.resize(256, Tipo { gid: NADA, ex: 1.0, hecha: false, av: (0.0, 0.0), caja: Rect::NADA });
+        }
+        let k = *k;
+        let mut comp = std::mem::take(&mut v[k]);
+        for c in s {
+            let (o, l) = (&mut comp.tipos[*c as usize], &t[*c as usize]);
+            if o.hecha {
+                continue;
+            }
+            (o.hecha, o.ex) = (true, l.ex);
+            if let Some(g) = self.vistos.caja(f, l.gid).filter(|_| l.gid != NADA) {
+                o.gid = l.gid;
+                let ex = l.ex as f64;
+                let (x0, x1) = (g.x0 * ex, g.x1 * ex);
+                let (ax, bx, ay, by) = (lin.a * x0, lin.a * x1, lin.b * x0, lin.b * x1);
+                let (cx, dx, cy, dy) = (lin.c * g.y0, lin.c * g.y1, lin.d * g.y0, lin.d * g.y1);
+                if g.x0 <= g.x1 && g.y0 <= g.y1 {
+                    o.caja = Rect::new(ax.min(bx) + cx.min(dx), ay.min(by) + cy.min(dy), ax.max(bx) + cx.max(dx), ay.max(by) + cy.max(dy));
+                }
+            }
+            let g = &self.gs;
+            let esp = g.tc + if l.n == 1 && l.cod == 32 { g.tw } else { 0.0 };
+            let x = (l.ancho * g.cuerpo + esp) * g.th;
+            o.av = (x * tm.a, x * tm.b);
+        }
+        let (ctm, sube) = (self.gs.ctm, (self.gs.alza * tm.c, self.gs.alza * tm.d));
+        let (mut e, mut f) = (tm.e, tm.f);
+        let (mut previa, mut iguales) = ((NADA, 0.0, 0.0), 0);
+        self.l.letras.reserve(s.len());
+        for c in s {
+            let o = &comp.tipos[*c as usize];
+            if o.gid != NADA {
+                let (x, y) = ctm.ap(sube.0 + e, sube.1 + f);
+                caja.mas(x + o.caja.x0, y + o.caja.y0);
+                caja.mas(x + o.caja.x1, y + o.caja.y1);
+                iguales = if previa == (o.gid, x, y) { iguales + 1 } else { 0 };
+                previa = (o.gid, x, y);
+                if iguales < tope {
+                    self.l.letras.push(Pos { gid: o.gid, ex: o.ex, x, y });
+                }
+            }
+            e += o.av.0;
+            f += o.av.1;
+        }
+        (self.tm.e, self.tm.f) = (e, f);
+        self.vistos.compuestas.0[k] = comp;
+        true
     }
     fn glifo_t3(&mut self, f: &Arc<Fuente>, l: Letra) {
         let t = f.t3.as_ref().unwrap();
