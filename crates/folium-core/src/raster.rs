@@ -87,6 +87,44 @@ impl Raster {
         if w == 0 || h == 0 || segs.is_empty() {
             return;
         }
+        if simple(segs, r).is_some_and(|giro| self.simple(segs, giro, r, out)) {
+            return;
+        }
+        self.cualquiera(segs, par, r, out);
+    }
+    /// Una figura que no se cruza, de pocas filas: cada arista suma lo suyo, sin buscar las demás. Falso si no es de pocas filas.
+    fn simple(&mut self, segs: &[Seg], giro: f64, r: IRect, out: &mut Cob) -> bool {
+        let (w, h, ox, oy) = (r.w(), r.h(), r.x0 as f64, r.y0 as f64);
+        let (mut a, mut b) = (f64::MAX, f64::MIN);
+        for s in segs {
+            a = a.min(s.y0.min(s.y1));
+            b = b.max(s.y0.max(s.y1));
+        }
+        let (a, b) = ((a - oy).max(0.0) as usize, ((b - oy).max(0.0).ceil() as usize).min(h));
+        if b > a + 12 {
+            return false;
+        }
+        self.dif.clear();
+        self.dif.resize(w + 2, 0.0);
+        for y in a..b {
+            let (yt, yb) = (y as f64, (y + 1) as f64);
+            let mut lim = (usize::MAX, 0usize);
+            for s in segs {
+                let (p, q, v) = if s.y0 < s.y1 { ((s.x0, s.y0), (s.x1, s.y1), giro) } else { ((s.x1, s.y1), (s.x0, s.y0), -giro) };
+                let (y0, y1) = (p.1 - oy, q.1 - oy);
+                let (ya, yb) = (if y0 > yt { y0 } else { yt }, if y1 < yb { y1 } else { yb });
+                if ya < yb {
+                    let k = (q.0 - p.0) / (y1 - y0);
+                    let x = |y: f64| p.0 - ox + (y - y0) * k;
+                    arista(&mut self.dif, x(ya), x(yb), (yb - ya) * v, w as f64, &mut lim);
+                }
+            }
+            self.fila(y, lim, w, out);
+        }
+        true
+    }
+    fn cualquiera(&mut self, segs: &[Seg], par: bool, r: IRect, out: &mut Cob) {
+        let (w, h) = (r.w(), r.h());
         let (ox, oy) = (r.x0 as f64, r.y0 as f64);
         let hf = h as f64;
         self.ar.clear();
@@ -150,30 +188,35 @@ impl Raster {
             }
             let mut lim = (usize::MAX, 0usize);
             self.banda(yt, yb, par, wf, &mut lim);
-            if lim.0 < w {
-                // de diferencias a cobertura
-                let a = lim.0;
-                let b = (lim.1 + 1).min(w);
-                let o = &mut out.d[y * w..(y + 1) * w];
-                let mut s = 0.0f32;
-                for i in a..b {
-                    s += self.dif[i];
-                    self.dif[i] = 0.0;
-                    o[i] = if s > 0.9995 { 1.0 } else { s.max(0.0) };
-                }
-                let mut fin = b;
-                s += self.dif[b];
-                for x in &mut self.dif[b..(lim.1 + 2).min(w + 2)] {
-                    *x = 0.0;
-                }
-                if s > 0.0005 && b < w {
-                    o[b..w].fill(s.min(1.0));
-                    fin = w;
-                }
-                out.filas[y] = (a as u32, fin as u32);
-            }
+            self.fila(y, lim, w, out);
             y += 1;
         }
+    }
+
+    /// Una fila acabada: de diferencias a cobertura.
+    fn fila(&mut self, y: usize, lim: (usize, usize), w: usize, out: &mut Cob) {
+        if lim.0 >= w {
+            return;
+        }
+        let a = lim.0;
+        let b = (lim.1 + 1).min(w);
+        let o = &mut out.d[y * w..(y + 1) * w];
+        let mut s = 0.0f32;
+        for i in a..b {
+            s += self.dif[i];
+            self.dif[i] = 0.0;
+            o[i] = if s > 0.9995 { 1.0 } else { s.max(0.0) };
+        }
+        let mut fin = b;
+        s += self.dif[b];
+        for x in &mut self.dif[b..(lim.1 + 2).min(w + 2)] {
+            *x = 0.0;
+        }
+        if s > 0.0005 && b < w {
+            o[b..w].fill(s.min(1.0));
+            fin = w;
+        }
+        out.filas[y] = (a as u32, fin as u32);
     }
 
     fn banda(&mut self, yt: f64, yb: f64, par: bool, w: f64, lim: &mut (usize, usize)) {
@@ -352,6 +395,46 @@ impl Raster {
     }
 }
 
+/// Si `segs` es el contorno de una sola figura pequeña que no se cruza, hacia dónde gira (1 o -1). Puede faltar lo que no cambia nada en
+/// `r`. Solo se reconocen las que dan una vuelta alrededor de su centro sin volver atrás, que son casi todas.
+fn simple(segs: &[Seg], r: IRect) -> Option<f64> {
+    if !(2..=32).contains(&segs.len()) {
+        return None;
+    }
+    let r = r.f();
+    let (mut cx, mut cy) = (0.0, 0.0);
+    for s in segs {
+        cx += s.x0;
+        cy += s.y0;
+    }
+    let n = 1.0 / segs.len() as f64;
+    let (cx, cy) = (cx * n, cy * n);
+    let (mut mas, mut menos, mut cambios) = (false, false, 0);
+    let mut lado = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let cruz = (x0 - cx) * (y1 - cy) - (y0 - cy) * (x1 - cx);
+        mas |= !(cruz < 0.0);
+        menos |= !(cruz > 0.0);
+        cambios += ((y0 >= cy) != (y1 >= cy)) as u32;
+    };
+    let mut u = segs[segs.len() - 1];
+    for s in segs {
+        if s.n != 1 {
+            return None;
+        }
+        // lo que falta entre una y otra
+        let (x0, y0, x1, y1) = (u.x1, u.y1, s.x0, s.y0);
+        if x0 != x1 || y0 != y1 {
+            if !(y0 == y1 || y0 <= r.y0 && y1 <= r.y0 || y0 >= r.y1 && y1 >= r.y1 || x0 >= r.x1 && x1 >= r.x1) {
+                return None;
+            }
+            lado(x0, y0, x1, y1);
+        }
+        lado(s.x0, s.y0, s.x1, s.y1);
+        u = *s;
+    }
+    (mas != menos && cambios == 2).then_some(if mas { -1.0 } else { 1.0 })
+}
+
 /// A partir de x, `v` más de cobertura.
 #[inline(always)]
 fn vertical(d: &mut [f32], x: f32, v: f32, w: f32, lim: &mut (usize, usize)) {
@@ -429,22 +512,59 @@ mod pruebas {
             p.linea(x + 0.7, y + 0.8);
             p.cierra();
         }
-        let t = Trazo { ancho: 0.12, union: 1, ..Trazo::default() };
-        let hace = |veces: usize| {
-            let mut q = Path::default();
-            (0..veces).for_each(|_| q.junta(&p, &M::ID));
-            let mut a = Aristas::new(r.f());
-            contorno(q.t(), &M::ID, &t, &M::ID, 0.0, &mut a);
-            let mut c = Cob::default();
-            match &a.tapado {
-                Some(t) => c.de_bits(t),
-                None => Raster::default().rellena(&a.v, false, r, &mut c),
-            }
-            (a.tapado.is_some(), c.d)
+        // finos y con más borde que figura, con cada clase de esquina
+        for (ancho, union) in [(0.12, 1), (0.12, 0), (0.5, 1), (0.9, 0), (0.9, 1), (0.9, 2)] {
+            let t = Trazo { ancho, union, ..Trazo::default() };
+            let hace = |veces: usize| {
+                let mut q = Path::default();
+                (0..veces).for_each(|_| q.junta(&p, &M::ID));
+                let mut a = Aristas::new(r.f());
+                contorno(q.t(), &M::ID, &t, &M::ID, 0.0, &mut a);
+                let mut c = Cob::default();
+                match &a.tapado {
+                    Some(t) => c.de_bits(t),
+                    None => Raster::default().rellena(&a.v, false, r, &mut c),
+                }
+                (a.tapado.is_some(), c.d)
+            };
+            let ((no, a), (si, b)) = (hace(1), hace(2));
+            assert!(!no && si);
+            let peor = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(peor < 0.05, "{ancho} {union}: {peor}");
+        }
+    }
+    /// Las figuras pequeñas que no se cruzan van por otro camino, también las que se salen por un lado.
+    #[test]
+    fn las_figuras_simples_dan_lo_mismo() {
+        let mut x = 7u32;
+        let mut azar = |a: f64, b: f64| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            a + (b - a) * (x >> 8) as f64 / (1 << 24) as f64
         };
-        let ((no, a), (si, b)) = (hace(1), hace(2));
-        assert!(!no && si);
-        let peor = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(peor < 0.05, "{peor}");
+        let r = IRect::new(4, 9, 14, 17);
+        let mut simples = 0;
+        for i in 0..2000 {
+            let n = 3 + i % 9;
+            let (cx, cy, tam) = (azar(2.0, 16.0), azar(7.0, 19.0), azar(0.1, 5.0));
+            let mut p = Path::default();
+            for k in 0..n {
+                let g = (k as f64 + azar(0.0, 0.8)) * if i % 2 == 0 { 1.0 } else { -1.0 } * std::f64::consts::TAU / n as f64;
+                let q = (cx + g.cos() * tam * azar(0.4, 1.0), cy + g.sin() * tam);
+                if k == 0 { p.mueve(q.0, q.1) } else { p.linea(q.0, q.1) }
+            }
+            p.cierra();
+            let mut a = Aristas::new(r.f());
+            a.relleno(p.t(), &M::ID, 0.1);
+            simples += simple(&a.v, r).is_some() as u32;
+            let (mut c, mut d) = (Cob::default(), Cob::default());
+            Raster::default().rellena(&a.v, false, r, &mut c);
+            d.prepara(r);
+            if !a.v.is_empty() {
+                Raster::default().cualquiera(&a.v, false, r, &mut d);
+            }
+            let peor = c.d.iter().zip(&d.d).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(peor < 1e-3, "{i}: {peor}");
+        }
+        assert!(simples > 1000, "{simples}");
     }
 }

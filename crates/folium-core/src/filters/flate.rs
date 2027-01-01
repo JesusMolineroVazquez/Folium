@@ -1,17 +1,17 @@
 //! Inflate (RFC 1950 y 1951). Si los datos están dañados, devuelve lo que haya salido.
-const PRI: u32 = 10;
+const PRI: u32 = 11;
 const PRI_D: u32 = 8;
-const LIT: u32 = 0x80;
-const FIN: u32 = 0x40;
-const SUB: u32 = 0x20;
-const MAL: u32 = 0x10;
-// entrada: valor << 16 | bits extra (o tamaño de la subtabla) << 8 | marcas...; la longitud va aparte, en los bits 24..  no cabe:
-// se guarda u64: [valor:32][extra:8][marcas:8][longitud:8]
-type E = u64;
-#[inline(always)]
-const fn e(valor: u32, extra: u32, marca: u32, largo: u32) -> E {
-    (valor as u64) << 32 | (extra as u64) << 16 | (marca as u64) << 8 | largo as u64
-}
+/// Una entrada de las tablas. Un literal: la marca, `DOS` si detrás cabe otro, los dos bytes desde el bit 8 y los bits que gasta en los
+/// ocho de abajo (y, si son dos, lo que gasta el primero desde el bit 24). Lo demás: el valor desde el bit 16, lo que mide el código
+/// en los bits 8 a 11 y, abajo, los bits que gasta con los extra. `RARO` son las otras: una subtabla (en el valor, dónde empieza; en
+/// lugar del código, cuántos bits mira), el fin o nada.
+type E = u32;
+const LIT: u32 = 1 << 31;
+const DOS: u32 = 1 << 30;
+const RARO: u32 = 1 << 15;
+const SUB: u32 = RARO | 1 << 14;
+const FIN: u32 = RARO | 1 << 13;
+const MAL: u32 = RARO;
 
 const BASE_L: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
 const EXTRA_L: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
@@ -37,7 +37,7 @@ fn tabla(largos: &[u8], pri: u32, clase: u8, t: &mut Vec<E>) -> bool {
     }
     let maxl = (1..16).rev().find(|&i| cuenta[i] > 0).unwrap_or(1) as u32;
     t.clear();
-    t.resize(1 << pri, e(0, 0, MAL, 1));
+    t.resize(1 << pri, MAL | 1);
     let mut prim = [0u32; 16];
     let mut c = 0;
     for i in 1..16 {
@@ -52,45 +52,57 @@ fn tabla(largos: &[u8], pri: u32, clase: u8, t: &mut Vec<E>) -> bool {
         let cod = prim[l as usize];
         prim[l as usize] += 1;
         let rev = cod.reverse_bits() >> (32 - l);
-        let ent = match clase {
-            0 => (s as u32, 0, LIT),
+        // sin lo que gasta
+        let (ent, extra) = match clase {
+            0 => ((s as u32) << 16, 0),
             1 => match s {
-                0..=255 => (s as u32, 0, LIT),
-                256 => (0, 0, FIN),
-                257..=285 => (BASE_L[s - 257] as u32, EXTRA_L[s - 257] as u32, 0),
-                _ => (0, 0, MAL),
+                0..=255 => (LIT | (s as u32) << 8, 0),
+                256 => (FIN, 0),
+                257..=285 => ((BASE_L[s - 257] as u32) << 16, EXTRA_L[s - 257] as u32),
+                _ => (MAL, 0),
             },
-            _ => {
-                if s < 30 {
-                    (BASE_D[s] as u32, EXTRA_D[s] as u32, 0)
-                } else {
-                    (0, 0, MAL)
-                }
-            }
+            _ if s < 30 => ((BASE_D[s] as u32) << 16, EXTRA_D[s] as u32),
+            _ => (MAL, 0),
         };
+        let con = |l: u32| ent + if ent & (LIT | RARO) == 0 { l << 8 | (l + extra) } else { l };
         if l <= pri {
             let mut i = rev as usize;
             while i < 1 << pri {
-                t[i] = e(ent.0, ent.1, ent.2, l);
+                t[i] = con(l);
                 i += 1 << l;
             }
         } else {
             let bajo = (rev & ((1 << pri) - 1)) as usize;
             let sb = maxl - pri;
-            if t[bajo] >> 8 & SUB as u64 == 0 {
+            if t[bajo] & SUB != SUB || t[bajo] & LIT != 0 {
                 let ini = t.len() as u32;
-                t.resize(t.len() + (1 << sb), e(0, 0, MAL, 1));
-                t[bajo] = e(ini, sb, SUB, pri);
+                t.resize(t.len() + (1 << sb), MAL | 1);
+                t[bajo] = SUB | ini << 16 | sb << 8 | pri;
             }
-            let ini = (t[bajo] >> 32) as usize;
+            let ini = (t[bajo] >> 16) as usize;
             let mut i = (rev >> pri) as usize;
             while i < 1 << sb {
-                t[ini + i] = e(ent.0, ent.1, ent.2, l - pri);
+                t[ini + i] = con(l - pri);
                 i += 1 << (l - pri);
             }
         }
     }
     true
+}
+
+/// Junta en una entrada los literales seguidos que caben en lo que se mira de una vez.
+fn junta(t: &mut [E]) {
+    for i in (0..1usize << PRI).rev() {
+        // `t[i >> l]` con menos bits de los que hacen falta puede ser cualquier cosa, pero si su código cabe en los que hay, es ese
+        let (a, l) = (t[i], t[i] & 255);
+        let b = t[i >> l];
+        if a & LIT != 0 && b & LIT != 0 {
+            let k = b & 255;
+            if l + k <= PRI {
+                t[i] = LIT | DOS | l << 24 | (b & 0xFF00) << 8 | a & 0xFF00 | (l + k);
+            }
+        }
+    }
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -107,6 +119,25 @@ enum Fase {
     Crudo(usize),
     Bloque,
     Fin,
+}
+
+/// Llena el búfer hasta tener al menos 56 bits. Detrás del final hay ceros.
+#[inline(always)]
+fn recarga(d: &[u8], p: &mut usize, buf: &mut u64, nb: &mut u32) {
+    let w = match d.get(*p..*p + 8) {
+        Some(w) => u64::from_le_bytes(w.try_into().unwrap()),
+        None => cola(d, *p),
+    };
+    *buf |= w << *nb;
+    *p += (63 - *nb as usize) >> 3;
+    *nb |= 56;
+}
+#[cold]
+fn cola(d: &[u8], p: usize) -> u64 {
+    let mut w = [0; 8];
+    let r = &d[p.min(d.len())..];
+    w[..r.len()].copy_from_slice(r);
+    u64::from_le_bytes(w)
 }
 
 pub struct Inflater<'a> {
@@ -140,42 +171,26 @@ impl<'a> Inflater<'a> {
     pub fn crudo(d: &'a [u8], p: usize) -> Self {
         Inflater { d, p, buf: 0, nb: 0, ultimo: false, fase: Fase::Cabecera, tl: vec![], td: vec![] }
     }
+    /// ¿Se han gastado más bits de los que había?
+    fn pasado(&self) -> bool {
+        self.p * 8 - self.nb as usize > self.d.len() * 8
+    }
     /// Bytes de la entrada que ya se han gastado, con la suma de comprobación del final.
     pub fn usados(&self) -> usize {
         self.p - (self.nb / 8) as usize + 4
     }
-    #[inline(always)]
     fn llena(&mut self) {
-        if self.p + 8 <= self.d.len() {
-            let w = u64::from_le_bytes(self.d[self.p..self.p + 8].try_into().unwrap());
-            self.buf |= w << self.nb;
-            let n = (63 - self.nb) >> 3;
-            self.p += n as usize;
-            self.nb += n * 8;
-        } else {
-            while self.nb <= 56 {
-                if self.p < self.d.len() {
-                    self.buf |= (self.d[self.p] as u64) << self.nb;
-                    self.p += 1;
-                    self.nb += 8;
-                } else {
-                    break;
-                }
-            }
-        }
+        recarga(self.d, &mut self.p, &mut self.buf, &mut self.nb);
     }
     #[inline(always)]
     fn bits(&mut self, n: u32) -> Option<u32> {
         if self.nb < n {
             self.llena();
-            if self.nb < n {
-                return None;
-            }
         }
         let v = self.buf as u32 & ((1u64 << n) - 1) as u32;
         self.buf >>= n;
         self.nb -= n;
-        Some(v)
+        (!self.pasado()).then_some(v)
     }
 
     fn cabecera(&mut self) -> Option<()> {
@@ -196,6 +211,7 @@ impl<'a> Inflater<'a> {
                 l[144..256].fill(9);
                 l[256..280].fill(7);
                 tabla(&l, PRI, 1, &mut self.tl);
+                junta(&mut self.tl);
                 tabla(&[5; 32], PRI_D, 2, &mut self.td);
                 self.fase = Fase::Bloque;
             }
@@ -217,11 +233,11 @@ impl<'a> Inflater<'a> {
                 while i < nl + nd {
                     self.llena();
                     let x = tc[self.buf as usize & 127];
-                    if x >> 8 & MAL as u64 != 0 {
+                    if x & RARO != 0 {
                         return None;
                     }
-                    self.bits(x as u32 & 255)?;
-                    let (v, n) = match (x >> 32) as u32 {
+                    self.bits(x & 255)?;
+                    let (v, n) = match x >> 16 {
                         16 => (if i == 0 { return None } else { l[i - 1] }, self.bits(2)? + 3),
                         17 => (0, self.bits(3)? + 3),
                         18 => (0, self.bits(7)? + 11),
@@ -237,6 +253,7 @@ impl<'a> Inflater<'a> {
                 if !tabla(&l[..nl], PRI, 1, &mut self.tl) || !tabla(&l[nl..nl + nd], PRI_D, 2, &mut self.td) {
                     return None;
                 }
+                junta(&mut self.tl);
                 self.fase = Fase::Bloque;
             }
             _ => return None,
@@ -293,106 +310,127 @@ impl<'a> Inflater<'a> {
     }
 
     fn bloque(&mut self, o: &mut Vec<u8>, limite: usize) -> Estado {
+        // mientras queden de sobra, no hay que mirar si los bits son de verdad
+        self.tramo::<false>(o, limite).or_else(|| self.tramo::<true>(o, limite)).unwrap_or(Estado::Error)
+    }
+    /// Lo de `bloque`. Sin `FINAL`, no devuelve nada si se acerca el final de la entrada.
+    #[inline(always)]
+    fn tramo<const FINAL: bool>(&mut self, o: &mut Vec<u8>, limite: usize) -> Option<Estado> {
         const MARGEN: usize = 300;
+        let d = self.d;
+        let (mut p, mut buf, mut nb) = (self.p, self.buf, self.nb);
+        let (Some((tl, sl)), Some((td, sd))) = (self.tl.split_first_chunk::<{ 1 << PRI }>(), self.td.split_first_chunk::<{ 1 << PRI_D }>()) else {
+            return Some(Estado::Error);
+        };
         let mut n = o.len();
         let mut tope = n;
-        let ml = (1u64 << PRI) - 1;
-        let md = (1u64 << PRI_D) - 1;
-        let tl = std::mem::take(&mut self.tl);
-        let td = std::mem::take(&mut self.td);
+        macro_rules! gasta {
+            ($x:expr) => {
+                buf >>= $x & 63;
+                nb = nb.wrapping_sub($x & 255);
+            };
+        }
+        macro_rules! pasado {
+            ($de_mas:expr) => {
+                FINAL && p * 8 - nb as usize > d.len() * 8 + $de_mas
+            };
+        }
+        let mut x;
+        macro_rules! mira {
+            () => {
+                recarga(d, &mut p, &mut buf, &mut nb);
+                x = tl[buf as usize & ((1 << PRI) - 1)];
+            };
+        }
+        mira!();
         let est = 'f: loop {
             if n >= limite {
-                break Estado::Sigue;
+                break Some(Estado::Sigue);
+            }
+            if !FINAL && p + 16 > d.len() {
+                break None;
             }
             // de poco en poco: lo que sobra se quita al acabar el bloque, y ponerlo a cero cuesta
             if n + MARGEN > tope {
                 tope = (n + 65536).min(limite.saturating_add(2 * MARGEN)).max(n + MARGEN);
                 o.resize(tope, 0);
             }
-            self.llena();
-            let mut x = tl[(self.buf & ml) as usize];
-            // hasta tres literales por recarga
+            // tres veces uno o dos literales, y aún quedan bits para una longitud
             for _ in 0..3 {
-                if x >> 8 & LIT as u64 == 0 {
+                if x & LIT == 0 {
                     break;
                 }
-                let l = x as u32 & 255;
-                if l > self.nb {
-                    break 'f Estado::Error;
+                gasta!(x);
+                if pasado!(0) {
+                    if x & DOS != 0 && !pasado!(((x & 255) - (x >> 24 & 15)) as usize) {
+                        o[n] = (x >> 8) as u8;
+                        n += 1;
+                    }
+                    break 'f Some(Estado::Error);
                 }
-                self.buf >>= l;
-                self.nb -= l;
-                o[n] = (x >> 32) as u8;
-                n += 1;
-                x = tl[(self.buf & ml) as usize];
+                o[n..n + 2].copy_from_slice(&((x >> 8) as u16).to_le_bytes());
+                n += 1 + (x >> 30 & 1) as usize;
+                x = tl[buf as usize & ((1 << PRI) - 1)];
             }
-            if x >> 8 & LIT as u64 != 0 {
+            if x & LIT != 0 {
+                mira!();
                 continue;
             }
-            self.llena();
-            if x >> 8 & SUB as u64 != 0 {
-                let sb = (x >> 16) as u32 & 255;
-                let i = (self.buf >> PRI) as usize & ((1 << sb) - 1);
-                x = tl[(x >> 32) as usize + i];
-                self.buf >>= PRI;
-                if self.nb < PRI {
-                    break Estado::Error;
+            if x & RARO != 0 {
+                if x & SUB == SUB {
+                    gasta!(PRI);
+                    x = sl[((x >> 16) as usize - (1 << PRI)) + (buf as usize & ((1 << (x >> 8 & 15)) - 1))];
+                    if x & LIT != 0 {
+                        gasta!(x);
+                        if pasado!(0) {
+                            break Some(Estado::Error);
+                        }
+                        o[n] = (x >> 8) as u8;
+                        n += 1;
+                        mira!();
+                        continue;
+                    }
                 }
-                self.nb -= PRI;
-            }
-            let l = x as u32 & 255;
-            if l > self.nb || x >> 8 & MAL as u64 != 0 {
-                break Estado::Error;
-            }
-            self.buf >>= l;
-            self.nb -= l;
-            if x >> 8 & LIT as u64 != 0 {
-                o[n] = (x >> 32) as u8;
-                n += 1;
-                continue;
-            }
-            if x >> 8 & FIN as u64 != 0 {
-                break Estado::Fin;
-            }
-            let ex = (x >> 16) as u32 & 255;
-            if ex > self.nb {
-                break Estado::Error;
-            }
-            let largo = (x >> 32) as usize + (self.buf as usize & ((1 << ex) - 1));
-            self.buf >>= ex;
-            self.nb -= ex;
-            self.llena();
-            let mut x = td[(self.buf & md) as usize];
-            if x >> 8 & SUB as u64 != 0 {
-                let sb = (x >> 16) as u32 & 255;
-                let i = (self.buf >> PRI_D) as usize & ((1 << sb) - 1);
-                x = td[(x >> 32) as usize + i];
-                if self.nb < PRI_D {
-                    break Estado::Error;
+                if x & RARO != 0 {
+                    gasta!(x);
+                    break Some(if x & FIN == FIN && !pasado!(0) { Estado::Fin } else { Estado::Error });
                 }
-                self.buf >>= PRI_D;
-                self.nb -= PRI_D;
             }
-            let l = x as u32 & 255;
-            let ex = (x >> 16) as u32 & 255;
-            if l + ex > self.nb || x >> 8 & MAL as u64 != 0 {
-                break Estado::Error;
+            // el valor y los bits extra, que van detrás del código
+            let vale = |x: u32, buf: u64| (x >> 16) as usize + ((buf & ((1 << (x & 63)) - 1)) >> (x >> 8 & 15)) as usize;
+            let largo = vale(x, buf);
+            gasta!(x);
+            recarga(d, &mut p, &mut buf, &mut nb);
+            x = td[buf as usize & ((1 << PRI_D) - 1)];
+            if x & RARO != 0 {
+                if x & SUB == SUB {
+                    gasta!(PRI_D);
+                    x = sd[((x >> 16) as usize - (1 << PRI_D)) + (buf as usize & ((1 << (x >> 8 & 15)) - 1))];
+                }
+                if x & RARO != 0 {
+                    break Some(Estado::Error);
+                }
             }
-            self.buf >>= l;
-            let dist = (x >> 32) as usize + (self.buf as usize & ((1 << ex) - 1));
-            self.buf >>= ex;
-            self.nb -= l + ex;
-            if dist > n {
-                break Estado::Error;
+            let dist = vale(x, buf);
+            gasta!(x);
+            if dist > n || pasado!(0) {
+                break Some(Estado::Error);
             }
+            // lo siguiente se va buscando mientras se copia
+            mira!();
             let s = n - dist;
             if dist >= 16 {
-                // de 16 en 16, pisando de más: hay margen
-                let w = &mut o[s..n + largo + 16];
-                let mut k = 0;
-                while k < largo {
+                // de 16 en 16, pisando de más: hay margen. Casi siempre basta con dos, y así no hay que adivinar cuántas
+                let w = &mut o[s..n + largo.max(16) + 16];
+                let mut copia = |k: usize| {
                     let t: [u8; 16] = w[k..k + 16].try_into().unwrap();
                     w[dist + k..dist + k + 16].copy_from_slice(&t);
+                };
+                copia(0);
+                copia(16);
+                let mut k = 32;
+                while k < largo {
+                    copia(k);
                     k += 16;
                 }
             } else if dist == 1 {
@@ -406,8 +444,7 @@ impl<'a> Inflater<'a> {
             n += largo;
         };
         o.truncate(n);
-        self.tl = tl;
-        self.td = td;
+        (self.p, self.buf, self.nb) = (p, buf, nb);
         est
     }
 }

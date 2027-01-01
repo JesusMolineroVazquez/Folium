@@ -8,6 +8,7 @@ use crate::filters::{self, flate};
 use crate::obj::{Lexer, Obj, Stream, Tok};
 use crate::path::{Path, CIERRA, CURVA, LINEA, MUEVE};
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex};
 
 const BLOQUE: usize = 256 << 10;
@@ -22,8 +23,23 @@ pub enum Orden {
     Traza { o: u32, p: u32, act: (f64, f64), ini: (f64, f64) },
     /// Un solo rectángulo que se rellena enseguida (`x y w h re f`).
     Rect { x: f64, y: f64, w: f64, h: f64, par: bool },
+    /// Un objeto de texto con una sola cadena: el siguiente de `Hecho::letreros`.
+    Letrero,
     /// Operador, y cuántos operandos lleva.
     Op { k: [u8; 4], n: u32 },
+}
+
+/// `BT /fuente cuerpo Tf a b c d e f Tm (cadena) Tj ET`, o con `x y Td`, o con `[(cadena)] TJ`. Hay páginas con un millón.
+pub struct Letrero {
+    /// Dónde están en el bloque.
+    pub fuente: Range<usize>,
+    pub cadena: Range<usize>,
+    pub cuerpo: f64,
+    pub sitio: Sitio,
+}
+pub enum Sitio {
+    Tm([f64; 6]),
+    Td(f64, f64),
 }
 
 /// Un bloque ya troceado.
@@ -32,6 +48,7 @@ pub struct Hecho {
     pub ordenes: Vec<Orden>,
     pub objs: Vec<Obj>,
     pub path: Path,
+    pub letreros: Vec<Letrero>,
     /// Si el bloque no vale entero, desde qué byte hay que volver a leerlo.
     pub corte: Option<Corte>,
 }
@@ -68,6 +85,58 @@ fn empuja_rect([x, y, w, h]: [f64; 4], hi: &mut Hecho, traza: &mut Option<(usize
     (t.1, t.2) = ((x, y), (x, y));
 }
 
+/// Lo que hay detrás de un `BT`, si es un letrero. Si no lo es, el lector no se sabe por dónde queda.
+fn letrero(lx: &mut Lexer) -> Option<Letrero> {
+    let d = lx.d;
+    let tecla = |lx: &mut Lexer, k: &[u8]| matches!(lx.next(), Tok::Key(q) if q == k).then_some(());
+    let numero = |t: Tok| match t {
+        Tok::Int(i) => Some(i as f64),
+        Tok::Real(r) => Some(r),
+        _ => None,
+    };
+    lx.skip_ws();
+    if d.get(lx.p) != Some(&b'/') {
+        return None;
+    }
+    let de = lx.p + 1;
+    lx.p = de + d[de..].iter().position(|c| !crate::obj::is_regular(*c) || *c == b'#')?;
+    let fuente = de..lx.p;
+    let cuerpo = numero(lx.next())?;
+    tecla(lx, b"Tf")?;
+    let (mut v, mut n) = ([0.0; 6], 0);
+    let sitio = loop {
+        match lx.next() {
+            Tok::Key(b"Tm") if n == 6 => break Sitio::Tm(v),
+            Tok::Key(b"Td") if n == 2 => break Sitio::Td(v[0], v[1]),
+            t if n < 6 => v[n] = numero(t)?,
+            _ => return None,
+        }
+        n += 1;
+    };
+    lx.skip_ws();
+    let lista = d.get(lx.p) == Some(&b'[');
+    if lista {
+        lx.p += 1;
+        lx.skip_ws();
+    }
+    if d.get(lx.p) != Some(&b'(') {
+        return None;
+    }
+    // sin nada que haya que traducir
+    let de = lx.p + 1;
+    let a = de + d[de..].iter().position(|c| matches!(c, b')' | b'(' | b'\\' | b'\r'))?;
+    if d[a] != b')' {
+        return None;
+    }
+    lx.p = a + 1;
+    if lista {
+        matches!(lx.next(), Tok::ArrClose).then_some(())?;
+    }
+    tecla(lx, if lista { b"TJ" } else { b"Tj" })?;
+    tecla(lx, b"ET")?;
+    Some(Letrero { fuente, cadena: de..a, cuerpo, sitio })
+}
+
 pub fn trocea(d: &[u8]) -> Hecho {
     let mut h = Hecho::default();
     let mut lx = Lexer::new(d, 0);
@@ -95,6 +164,18 @@ pub fn trocea(d: &[u8]) -> Hecho {
             Tok::Key(b"BI") => {
                 h.corte = Some(Corte { en: bien, sigue: false });
                 break;
+            }
+            Tok::Key(b"BT") if h.objs.len() == pend => {
+                cierra!();
+                let p = lx.p;
+                if let Some(l) = letrero(&mut lx) {
+                    h.letreros.push(l);
+                    h.ordenes.push(Orden::Letrero);
+                } else {
+                    lx.p = p;
+                    h.ordenes.push(Orden::Op { k: *b"BT\0\0", n: 0 });
+                }
+                bien = lx.p;
             }
             Tok::Key(k) => {
                 let n = h.objs.len() - pend;
@@ -469,5 +550,19 @@ mod pruebas {
         assert_eq!((c.en, c.sigue, h.ordenes.len()), (1, false, 1));
         // una línea sin su `m`: que lo resuelva quien sepa qué había antes
         assert!(matches!(trocea(b"1 2 l\n").ordenes[..], [Orden::Op { n: 2, .. }]));
+    }
+    #[test]
+    fn saca_los_letreros() {
+        let d = b"BT /F1 9. Tf 1 0 0 1 20 30 Tm (ab c) Tj ET BT/F1 9 Tf 2 3 Td [(x) ]TJ\nET 0 g";
+        let h = trocea(d);
+        assert!(matches!(h.ordenes[..], [Orden::Letrero, Orden::Letrero, Orden::Op { n: 1, .. }]));
+        let [a, b] = &h.letreros[..] else { panic!() };
+        assert_eq!((&d[a.fuente.clone()], &d[a.cadena.clone()], a.cuerpo), (&b"F1"[..], &b"ab c"[..], 9.0));
+        assert!(matches!(a.sitio, Sitio::Tm([1.0, 0.0, 0.0, 1.0, 20.0, 30.0])) && matches!(b.sitio, Sitio::Td(2.0, 3.0)));
+        // los que llevan algo más, como siempre
+        for d in ["BT /F1 9 Tf 1 0 0 1 20 30 Tm (a\\)b) Tj ET", "BT /F1 9 Tf 2 3 Td (a) Tj (b) Tj ET", "BT 1 Tr /F1 9 Tf 2 3 Td (a) Tj ET", "BT /F1 9 Tf 2 3 Td [(a) 20 (b)] TJ ET"] {
+            let h = trocea(d.as_bytes());
+            assert!(h.letreros.is_empty() && h.ordenes.len() >= 5, "{d}");
+        }
     }
 }

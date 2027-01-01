@@ -1,6 +1,6 @@
 //! Intérprete de contenidos: convierte los operadores de la página en una `Lista`.
 use crate::capas::Capas;
-use crate::cinta::{self, Cinta, Hecho, Orden};
+use crate::cinta::{self, Cinta, Hecho, Orden, Sitio};
 use crate::color::Cs;
 use crate::doc::{Doc, Pagina};
 use crate::font::{Fuente, Letra, NADA};
@@ -87,6 +87,8 @@ struct Vistos {
     /// Las cajas de los últimos glifos: fuente, glifo y caja (nada si está vacío).
     cajas: Vec<(usize, u32, Option<Rect>)>,
     letras: Vec<Letra>,
+    /// Las últimas, y por cuál se sigue.
+    compuestas: ([letras::Compuesta; 4], usize),
 }
 const VISTOS: usize = 64;
 const CAJAS: usize = 512;
@@ -222,7 +224,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.ops.iter().filter_map(|o| o.num()).collect()
     }
     fn matriz6(&self) -> M {
-        let v: Vec<f64> = (0..6).map(|i| self.n(i, 6)).collect();
+        let v: [f64; 6] = std::array::from_fn(|i| self.n(i, 6));
         M::de(&v).unwrap_or(M::ID)
     }
 
@@ -279,7 +281,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 h = cinta::trocea(&d);
             }
             let corte = h.corte;
-            self.ordenes(h);
+            self.ordenes(h, &d);
             if let Some(k) = corte {
                 let r = &d[k.en..];
                 if k.sigue && r.len() < 1 << 20 {
@@ -293,9 +295,11 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         self.corre(&cola);
     }
-    fn ordenes(&mut self, h: Hecho) {
+    /// Las órdenes de un bloque, que se ha sacado de `d`.
+    fn ordenes(&mut self, h: Hecho, d: &[u8]) {
         let (mut o0, mut p0) = (0, 0);
         let mut objs = h.objs.into_iter();
+        let mut letreros = h.letreros.into_iter();
         for x in h.ordenes {
             match x {
                 Orden::Traza { o, p, act, ini } => {
@@ -320,6 +324,21 @@ impl<'a, 'b> Interp<'a, 'b> {
                     self.rect_rapido(x, y, w, h, par);
                     self.ops.clear();
                 }
+                Orden::Letrero => {
+                    let Some(l) = letreros.next() else { continue };
+                    self.ops.clear();
+                    self.operador(b"BT");
+                    self.gs.cuerpo = l.cuerpo;
+                    self.pon_fuente(&d[l.fuente]);
+                    match l.sitio {
+                        Sitio::Tm(v) => self.coloca(&v),
+                        Sitio::Td(x, y) => self.salto(x, y),
+                    }
+                    if let Some(f) = self.gs.fuente.clone() {
+                        self.muestra(&f, &d[l.cadena]);
+                    }
+                    self.operador(b"ET");
+                }
                 Orden::Op { k, n } => {
                     self.ops.extend(objs.by_ref().take(n as usize));
                     let l = k.iter().position(|c| *c == 0).unwrap_or(4);
@@ -333,6 +352,18 @@ impl<'a, 'b> Interp<'a, 'b> {
         if self.ops.len() > cinta::OPERANDOS {
             self.ops.drain(..cinta::OPERANDOS / 2);
         }
+    }
+    fn pon_fuente(&mut self, n: &[u8]) {
+        if let Some((_, f)) = self.vistos.fuentes.iter().find(|x| *x.0 == *n) {
+            self.gs.fuente = Some(f.clone());
+            return;
+        }
+        let o = self.recurso("Font", n);
+        let f = self.fuente(&o);
+        if self.vistos.fuentes.len() < VISTOS {
+            self.vistos.fuentes.push((n.into(), f.clone()));
+        }
+        self.gs.fuente = Some(f);
     }
     fn rect_rapido(&mut self, x: f64, y: f64, w: f64, h: f64, par: bool) {
         if self.c.lector.is_some() {
@@ -644,18 +675,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             b"Tr" => self.gs.modo = (self.n(0, 1) as i64).clamp(0, 7),
             b"Tf" => {
                 self.gs.cuerpo = self.n(1, 2);
-                if let Some(n) = self.ops.iter().rev().find_map(|o| if let Obj::Name(n) = o { Some(n) } else { None }) {
-                    if let Some((_, f)) = self.vistos.fuentes.iter().find(|x| x.0 == *n) {
-                        self.gs.fuente = Some(f.clone());
-                        return;
-                    }
-                    let n = n.clone();
-                    let o = self.recurso("Font", &n);
-                    let f = self.fuente(&o);
-                    if self.vistos.fuentes.len() < VISTOS {
-                        self.vistos.fuentes.push((n, f.clone()));
-                    }
-                    self.gs.fuente = Some(f);
+                if let Some(n) = self.ops.iter().rev().find_map(|o| if let Obj::Name(n) = o { Some(n.clone()) } else { None }) {
+                    self.pon_fuente(&n);
                 }
             }
             b"Td" => {
@@ -668,8 +689,8 @@ impl<'a, 'b> Interp<'a, 'b> {
                 self.salto(x, y);
             }
             b"Tm" => {
-                self.tm = self.matriz6();
-                self.tlm = self.tm;
+                let v = std::array::from_fn(|i| self.n(i, 6));
+                self.coloca(&v);
             }
             b"T*" => self.salto(0.0, -self.gs.tl),
             b"Tj" => self.muestra_ultimo(),
