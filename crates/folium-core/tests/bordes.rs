@@ -114,3 +114,69 @@ fn celdas_diminutas() {
         assert!((v - blanco).abs() < 0.1, "{x}: {v} y es {blanco}");
     }
 }
+
+/// Una línea de miles de puntos se dibuja a trozos igual que entera, aunque en cada trozo solo se mire lo que se ve de ella: abierta,
+/// cerrada, con curvas, con uniones en punta, empezada a mitad y con rayas.
+#[test]
+fn lineas_largas_a_trozos() {
+    const GRANDE: usize = 640;
+    let punto = |i: usize| {
+        let a = i as f64 * 0.037;
+        let r = 4.0 + 25.0 * (i as f64 / 1500.0) + 1.5 * (i as f64 * 0.9).sin();
+        (32.0 + r * a.cos(), 32.0 + r * a.sin())
+    };
+    let linea = |de: usize, curvas: bool| {
+        let (x, y) = punto(de);
+        let mut s = format!("{x:.3} {y:.3} m\n");
+        let mut i = de + 1;
+        while i < 1500 {
+            let (x, y) = punto(i);
+            if curvas && i % 7 == 0 {
+                let (b, c) = (punto(i + 1), punto(i + 2));
+                s += &format!("{x:.3} {y:.3} {:.3} {:.3} {:.3} {:.3} c\n", b.0, b.1, c.0, c.1);
+                i += 2;
+            } else {
+                s += &format!("{x:.3} {y:.3} l\n");
+            }
+            i += 1;
+        }
+        s
+    };
+    let casos = [
+        format!("0 J 0 j .3 w {} S", linea(0, false)),
+        format!("1 J 1 j .4 w {} s", linea(700, false)),
+        format!("2 J 2 j .2 w {} S", linea(0, true)),
+        format!("0 j .3 w {} h 5 5 m 60 7 l {} s", linea(900, true), linea(300, false)),
+        format!("[1 .5] 0 d .3 w {} S", linea(0, false)),
+        format!("0 w {} s", linea(0, false)),
+    ];
+    for (n, c) in casos.iter().enumerate() {
+        let doc = abre(
+            &format!("largas{n}"),
+            &[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 64 64]>>",
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+                &flujo("", c),
+            ],
+        );
+        let h = Hoja::new(&doc, 0, None).unwrap();
+        let dibuja = |x: usize, y: usize, l: usize| {
+            let mut b = vec![0u8; l * l * 3];
+            h.dibuja(&doc, 10.0, 10.0, x as f64, y as f64, l, l, &mut b, l * 3, Formato::Rgb, None);
+            b
+        };
+        let todo = dibuja(0, 0, GRANDE);
+        assert!(todo.iter().filter(|v| **v < 128).count() > 20_000, "caso {n}: no hay dibujo");
+        for y in (0..GRANDE).step_by(LADO) {
+            for x in (0..GRANDE).step_by(LADO) {
+                let b = dibuja(x, y, LADO);
+                for (j, f) in b.chunks(LADO * 3).enumerate() {
+                    let g = &todo[((y + j) * GRANDE + x) * 3..][..LADO * 3];
+                    let peor = f.iter().zip(g).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                    assert!(peor <= 12, "caso {n}, trozo ({x}, {y}), fila {j}: {peor}");
+                }
+            }
+        }
+    }
+}

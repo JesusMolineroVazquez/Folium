@@ -17,9 +17,11 @@ android {
         applicationId = "es.folium.lector"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.3.1"
+        versionCode = 8
+        versionName = "0.3.3"
         ndk { abiFilters += arquitecturas.keys }
+        // con -Pmide, la aplicación enseña lo que tarda
+        buildConfigField("boolean", "MIDE", (findProperty("mide") != null).toString())
     }
     signingConfigs {
         secreto("FOLIUM_LLAVERO")?.let { f ->
@@ -31,6 +33,7 @@ android {
             }
         }
     }
+    buildFeatures { buildConfig = true }
     buildTypes {
         release {
             isMinifyEnabled = true

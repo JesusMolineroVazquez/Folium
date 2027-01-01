@@ -1,5 +1,8 @@
 //! Trazados: curvas a segmentos, contornos de trazo y guiones.
 use crate::geom::{IRect, M, Rect};
+use crate::lista::{caja32, de32};
+use std::cell::Cell;
+use std::sync::OnceLock;
 
 mod aristas;
 mod trazo;
@@ -11,6 +14,10 @@ pub const MUEVE: u8 = 0;
 pub const LINEA: u8 = 1;
 pub const CURVA: u8 = 2;
 pub const CIERRA: u8 = 3;
+/// Un subtrazado de tantas órdenes ya no se mira entero cada vez, sino por pedazos.
+const LARGO: usize = 128;
+/// Las listas de trabajo de más puntos que estos no se guardan.
+const GUARDA: usize = 1 << 16;
 /// Las órdenes de un rectángulo, que lleva cuatro puntos.
 pub const RECTANGULO: [u8; 5] = [MUEVE, LINEA, LINEA, LINEA, CIERRA];
 
@@ -73,7 +80,7 @@ impl Path {
     }
     #[inline]
     pub fn t(&self) -> Tz<'_> {
-        Tz { ops: &self.ops, p: &self.p, bloques: &[] }
+        Tz { ops: &self.ops, p: &self.p, bloques: &[], cajas: None, base: 0 }
     }
 }
 
@@ -84,6 +91,16 @@ pub struct Tz<'a> {
     pub p: &'a [(f64, f64)],
     /// Los trazados enormes, por trozos con su caja; vacío en los demás.
     pub bloques: &'a [Bloque],
+    /// Si sale de una lista, las cajas de sus puntos, todos ellos, y cuál es el primero de aquí.
+    pub cajas: Option<(&'a Cajas, &'a [(f64, f64)])>,
+    pub base: usize,
+}
+/// La caja de cada `Cajas::DE` puntos seguidos de una lista: así las líneas de miles de puntos no se recorren enteras en cada trozo que
+/// se pinta. Se calculan la primera vez que hacen falta.
+#[derive(Default, Debug)]
+pub struct Cajas(OnceLock<Vec<[f32; 4]>>);
+impl Cajas {
+    const DE: usize = 32;
 }
 /// Unos cuantos subtrazados seguidos: dónde acaban y la caja que los envuelve.
 #[derive(Clone, Copy, Debug)]
@@ -105,8 +122,37 @@ impl<'a> Tz<'a> {
                 _ => 0,
             };
             i += 1;
+            // los larguísimos suelen ser lo último que hay
+            if i == o + LARGO && !self.ops[i..].contains(&MUEVE) {
+                return (self.ops.len(), self.p.len());
+            }
         }
         (i, j)
+    }
+    /// La caja de los puntos de `a` a `b`, o una algo mayor.
+    fn caja(&self, a: usize, b: usize) -> Rect {
+        let mut r = Rect::NADA;
+        match self.cajas {
+            Some((c, todos)) if b - a >= Cajas::DE => {
+                let v = c.0.get_or_init(|| {
+                    let caja = |v: &[(f64, f64)]| {
+                        let (mut r, mut raro) = (Rect::NADA, false);
+                        for q in v {
+                            r.mas(q.0, q.1);
+                            raro |= !(q.0.abs() < 1e30 && q.1.abs() < 1e30);
+                        }
+                        // un número imposible está en todas partes
+                        if raro { [-1e30, -1e30, 1e30, 1e30] } else { caja32(&r) }
+                    };
+                    todos.chunks(Cajas::DE).map(caja).collect()
+                });
+                for c in &v[(self.base + a) / Cajas::DE..=(self.base + b - 1) / Cajas::DE] {
+                    r = r.une(&de32(c));
+                }
+            }
+            _ => self.p[a..b].iter().for_each(|q| r.mas(q.0, q.1)),
+        }
+        r
     }
     pub fn en_bloques(&self) -> Vec<Bloque> {
         let mut v = vec![];
@@ -150,10 +196,15 @@ impl<'a> Tz<'a> {
             }
             while a.0 < fin.0 {
                 let q = self.sub(a.0, a.1);
-                let mut c = Rect::NADA;
-                for p in &self.p[a.1..q.1] {
-                    c.mas(p.0, p.1);
-                }
+                let c = if q.0 - a.0 >= LARGO {
+                    self.caja(a.1, q.1)
+                } else {
+                    let mut c = Rect::NADA;
+                    for p in &self.p[a.1..q.1] {
+                        c.mas(p.0, p.1);
+                    }
+                    c
+                };
                 if fuera(&c) {
                     if de.0 < a.0 {
                         f(self.trozo(de, a));
@@ -168,7 +219,7 @@ impl<'a> Tz<'a> {
         }
     }
     fn trozo(&self, a: (usize, usize), b: (usize, usize)) -> Tz<'a> {
-        Tz { ops: &self.ops[a.0..b.0], p: &self.p[a.1..b.1], bloques: &[] }
+        Tz { ops: &self.ops[a.0..b.0], p: &self.p[a.1..b.1], bloques: &[], base: self.base + a.1, ..*self }
     }
     /// Si es un solo rectángulo derecho, cuál.
     pub fn como_rect(&self) -> Option<Rect> {
@@ -193,9 +244,14 @@ impl<'a> Tz<'a> {
     }
     /// Recorre los subtrazados ya aplanados: puntos y si se cierra. `tol` en las unidades de llegada.
     pub fn polilineas(&self, m: &M, tol: f64, mut f: impl FnMut(&[(f64, f64)], bool, &[bool])) {
-        let mut v: Vec<(f64, f64)> = vec![];
-        // qué puntos son esquinas de verdad (los de dentro de una curva, no)
-        let mut esq: Vec<bool> = vec![];
+        thread_local! {
+            /// En un plano hay cientos de miles de líneas de dos puntos, y pedir memoria para cada una cuesta tanto como dibujarla.
+            static LISTAS: Cell<(Vec<(f64, f64)>, Vec<bool>)> = const { Cell::new((vec![], vec![])) };
+        }
+        // `esq`: qué puntos son esquinas de verdad (los de dentro de una curva, no)
+        let (mut v, mut esq) = LISTAS.take();
+        v.clear();
+        esq.clear();
         let mut i = 0;
         let mut ini = (0.0, 0.0);
         let mut suelto = true;
@@ -253,6 +309,9 @@ impl<'a> Tz<'a> {
         if !v.is_empty() {
             f(&v, false, &esq);
         }
+        if v.capacity() <= GUARDA {
+            LISTAS.set((v, esq));
+        }
     }
 }
 
@@ -308,6 +367,19 @@ impl Tz<'_> {
     pub fn al_centro(&self, m: &M, z: f64) -> Option<Path> {
         if self.ops.len() > RAYAS || self.ops.contains(&CURVA) {
             return None;
+        }
+        // casi siempre hay un tramo torcido enseguida, y así no se copia nada
+        let (mut i, mut u) = (0, (0.0, 0.0));
+        for o in self.ops {
+            if *o == CIERRA {
+                continue;
+            }
+            let q = m.ap(self.p[i].0, self.p[i].1);
+            i += 1;
+            if *o == LINEA && (q.0 - u.0).abs() > 1e-3 * z && (q.1 - u.1).abs() > 1e-3 * z && i > 1 {
+                return None;
+            }
+            u = q;
         }
         let mut o = self.copia(m);
         let c = |v: f64| ((v / z).floor() + 0.5) * z;

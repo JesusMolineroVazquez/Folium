@@ -17,6 +17,7 @@ const PUNTOS: usize = 10_000_000;
 pub fn arranca() {
     // hay alguien esperando a que se vea nítido: cuenta más acabar pronto que el último punto
     folium_core::freno::limita(folium_core::freno::hilos(), PUNTOS, usize::MAX);
+    folium_core::freno::sin_repaso();
     unsafe {
         // cada pantalla, con su escala
         if let Some(p) = quiza("user32.dll", "SetProcessDpiAwarenessContext") {
@@ -49,6 +50,7 @@ pub fn arranca() {
         let dc = GetDC(v);
         let ppp = GetDeviceCaps(dc, 88).max(72);
         ReleaseDC(v, dc);
+        pon_iconos(v, ppp);
         App::pon_en_marcha(v, menu, menu_rec, ppp as f64 / 72.0);
         // la primera vez, a lo alto de la pantalla
         let mut mi = MONITORINFO { tam: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -66,6 +68,21 @@ pub fn arranca() {
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);
             DispatchMessageW(&m);
+        }
+    }
+}
+
+/// Le da a la ventana los iconos del tamaño justo en esta pantalla: 24 puntos en la barra de tareas y 16 en el título.
+/// El de la clase es de 32, y la barra de tareas lo encogería hasta hacerlo borroso.
+unsafe fn pon_iconos(v: H, ppp: i32) {
+    for (cual, puntos) in [(1, 24), (0, 16)] {
+        let n = (puntos * ppp + 48) / 96;
+        let nuevo = LoadImageW(GetModuleHandleW(null()), 1, 1, n, n, 0);
+        if !nuevo.is_null() {
+            let viejo = SendMessageW(v, WM_SETICON, cual, nuevo as isize) as H;
+            if !viejo.is_null() {
+                DestroyIcon(viejo);
+            }
         }
     }
 }
@@ -377,6 +394,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         WM_DPICHANGED => {
             // a otra pantalla con otra escala
             let r = *(l as *const RECT);
+            pon_iconos(v, (w & 0xffff) as i32);
             con(|a| {
                 a.normal = (w & 0xffff) as f64 / 72.0;
                 if let Some(v) = &mut a.vista {

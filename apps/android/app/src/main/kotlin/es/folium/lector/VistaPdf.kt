@@ -361,7 +361,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val primera = i
         val m = marcas
         m?.empieza()
+        // `entero`: está todo lo que se ve. `nitido`: si falta algo, lo que hay debajo ya se ve bien
         var entero = true
+        var nitido = true
         while (i < p.paginas) {
             val arriba = (p.arriba(i) * ancho - y).roundToLong()
             if (arriba >= height) break
@@ -377,7 +379,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 val antes = pide.size
                 ventana(i, w, h.toLong(), w, px, arriba, 0, pide)
                 var falta = false
-                for (k in antes until pide.size) if (t.toma(pide[k]) == null) falta = true
+                for (k in antes until pide.size) if (t.toma(pide[k]) == null) {
+                    falta = true
+                    if (nitido && !cubierta(t, pide[k])) nitido = false
+                }
                 if (falta) {
                     entero = false
                     c.drawRect(a, papel)
@@ -390,6 +395,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             i++
         }
         val vistas = pide.size
+        // ampliado se mira al centro, así que se empieza por ahí
+        if (!ampliando && w > ajuste * 1.05) pide.sortBy { lejos(t, it, px) }
+        if (t.pesado) adelanta(t, pide)
         if (!ampliando) {
             // lo de al lado, por si se sigue avanzando: una pantalla, o una orilla si el documento cuesta
             val mas = if (t.lento) height / 4 else height
@@ -397,14 +405,56 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             for (j in intArrayOf(i, primera - 1, i + 1)) if (j in 0 until p.paginas) vecina(j, w, px, mas, pide)
         }
         t.pide(pide, vistas, w, base) { altoDe(it.pagina, it.ancho) }
-        if (trabajando == entero) {
-            trabajando = !entero
+        if (trabajando == nitido) {
+            trabajando = !nitido
             alTrabajar?.invoke(trabajando)
         }
+        if (BuildConfig.MIDE) crono.pinta(c, t, if (ampliando) null else w / ajuste, nitido, entero, height - margen.bottom - pie)
         pintaAsa(c)
         m?.pintaTiradores(c)
         bordes(c)
     }
+
+    /** Lo lejos que queda una tesela del centro de la pantalla. */
+    private fun lejos(t: Teselas, k: Clave, px: Long): Double {
+        val cx = px + (k.x + 0.5) * t.lado - width / 2.0
+        val cy = plano!!.arriba(k.pagina) * ancho - y + (k.y + 0.5) * t.alto - height / 2.0
+        return abs(cx) + abs(cy)
+    }
+
+    private fun previa(t: Teselas, i: Int) = plano!!.previa(i, ajuste, t.lado, t.alto, t.caben / 2)
+
+    /** Pide la página entera ya ampliada, primero lo que se está viendo: así, al ampliar, se ve bien mientras se dibuja lo justo. */
+    private fun adelanta(t: Teselas, pide: ArrayList<Clave>) {
+        val i = pagina
+        val k = previa(t, i)
+        if (k == 0) return
+        val f = k / ancho
+        val cx = (x + width / 2.0) * f / t.lado - 0.5
+        val cy = (y + height / 2.0 - plano!!.arriba(i) * ancho) * f / t.alto - 0.5
+        val v = ArrayList<Clave>()
+        for (ty in 0..(altoDe(i, k) - 1) / t.alto) for (tx in 0..(k - 1) / t.lado) v.add(Clave(i, k, tx, ty, noche))
+        v.sortBy { abs(it.x - cx) * t.lado + abs(it.y - cy) * t.alto }
+        pide.addAll(v)
+    }
+
+    /** ¿Lo que ocupa esa tesela está ya dibujado a un tamaño parecido? */
+    private fun cubierta(t: Teselas, q: Clave): Boolean {
+        if (!t.pesado) return false
+        val k = previa(t, q.pagina)
+        if (k < q.ancho * 0.6) return false
+        val f = k.toDouble() / q.ancho
+        val x1 = minOf(((q.x + 1L) * t.lado * f).toLong(), k.toLong()) - 1
+        val y1 = minOf(((q.y + 1L) * t.alto * f).toLong(), altoDe(q.pagina, k).toLong()) - 1
+        for (ty in (q.y.toLong() * t.alto * f / t.alto).toInt()..(y1 / t.alto).toInt()) {
+            for (tx in (q.x.toLong() * t.lado * f / t.lado).toInt()..(x1 / t.lado).toInt()) {
+                if (!t.hay(Clave(q.pagina, k, tx, ty, noche))) return false
+            }
+        }
+        return true
+    }
+
+    private val crono by lazy { Crono(densidad) }
 
     private fun vecina(j: Int, w: Int, px: Long, mas: Int, pide: ArrayList<Clave>) {
         val arriba = (plano!!.arriba(j) * ancho - y).roundToLong()
@@ -671,6 +721,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     private fun acabaDeAmpliar() {
         ampliando = false
+        if (BuildConfig.MIDE) teselas?.let { crono.empieza(it) }
         // el tamaño de las teselas es entero; con el mismo redondeo casan las páginas
         val (min, _) = limites()
         if (abs(ancho - ajuste) < ajuste * 0.04) amplia(ajuste, width / 2f, height / 2f)
@@ -763,7 +814,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         override fun onDoubleTapEvent(e: MotionEvent): Boolean {
             // si tras el segundo toque se arrastra, ya lo atiende el otro detector
             if (e.actionMasked != MotionEvent.ACTION_UP || dedos.isInProgress || ampliando) return false
-            ampliaDespacio(if (ancho > ajuste * 1.05) ajuste else ajuste * 2.5, e.x, e.y)
+            ampliaDespacio(if (ancho > ajuste * 1.05) ajuste else (ajuste * Plano.AUMENTO).roundToInt().toDouble(), e.x, e.y)
             return true
         }
     })

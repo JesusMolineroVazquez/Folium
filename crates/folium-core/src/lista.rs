@@ -3,7 +3,7 @@ use crate::color::Rgb;
 use crate::font::Fuente;
 use crate::geom::{Rect, M};
 use crate::image;
-use crate::path::{Bloque, Path, Trazo, Tz};
+use crate::path::{Bloque, Cajas, Path, Trazo, Tz};
 use crate::shading::Degradado;
 use std::sync::{Arc, OnceLock};
 
@@ -31,6 +31,7 @@ pub struct Lista {
     pub id: usize,
     /// Lo que da `cajones`, en cuanto se haya pedido.
     pub cajones: OnceLock<Vec<[f32; 4]>>,
+    pub cajas: Cajas,
 }
 /// Cuántos elementos seguidos comparten caja en `Lista::cajones`.
 pub const CAJON: usize = 64;
@@ -208,7 +209,7 @@ impl Lista {
     #[inline]
     pub fn tz(&self, t: &Trozo) -> Tz<'_> {
         let bloques = if self.bloques.is_empty() { &[] } else { self.bloques.get(&t.o).map_or(&[][..], |v| v) };
-        Tz { ops: &self.ops[t.o as usize..(t.o + t.no) as usize], p: &self.pts[t.p as usize..(t.p + t.np) as usize], bloques }
+        Tz { ops: &self.ops[t.o as usize..(t.o + t.no) as usize], p: &self.pts[t.p as usize..(t.p + t.np) as usize], bloques, cajas: Some((&self.cajas, &self.pts)), base: t.p as usize }
     }
     pub fn mete(&mut self, p: &Path, m: &M) -> (Trozo, Rect) {
         let t = Trozo { o: self.ops.len() as u32, no: p.ops.len() as u32, p: self.pts.len() as u32, np: p.p.len() as u32 };

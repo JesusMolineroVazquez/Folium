@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="hoja_fondo">#FF145345</color>
-    <color name="hoja">#FFF4FAF0</color>
     <color name="mesa_noche">#FF0A0A0B</color>
     <color name="pildora_noche">#FF26292B</color>
     <color name="indice_noche">#FF16181A</color>

@@ -26,7 +26,8 @@ const PUNTOS: usize = 12_000_000;
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_limita(_: Env, _: Obj, memoria: i64) {
     let n = std::thread::available_parallelism().map_or(2, |n| n.get());
-    freno::limita((n / 2).clamp(1, 4), PUNTOS, memoria.max(0) as usize);
+    freno::limita(n.saturating_sub(2).clamp(1, 6), PUNTOS, memoria.max(0) as usize);
+    freno::sin_repaso();
 }
 /// Suelta lo que solo se guarda para ir más deprisa.
 #[no_mangle]
