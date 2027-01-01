@@ -1,6 +1,7 @@
 //! La barra de buscar: arriba a la derecha, encima del documento.
 use crate::api::*;
-use crate::ventana::{buscar, cierra_barra, salta, tecla};
+use crate::ordenes::tecla;
+use crate::app::{buscar, cierra_barra, salta};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 
@@ -105,20 +106,20 @@ fn escrito(campo: H) -> String {
 unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
     let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
     match m {
-        0x000F => {
+        WM_PAINT => {
             let mut p: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(v, &mut p);
             con(|b| b.pinta(dc));
             EndPaint(v, &p);
             return 0;
         }
-        0x0014 => return 1,
+        WM_ERASEBKGND => return 1,
         // el campo ha cambiado: se busca cuando se deja de escribir
-        0x0111 if w >> 16 == 0x0300 => {
+        WM_COMMAND if w >> 16 == EN_CHANGE => {
             SetTimer(v, RELOJ, 180, null());
             return 0;
         }
-        0x0113 => {
+        WM_TIMER => {
             KillTimer(v, RELOJ);
             if let Some(c) = con(|b| b.campo) {
                 buscar(&escrito(c));
@@ -126,7 +127,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         // los colores del campo
-        0x0133 => {
+        WM_CTLCOLOREDIT => {
             if let Some(p) = con(|b| {
                 let c = b.colores();
                 SetTextColor(w as H, c[1]);
@@ -136,9 +137,9 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
                 return p as isize;
             }
         }
-        0x0200 | 0x02A3 => {
+        WM_MOUSEMOVE | WM_MOUSELEAVE => {
             con(|b| {
-                let e = if m == 0x0200 { b.en(x, y) } else { None };
+                let e = if m == WM_MOUSEMOVE { b.en(x, y) } else { None };
                 if e != b.encima {
                     b.encima = e;
                     InvalidateRect(v, null(), 0);
@@ -148,7 +149,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
             });
             return 0;
         }
-        0x0201 | 0x0203 => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             match con(|b| b.en(x, y)).flatten() {
                 Some(2) => cierra_barra(),
                 Some(i) => salta_ya(v, i == 1),
@@ -161,7 +162,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         // la rueda, para el documento
-        0x020A | 0x020E => return SendMessageW(GetParent(v), m, w, l),
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => return SendMessageW(GetParent(v), m, w, l),
         _ => {}
     }
     DefWindowProcW(v, m, w, l)
@@ -178,32 +179,32 @@ unsafe fn salta_ya(v: H, adelante: bool) {
 }
 unsafe extern "system" fn campo(v: H, m: u32, w: usize, l: isize) -> isize {
     let Some((antes, barra)) = con(|b| (b.de_antes, b.v)) else { return DefWindowProcW(v, m, w, l) };
-    let ctrl = GetKeyState(0x11) < 0;
+    let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
     match (m, w) {
-        (0x0100, 0x0D) => {
-            salta_ya(barra, GetKeyState(0x10) >= 0);
+        (WM_KEYDOWN, VK_RETURN) => {
+            salta_ya(barra, GetKeyState(VK_SHIFT as i32) >= 0);
             return 0;
         }
-        (0x0100, 0x1B) => {
+        (WM_KEYDOWN, VK_ESCAPE) => {
             cierra_barra();
             return 0;
         }
-        (0x0100, 0x41) if ctrl => {
-            SendMessageW(v, 0x00B1, 0, -1);
+        (WM_KEYDOWN, VK_A) if ctrl => {
+            SendMessageW(v, EM_SETSEL, 0, -1);
             return 0;
         }
         // lo que no es escribir va al documento
-        (0x0100, 0x21 | 0x22 | 0x26 | 0x28 | 0x70..=0x7B) => {
+        (WM_KEYDOWN, VK_PRIOR | VK_NEXT | VK_UP | VK_DOWN | VK_F1..=VK_F12) => {
             tecla(GetParent(barra), w);
             return 0;
         }
-        (0x0100, 0x46 | 0x47 | 0x4E | 0x4F | 0x57 | 0xBB | 0xBD | 0x6B | 0x6D | 0x30..=0x32) if ctrl => {
+        (WM_KEYDOWN, VK_F | VK_G | VK_N | VK_O | VK_W | VK_OEM_PLUS | VK_OEM_MINUS | VK_ADD | VK_SUBTRACT | VK_0..=VK_2) if ctrl => {
             tecla(GetParent(barra), w);
             return 0;
         }
         // sin pitidos
-        (0x0102, 0x0D | 0x1B | 1 | 6 | 7 | 14 | 15 | 23) => return 0,
-        (0x020A, _) => return SendMessageW(GetParent(barra), m, w, l),
+        (WM_CHAR, 0x0D | 0x1B | 1 | 6 | 7 | 14 | 15 | 23) => return 0,
+        (WM_MOUSEWHEEL, _) => return SendMessageW(GetParent(barra), m, w, l),
         _ => {}
     }
     CallWindowProcW(antes, v, m, w, l)
@@ -232,7 +233,7 @@ pub fn abre(padre: H, k: f64, noche: bool, ini: &str) {
             RegisterClassExW(&c);
             let v = CreateWindowExW(0, clase.as_ptr(), null(), 0x46000000, 0, 0, 10, 10, padre, null_mut(), inst, null_mut());
             let e = CreateWindowExW(0, ancho("EDIT").as_ptr(), null(), 0x50000080, 0, 0, 10, 10, v, 10 as H, inst, null_mut());
-            SendMessageW(e, 0x00C5, 500, 0);
+            SendMessageW(e, EM_LIMITTEXT, 500, 0);
             let de_antes = SetWindowLongPtrW(e, -4, campo as *const () as isize);
             BARRA.with(|b| *b.borrow_mut() = Some(Barra { v, campo: e, de_antes, fuente: null_mut(), pincel: null_mut(), k: 0.0, noche, cuenta: String::new(), encima: None }));
         }
@@ -244,7 +245,7 @@ pub fn abre(padre: H, k: f64, noche: bool, ini: &str) {
         }
         ShowWindow(v, 5);
         SetFocus(c);
-        SendMessageW(c, 0x00B1, 0, -1);
+        SendMessageW(c, EM_SETSEL, 0, -1);
         KillTimer(v, RELOJ);
         buscar(&escrito(c));
     }
@@ -285,7 +286,7 @@ pub fn pon(k: f64, noche: bool) {
     }) else {
         return;
     };
-    unsafe { SendMessageW(c, 0x0030, f as usize, 1) };
+    unsafe { SendMessageW(c, WM_SETFONT, f as usize, 1) };
 }
 /// La lleva a su esquina, que se mueve con la ventana.
 pub fn coloca() {

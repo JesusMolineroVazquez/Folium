@@ -1,531 +1,5 @@
-//! Trazados: curvas a segmentos, contornos de trazo y guiones.
-use crate::geom::{IRect, Rect, M};
-
-pub const MUEVE: u8 = 0;
-pub const LINEA: u8 = 1;
-pub const CURVA: u8 = 2;
-pub const CIERRA: u8 = 3;
-
-#[derive(Clone, Default, Debug)]
-pub struct Path {
-    pub ops: Vec<u8>,
-    pub p: Vec<(f64, f64)>,
-}
-impl Path {
-    pub fn mueve(&mut self, x: f64, y: f64) {
-        // dos `m` seguidos: vale el último
-        if self.ops.last() == Some(&MUEVE) {
-            *self.p.last_mut().unwrap() = (x, y);
-            return;
-        }
-        self.ops.push(MUEVE);
-        self.p.push((x, y));
-    }
-    pub fn linea(&mut self, x: f64, y: f64) {
-        self.ops.push(LINEA);
-        self.p.push((x, y));
-    }
-    pub fn curva(&mut self, a: (f64, f64), b: (f64, f64), c: (f64, f64)) {
-        self.ops.push(CURVA);
-        self.p.extend_from_slice(&[a, b, c]);
-    }
-    /// Cierra un contorno de una letra; si solo tiene un punto, no es nada y se quita.
-    pub fn cierra_glifo(&mut self) {
-        if self.ops.last() == Some(&MUEVE) {
-            self.ops.pop();
-            self.p.pop();
-        } else {
-            self.cierra();
-        }
-    }
-    pub fn cierra(&mut self) {
-        if !matches!(self.ops.last(), None | Some(&CIERRA)) {
-            self.ops.push(CIERRA);
-        }
-    }
-    pub fn vacio(&self) -> bool {
-        self.ops.is_empty()
-    }
-    pub fn caja(&self) -> Rect {
-        let mut r = Rect::NADA;
-        for p in &self.p {
-            r.mas(p.0, p.1);
-        }
-        r
-    }
-    pub fn rect(r: &Rect) -> Path {
-        Path { ops: vec![MUEVE, LINEA, LINEA, LINEA, CIERRA], p: vec![(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)] }
-    }
-    pub fn con(&self, m: &M) -> Path {
-        Path { ops: self.ops.clone(), p: self.p.iter().map(|p| m.ap(p.0, p.1)).collect() }
-    }
-    pub fn junta(&mut self, o: &Path, m: &M) {
-        self.ops.extend_from_slice(&o.ops);
-        self.p.extend(o.p.iter().map(|p| m.ap(p.0, p.1)));
-    }
-    #[inline]
-    pub fn t(&self) -> Tz<'_> {
-        Tz { ops: &self.ops, p: &self.p, bloques: &[] }
-    }
-}
-
-/// Un trazado prestado: los de una página van todos seguidos en dos listas.
-#[derive(Clone, Copy, Debug)]
-pub struct Tz<'a> {
-    pub ops: &'a [u8],
-    pub p: &'a [(f64, f64)],
-    /// Los trazados enormes, por trozos con su caja; vacío en los demás.
-    pub bloques: &'a [Bloque],
-}
-/// Unos cuantos subtrazados seguidos: dónde acaban y la caja que los envuelve.
-#[derive(Clone, Copy, Debug)]
-pub struct Bloque {
-    pub o: u32,
-    pub p: u32,
-    pub caja: Rect,
-}
-impl<'a> Tz<'a> {
-    /// El subtrazado que empieza en (o, p): dónde acaba.
-    #[inline(always)]
-    fn sub(&self, o: usize, p: usize) -> (usize, usize) {
-        let (mut i, mut j) = (o, p);
-        while i < self.ops.len() {
-            j += match self.ops[i] {
-                MUEVE if i > o => break,
-                MUEVE | LINEA => 1,
-                CURVA => 3,
-                _ => 0,
-            };
-            i += 1;
-        }
-        (i, j)
-    }
-    pub fn en_bloques(&self) -> Vec<Bloque> {
-        let mut v = vec![];
-        let (mut o, mut p, mut n, mut caja) = (0, 0, 0, Rect::NADA);
-        while o < self.ops.len() {
-            let (o2, p2) = self.sub(o, p);
-            for q in &self.p[p..p2] {
-                caja.mas(q.0, q.1);
-            }
-            (o, p, n) = (o2, p2, n + 1);
-            if n == 64 || o == self.ops.len() {
-                v.push(Bloque { o: o as u32, p: p as u32, caja });
-                (n, caja) = (0, Rect::NADA);
-            }
-        }
-        v
-    }
-    /// Los subtrazados que, pasados por `m`, pueden tocar `vis`; los que van seguidos, juntos.
-    fn visibles(&self, m: &M, vis: &Rect, mut f: impl FnMut(Tz<'a>)) {
-        if self.ops.len() < 64 {
-            f(*self);
-            return;
-        }
-        let fuera = |c: &Rect| {
-            let c = c.con(m);
-            c.x1 < vis.x0 || c.x0 > vis.x1 || c.y1 < vis.y0 || c.y0 > vis.y1
-        };
-        let mut de = (0, 0);
-        let mut hasta = de;
-        let todo = [Bloque { o: self.ops.len() as u32, p: self.p.len() as u32, caja: Rect::TODO }];
-        for b in if self.bloques.is_empty() { &todo[..] } else { self.bloques } {
-            let fin = (b.o as usize, b.p as usize);
-            let mut a = hasta;
-            hasta = fin;
-            if !self.bloques.is_empty() && fuera(&b.caja) {
-                if de.0 < a.0 {
-                    f(self.trozo(de, a));
-                }
-                de = fin;
-                continue;
-            }
-            while a.0 < fin.0 {
-                let q = self.sub(a.0, a.1);
-                let mut c = Rect::NADA;
-                for p in &self.p[a.1..q.1] {
-                    c.mas(p.0, p.1);
-                }
-                if fuera(&c) {
-                    if de.0 < a.0 {
-                        f(self.trozo(de, a));
-                    }
-                    de = q;
-                }
-                a = q;
-            }
-        }
-        if de.0 < hasta.0 {
-            f(self.trozo(de, hasta));
-        }
-    }
-    fn trozo(&self, a: (usize, usize), b: (usize, usize)) -> Tz<'a> {
-        Tz { ops: &self.ops[a.0..b.0], p: &self.p[a.1..b.1], bloques: &[] }
-    }
-    /// Si es un solo rectángulo derecho, cuál.
-    pub fn como_rect(&self) -> Option<Rect> {
-        let n = self.p.len();
-        if !(4..=5).contains(&n) || self.ops.len() < n || self.ops[0] != MUEVE || self.ops[1..n].iter().any(|o| *o != LINEA) {
-            return None;
-        }
-        if self.ops.len() > n + 1 || (self.ops.len() == n + 1 && self.ops[n] != CIERRA) {
-            return None;
-        }
-        let p = self.p;
-        if n == 5 && p[4] != p[0] {
-            return None;
-        }
-        let a = p[0].0 == p[1].0 && p[1].1 == p[2].1 && p[2].0 == p[3].0 && p[3].1 == p[0].1;
-        let b = p[0].1 == p[1].1 && p[1].0 == p[2].0 && p[2].1 == p[3].1 && p[3].0 == p[0].0;
-        if a || b {
-            Some(Rect::new(p[0].0.min(p[2].0), p[0].1.min(p[2].1), p[0].0.max(p[2].0), p[0].1.max(p[2].1)))
-        } else {
-            None
-        }
-    }
-    /// Recorre los subtrazados ya aplanados: puntos y si se cierra. `tol` en las unidades de llegada.
-    pub fn polilineas(&self, m: &M, tol: f64, mut f: impl FnMut(&[(f64, f64)], bool, &[bool])) {
-        let mut v: Vec<(f64, f64)> = vec![];
-        // qué puntos son esquinas de verdad (los de dentro de una curva, no)
-        let mut esq: Vec<bool> = vec![];
-        let mut i = 0;
-        let mut ini = (0.0, 0.0);
-        let mut suelto = true;
-        for &o in self.ops {
-            match o {
-                MUEVE => {
-                    if !v.is_empty() {
-                        f(&v, false, &esq);
-                    }
-                    v.clear();
-                    esq.clear();
-                    let p = self.p[i];
-                    i += 1;
-                    ini = m.ap(p.0, p.1);
-                    v.push(ini);
-                    esq.push(true);
-                    suelto = false;
-                }
-                LINEA => {
-                    if suelto {
-                        v.push(ini);
-                        esq.push(true);
-                        suelto = false;
-                    }
-                    let p = self.p[i];
-                    i += 1;
-                    v.push(m.ap(p.0, p.1));
-                    esq.push(true);
-                }
-                CURVA => {
-                    if suelto {
-                        v.push(ini);
-                        esq.push(true);
-                        suelto = false;
-                    }
-                    let [a, b, c] = [self.p[i], self.p[i + 1], self.p[i + 2]].map(|p| m.ap(p.0, p.1));
-                    i += 3;
-                    let p0 = *v.last().unwrap();
-                    aplana(p0, a, b, c, tol, &mut |q| {
-                        v.push(q);
-                        esq.push(false);
-                    });
-                    *esq.last_mut().unwrap() = true;
-                }
-                _ => {
-                    if !suelto {
-                        f(&v, true, &esq);
-                        v.clear();
-                        esq.clear();
-                        suelto = true;
-                    }
-                }
-            }
-        }
-        if !v.is_empty() {
-            f(&v, false, &esq);
-        }
-    }
-}
-
-/// Una raya más fina que un píxel (de lado `z`), derecha y no muy corta, ocupa entero el píxel por el que pasa: repartida entre dos
-/// se quedaría en un gris que casi no se ve. Nada si `q` no es una raya así.
-pub fn raya(q: &Rect, z: f64) -> Option<Rect> {
-    let (w, h) = (q.w(), q.h());
-    let k = |a: f64, b: f64| ((a + b) * 0.5 / z).floor() * z;
-    if h < z && w >= 2.0 * z {
-        let y = k(q.y0, q.y1);
-        Some(Rect::new(q.x0, y, q.x1, y + z))
-    } else if w < z && h >= 2.0 * z {
-        let x = k(q.x0, q.x1);
-        Some(Rect::new(x, q.y0, x + z, q.y1))
-    } else {
-        None
-    }
-}
-/// Hasta cuántos pasos se miran uno a uno para buscar rayas.
-const RAYAS: usize = 4096;
-impl Tz<'_> {
-    /// Un relleno que lleva rayas, ya en el dispositivo y con ellas ajustadas. `m` lleva rectángulos derechos a rectángulos derechos.
-    pub fn con_rayas(&self, m: &M, z: f64) -> Option<Path> {
-        if self.ops.len() > RAYAS || self.ops.len() < 4 {
-            return None;
-        }
-        let mut o: Option<Path> = None;
-        let mut a = (0, 0);
-        while a.0 < self.ops.len() {
-            let b = self.sub(a.0, a.1);
-            let t = self.trozo(a, b);
-            if let Some(q) = t.como_rect().and_then(|q| raya(&q.con(m), z)) {
-                let o = o.get_or_insert_with(|| self.trozo((0, 0), a).copia(m));
-                // en el mismo sentido en que estaba
-                let g = |i: usize| m.ap(t.p[i].0, t.p[i].1);
-                let (p0, p1, p2) = (g(0), g(1), g(2));
-                let mut r = Path::rect(&q);
-                if (p1.0 - p0.0) * (p2.1 - p1.1) - (p1.1 - p0.1) * (p2.0 - p1.0) < 0.0 {
-                    r.p.reverse();
-                }
-                o.junta(&r, &M::ID);
-            } else if let Some(o) = &mut o {
-                o.junta(&t.copia(m), &M::ID);
-            }
-            a = b;
-        }
-        o
-    }
-    fn copia(&self, m: &M) -> Path {
-        Path { ops: self.ops.to_vec(), p: self.p.iter().map(|p| m.ap(p.0, p.1)).collect() }
-    }
-    /// Un trazo fino hecho solo de tramos derechos, en el dispositivo y llevado al centro de los píxeles.
-    pub fn al_centro(&self, m: &M, z: f64) -> Option<Path> {
-        if self.ops.len() > RAYAS || self.ops.contains(&CURVA) {
-            return None;
-        }
-        let mut o = self.copia(m);
-        let c = |v: f64| ((v / z).floor() + 0.5) * z;
-        let mut a = (0, 0);
-        while a.0 < self.ops.len() {
-            let b = self.sub(a.0, a.1);
-            let v = self.trozo(a, b).copia(m).p;
-            let n = v.len();
-            let w = &mut o.p[a.1..b.1];
-            let vuelta = self.ops[b.0 - 1] == CIERRA;
-            for i in 0..if vuelta { n } else { n - 1 } {
-                let j = (i + 1) % n;
-                let (dx, dy) = ((v[i].0 - v[j].0).abs(), (v[i].1 - v[j].1).abs());
-                if dy <= 1e-3 * z {
-                    let y = c((v[i].1 + v[j].1) * 0.5);
-                    (w[i].1, w[j].1) = (y, y);
-                }
-                if dx <= 1e-3 * z {
-                    let x = c((v[i].0 + v[j].0) * 0.5);
-                    (w[i].0, w[j].0) = (x, x);
-                } else if dy > 1e-3 * z {
-                    return None;
-                }
-            }
-            a = b;
-        }
-        Some(o)
-    }
-}
-
-/// Los puntos de una cúbica después del primero.
-#[inline]
-pub fn aplana(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), tol: f64, f: &mut impl FnMut((f64, f64))) {
-    let d1 = (p0.0 - 2.0 * p1.0 + p2.0).hypot(p0.1 - 2.0 * p1.1 + p2.1);
-    let d2 = (p1.0 - 2.0 * p2.0 + p3.0).hypot(p1.1 - 2.0 * p2.1 + p3.1);
-    let n = (0.75 * d1.max(d2) / tol).sqrt().ceil();
-    if !(n > 1.0) {
-        f(p3);
-        return;
-    }
-    let n = n.min(512.0) as usize;
-    let h = 1.0 / n as f64;
-    // diferencias hacia delante
-    let c = (3.0 * (p1.0 - p0.0), 3.0 * (p1.1 - p0.1));
-    let b = (3.0 * (p2.0 - 2.0 * p1.0 + p0.0), 3.0 * (p2.1 - 2.0 * p1.1 + p0.1));
-    let a = (p3.0 - p0.0 - c.0 - b.0, p3.1 - p0.1 - c.1 - b.1);
-    for i in 1..n {
-        let t = i as f64 * h;
-        f((((a.0 * t + b.0) * t + c.0) * t + p0.0, ((a.1 * t + b.1) * t + c.1) * t + p0.1));
-    }
-    f(p3);
-}
-
-/// Un segmento listo para rellenar.
-#[derive(Clone, Copy, Debug)]
-pub struct Seg {
-    pub x0: f64,
-    pub y0: f64,
-    pub x1: f64,
-    pub y1: f64,
-    /// Cuántas veces está.
-    pub n: i32,
-}
-
-/// Recoge segmentos y descarta los que no pueden tocar `r`.
-pub struct Aristas {
-    pub v: Vec<Seg>,
-    pub r: Rect,
-    pub caja: Rect,
-    /// En trazados con millones de puntos, los últimos vistos: los que se repiten se apuntan una sola vez.
-    vistos: Vec<Seg>,
-    /// Donde se pintan directamente las piezas de un trazo que tiene muchísimas.
-    pub tapado: Option<Tapado>,
-    /// La memoria para lo anterior.
-    pub hueco: Vec<u64>,
-}
-impl Aristas {
-    pub fn new(r: Rect) -> Self {
-        Aristas { v: vec![], r, caja: Rect::NADA, vistos: vec![], tapado: None, hueco: vec![] }
-    }
-    #[inline(always)]
-    pub fn seg(&mut self, a: (f64, f64), b: (f64, f64)) {
-        let r = &self.r;
-        // los de la izquierda cuentan para saber si se está dentro; los demás de fuera, no
-        if a.1 == b.1 || (a.1 <= r.y0 && b.1 <= r.y0) || (a.1 >= r.y1 && b.1 >= r.y1) || (a.0 >= r.x1 && b.0 >= r.x1) {
-            return;
-        }
-        if !((a.0 + a.1 + b.0 + b.1).is_finite()) {
-            return;
-        }
-        let (mut a, mut b) = (a, b);
-        // recorte vertical, para no perder precisión con coordenadas enormes
-        if a.1.min(b.1) < r.y0 - 4.0 || a.1.max(b.1) > r.y1 + 4.0 {
-            let k = (b.0 - a.0) / (b.1 - a.1);
-            let c = |p: (f64, f64)| {
-                let y = p.1.clamp(r.y0 - 1.0, r.y1 + 1.0);
-                if y == p.1 {
-                    p
-                } else {
-                    (a.0 + (y - a.1) * k, y)
-                }
-            };
-            let (p, q) = (c(a), c(b));
-            a = p;
-            b = q;
-        }
-        self.caja.mas(a.0, a.1);
-        self.caja.mas(b.0, b.1);
-        let s = Seg { x0: a.0, y0: a.1, x1: b.0, y1: b.1, n: 1 };
-        if self.vistos.is_empty() {
-            self.v.push(s);
-        } else {
-            self.repetido(s);
-        }
-    }
-    #[inline(never)]
-    fn repetido(&mut self, s: Seg) {
-        let mut h = 0u64;
-        for x in [s.x0, s.y0, s.x1, s.y1] {
-            h = (h.rotate_left(23) ^ x.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-        let o = &mut self.vistos[(h >> 48) as usize];
-        if o.n != 0 && (o.x0, o.y0, o.x1, o.y1) == (s.x0, s.y0, s.x1, s.y1) {
-            o.n += 1;
-            return;
-        }
-        let v = std::mem::replace(o, s);
-        if v.n != 0 {
-            self.v.push(v);
-        }
-    }
-    pub fn poli(&mut self, p: &[(f64, f64)]) {
-        if p.len() < 2 {
-            return;
-        }
-        for w in p.windows(2) {
-            self.seg(w[0], w[1]);
-        }
-        self.seg(p[p.len() - 1], p[0]);
-    }
-    /// Un polígono de un trazo, siempre girando en el mismo sentido.
-    fn convexo(&mut self, p: &[(f64, f64)]) {
-        let mut a = 0.0;
-        let o = p[0];
-        for w in p.windows(2) {
-            a += (w[0].0 - o.0) * (w[1].1 - o.1) - (w[1].0 - o.0) * (w[0].1 - o.1);
-        }
-        if a >= 0.0 {
-            for w in p.windows(2) {
-                self.seg(w[0], w[1]);
-            }
-            self.seg(p[p.len() - 1], o);
-        } else {
-            for w in p.windows(2) {
-                self.seg(w[1], w[0]);
-            }
-            self.seg(o, p[p.len() - 1]);
-        }
-    }
-    pub fn relleno(&mut self, p: Tz, m: &M, tol: f64) {
-        if p.ops.len() > 1 << 20 {
-            self.vistos = vec![Seg { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, n: 0 }; 1 << 16];
-            self.relleno_visible(p, m, tol);
-            for s in std::mem::take(&mut self.vistos) {
-                if s.n != 0 {
-                    self.v.push(s);
-                }
-            }
-        } else {
-            self.relleno_visible(p, m, tol);
-        }
-    }
-    fn relleno_visible(&mut self, p: Tz, m: &M, tol: f64) {
-        // lo cerrado que no toca la caja no cambia nada, ni siquiera lo de la izquierda
-        let vis = self.r.crece(1.0);
-        p.visibles(m, &vis, |t| self.relleno_(t, m, tol));
-    }
-    fn relleno_(&mut self, p: Tz, m: &M, tol: f64) {
-        let mut i = 0;
-        let mut ini = (0.0, 0.0);
-        let mut u = (0.0, 0.0);
-        for &o in p.ops {
-            match o {
-                MUEVE => {
-                    self.seg(u, ini);
-                    ini = m.ap(p.p[i].0, p.p[i].1);
-                    u = ini;
-                    i += 1;
-                }
-                LINEA => {
-                    let q = m.ap(p.p[i].0, p.p[i].1);
-                    i += 1;
-                    self.seg(u, q);
-                    u = q;
-                }
-                CURVA => {
-                    let [a, b, c] = [p.p[i], p.p[i + 1], p.p[i + 2]].map(|p| m.ap(p.0, p.1));
-                    i += 3;
-                    let r = &self.r;
-                    let (y0, y1) = (u.1.min(a.1).min(b.1).min(c.1), u.1.max(a.1).max(b.1).max(c.1));
-                    if y1 <= r.y0 || y0 >= r.y1 || u.0.min(a.0).min(b.0).min(c.0) >= r.x1 {
-                        u = c;
-                        continue;
-                    }
-                    if u.0.max(a.0).max(b.0).max(c.0) <= r.x0 {
-                        // toda a la izquierda: solo importa de qué altura a qué altura va
-                        self.seg(u, c);
-                        u = c;
-                        continue;
-                    }
-                    let mut v = u;
-                    aplana(u, a, b, c, tol, &mut |q| {
-                        self.seg(v, q);
-                        v = q;
-                    });
-                    u = c;
-                }
-                _ => {
-                    self.seg(u, ini);
-                    u = ini;
-                }
-            }
-        }
-        self.seg(u, ini);
-    }
-}
+//! De una línea con grosor a la figura que ocupa: remates, uniones y guiones.
+use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trazo {
@@ -538,6 +12,7 @@ pub struct Trazo {
     /// Es el borde de una letra.
     pub letra: bool,
 }
+
 impl Default for Trazo {
     fn default() -> Self {
         Trazo { ancho: 1.0, remate: 0, union: 0, inglete: 10.0, guion: vec![], fase: 0.0, letra: false }
@@ -846,11 +321,13 @@ fn largo(x: f64, y: f64) -> f64 {
     let q = x * x + y * y;
     if q > 1e-200 && q < 1e200 { q.sqrt() } else { x.hypot(y) }
 }
+
 /// `f64::min` y `f64::max` se cuidan de los NaN, y eso cuesta.
 #[inline(always)]
 fn menor(a: f64, b: f64) -> f64 {
     if b < a { b } else { a }
 }
+
 #[inline(always)]
 fn mayor(a: f64, b: f64) -> f64 {
     if b > a { b } else { a }
@@ -862,9 +339,10 @@ pub struct Tapado {
     pub r: IRect,
     pub d: Vec<u64>,
 }
+
 impl Tapado {
     pub const LINEAS: usize = 8;
-    fn new(r: IRect, mut d: Vec<u64>) -> Self {
+    pub(super) fn new(r: IRect, mut d: Vec<u64>) -> Self {
         d.clear();
         d.resize(r.area() * Self::LINEAS, 0);
         Tapado { r, d }
@@ -958,6 +436,7 @@ struct Trazador<'a, 'b> {
     m: Memoria,
 }
 type P = (f64, f64);
+
 /// Listas que se vuelven a usar de un subtrazado a otro.
 #[derive(Default)]
 struct Memoria {
@@ -968,6 +447,7 @@ struct Memoria {
     izq: Vec<P>,
     der: Vec<P>,
 }
+
 impl Trazador<'_, '_> {
     fn pon(&mut self, v: &mut [P]) {
         if !self.id {
@@ -1182,8 +662,4 @@ pub fn caja_trazo(p: &Rect, t: &Trazo, m: &M) -> Rect {
     let (s, _) = m.estira();
     let k = if t.union == 0 { t.inglete.max(1.5) } else { 1.5 };
     p.crece(t.ancho.abs() * s * k / 2.0 + 1.0)
-}
-
-pub fn irect_de(r: &IRect) -> Rect {
-    r.f()
 }

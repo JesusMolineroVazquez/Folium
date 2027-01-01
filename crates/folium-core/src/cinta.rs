@@ -246,7 +246,7 @@ fn traza_con(k: &[u8], h: &mut Hecho, pend: usize, traza: &mut Option<(usize, (f
 
 /// ¿Compensa? Lo que ocupan los contenidos sin descomprimir.
 pub fn compensa(doc: &Doc, v: &[Arc<Stream>]) -> bool {
-    crate::hilos() > 1 && v.iter().map(|s| doc.crudo(s).len()).sum::<usize>() >= MINIMO
+    crate::freno::hilos() > 1 && v.iter().map(|s| doc.crudo(s).len()).sum::<usize>() >= MINIMO
 }
 
 /// Los contenidos seguidos, separados por un salto de línea y cortados en bloques. Para cuando `f` dice que no quiere más.
@@ -359,7 +359,7 @@ impl Drop for Aviso<'_> {
 impl Cinta {
     /// Pone a trabajar los hilos y llama a `f`, que va pidiendo los bloques.
     pub fn con<R>(doc: &Doc, v: &[Arc<Stream>], f: impl FnOnce(&Cinta) -> R) -> R {
-        let c = Cinta { e: Mutex::default(), cv: Condvar::new(), hilos: (crate::hilos() - 1).clamp(1, 6) };
+        let c = Cinta { e: Mutex::default(), cv: Condvar::new(), hilos: (crate::freno::hilos() - 1).clamp(1, 6) };
         std::thread::scope(|s| {
             s.spawn(|| {
                 let _a = Aviso(&c);

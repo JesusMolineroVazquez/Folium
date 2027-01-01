@@ -491,24 +491,4 @@ impl TrueType {
             ini = fin + 1;
         }
     }
-    /// Los nombres con los que la fuente se da a conocer.
-    pub fn nombre_familia(&self) -> Vec<String> {
-        let t = self.t(b"name");
-        let base = u16_(t, 4);
-        let mut r = vec![];
-        for i in 0..u16_(t, 2) {
-            let p = 6 + 12 * i;
-            if !matches!(u16_(t, p + 6), 1 | 4 | 6) {
-                continue;
-            }
-            let (l, o) = (u16_(t, p + 8), base + u16_(t, p + 10));
-            let Some(s) = t.get(o..o + l) else { continue };
-            r.push(if u16_(t, p) == 1 {
-                String::from_utf8_lossy(s).into_owned()
-            } else {
-                String::from_utf16_lossy(&s.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>())
-            });
-        }
-        r
-    }
 }

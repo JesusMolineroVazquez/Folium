@@ -203,6 +203,7 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     pub fn CreateCompatibleDC(d: H) -> H;
+    pub fn DeleteDC(d: H) -> i32;
     pub fn CreateDIBSection(d: H, b: *const BITMAPINFO, u: u32, p: *mut *mut c_void, s: H, o: u32) -> H;
     pub fn SelectObject(d: H, o: H) -> H;
     pub fn DeleteObject(o: H) -> i32;
@@ -246,3 +247,77 @@ pub fn quiza(dll: &str, n: &str) -> Option<*const c_void> {
     let p = unsafe { GetProcAddress(GetModuleHandleW(ancho(dll).as_ptr()), n.as_ptr()) };
     (!p.is_null()).then_some(p)
 }
+
+// ---- mensajes ----
+
+pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_SIZE: u32 = 0x0005;
+pub const WM_PAINT: u32 = 0x000F;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_QUIT: u32 = 0x0012;
+pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_SETCURSOR: u32 = 0x0020;
+pub const WM_SETFONT: u32 = 0x0030;
+pub const EM_SETSEL: u32 = 0x00B1;
+pub const EM_LIMITTEXT: u32 = 0x00C5;
+pub const WM_KEYDOWN: u32 = 0x0100;
+/// Ha cambiado lo escrito en un campo: viene en un `WM_COMMAND`.
+pub const EN_CHANGE: usize = 0x0300;
+pub const WM_CHAR: u32 = 0x0102;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_TIMER: u32 = 0x0113;
+pub const WM_VSCROLL: u32 = 0x0115;
+pub const WM_GESTURE: u32 = 0x0119;
+pub const WM_CTLCOLOREDIT: u32 = 0x0133;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_MBUTTONDOWN: u32 = 0x0207;
+pub const WM_MBUTTONUP: u32 = 0x0208;
+pub const WM_MOUSEWHEEL: u32 = 0x020A;
+pub const WM_MOUSEHWHEEL: u32 = 0x020E;
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
+pub const WM_DROPFILES: u32 = 0x0233;
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+pub const WM_DPICHANGED: u32 = 0x02E0;
+
+// ---- teclas ----
+
+pub const VK_RETURN: usize = 0x0D;
+pub const VK_SHIFT: usize = 0x10;
+pub const VK_CONTROL: usize = 0x11;
+pub const VK_ESCAPE: usize = 0x1B;
+pub const VK_SPACE: usize = 0x20;
+pub const VK_PRIOR: usize = 0x21;
+pub const VK_NEXT: usize = 0x22;
+pub const VK_END: usize = 0x23;
+pub const VK_HOME: usize = 0x24;
+pub const VK_LEFT: usize = 0x25;
+pub const VK_UP: usize = 0x26;
+pub const VK_RIGHT: usize = 0x27;
+pub const VK_DOWN: usize = 0x28;
+pub const VK_INSERT: usize = 0x2D;
+pub const VK_NUMPAD0: usize = 0x60;
+pub const VK_ADD: usize = 0x6B;
+pub const VK_SUBTRACT: usize = 0x6D;
+pub const VK_F1: usize = 0x70;
+pub const VK_F3: usize = 0x72;
+pub const VK_F11: usize = 0x7A;
+pub const VK_F12: usize = 0x7B;
+pub const VK_OEM_PLUS: usize = 0xBB;
+pub const VK_OEM_MINUS: usize = 0xBD;
+pub const VK_0: usize = b'0' as usize;
+pub const VK_1: usize = b'1' as usize;
+pub const VK_2: usize = b'2' as usize;
+pub const VK_A: usize = b'A' as usize;
+pub const VK_C: usize = b'C' as usize;
+pub const VK_F: usize = b'F' as usize;
+pub const VK_G: usize = b'G' as usize;
+pub const VK_N: usize = b'N' as usize;
+pub const VK_O: usize = b'O' as usize;
+pub const VK_W: usize = b'W' as usize;
+pub const VK_NUMPAD1: usize = 0x61;
+pub const VK_NUMPAD2: usize = 0x62;

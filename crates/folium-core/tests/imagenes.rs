@@ -1,8 +1,7 @@
 //! Imágenes que dependen de dónde se dibujan, en documentos hechos aquí mismo.
 use folium_core::data::abrir;
 use folium_core::doc::Doc;
-use folium_core::hoja::Hoja;
-use folium_core::render::Formato;
+use folium_core::hoja::{Formato, Hoja};
 
 fn abre(nombre: &str, objetos: &[&str]) -> Doc {
     let mut d = String::from("%PDF-1.4\n");

@@ -11,7 +11,7 @@ pub enum Cs {
     Gris,
     Rgb,
     Cmyk,
-    CalGris { blanco: [f64; 3], g: f64 },
+    CalGris { g: f64 },
     CalRgb { blanco: [f64; 3], g: [f64; 3], m: [f64; 9] },
     Lab { blanco: [f64; 3], rango: [f64; 4] },
     Icc { n: usize, perfil: Perfil, alt: Arc<Cs>, rango: Vec<(f64, f64)> },
@@ -431,7 +431,7 @@ impl Cs {
             b"CalGray" => {
                 let d = doc.resolve(&g(1));
                 let d = d.as_dict()?;
-                Cs::CalGris { blanco: blanco(d), g: doc.at(d, "Gamma").num().unwrap_or(1.0) }
+                Cs::CalGris { g: doc.at(d, "Gamma").num().unwrap_or(1.0) }
             }
             b"CalRGB" => {
                 let d = doc.resolve(&g(1));

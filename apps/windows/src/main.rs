@@ -3,7 +3,16 @@
 
 #[cfg(windows)]
 mod api;
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
 mod barra;
+#[cfg(windows)]
+mod lienzo;
+#[cfg(windows)]
+mod ordenes;
+#[cfg(windows)]
+mod portapapeles;
 #[cfg(windows)]
 mod pregunta;
 #[cfg(windows)]

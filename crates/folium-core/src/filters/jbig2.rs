@@ -387,7 +387,8 @@ fn generica(m: &mut Mq, cx: &mut [Cx], g: &Generica, salta: Option<&Bm>) -> R<Bm
             f.rotate_left(1);
             let [r2, r1, r0] = &mut f;
             r0.fill(0);
-            let (mut a, mut c, mut d) = (0usize, 0usize, 0usize);
+            let (mut a, mut c) = (0usize, 0usize);
+            let mut d: usize;
             match g.plantilla {
                 0 => {
                     // y-2: x-2..x+2 (5 bits); y-1: x-3..x+3 (7 bits); y: x-4..x-1

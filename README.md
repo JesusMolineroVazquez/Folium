@@ -9,6 +9,8 @@ Lector de PDF para Windows y Android con motor propio, escrito en Rust y sin dep
 - **`apps/windows`**: la aplicación de Windows, un solo `Folium.exe`.
 - **`apps/android`**: la aplicación de Android, en Kotlin. El motor escribe directamente en los bitmaps, fuera del hilo de la interfaz.
 
+Qué hace cada pieza y dónde encaja lo que falta: [ESTRUCTURA.md](ESTRUCTURA.md).
+
 ## Compilar
 
 Motor y línea de órdenes, en cualquier sistema con Rust:
@@ -31,6 +33,7 @@ Se firma con la clave que digan `FOLIUM_LLAVERO` (el fichero) y `FOLIUM_CLAVE` (
 ## Medir
 
 `herramientas/mide.py` pasa las pruebas de [PDF Arena](https://github.com/devruso-php-caca/pdf-arena) con sus mismos criterios.
+`herramientas/compara.py` compara byte a byte lo que dibujan dos compilaciones.
 Los números de ahora y lo que falta están en [ESTADO.md](ESTADO.md).
 
 ## Licencias

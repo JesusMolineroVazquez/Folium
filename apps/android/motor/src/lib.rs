@@ -5,7 +5,7 @@
 mod jni;
 
 use folium_core::freno::{self, Contador};
-use folium_core::render::Formato;
+use folium_core::hoja::Formato;
 use folium_core::texto::Texto;
 use folium_visor::busca::{Busqueda, Vez};
 use folium_visor::libro::{Fallo, Libro};

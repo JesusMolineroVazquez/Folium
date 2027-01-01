@@ -22,7 +22,7 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
   cuarto de la memoria del teléfono, entre 512 MB y 2 GB; y menos puntos por píxel en los grupos con fusiones muy anidados. En los
   2113 PDFs normales que se abren, el dibujo es idéntico con topes y sin ellos, también ampliado. El fractal pasa de 35 a 1,7 s
   y de 683 a 146 MB. Al dejar de verse un documento se para lo que se estuviera dibujando: no hacerlo era lo que ahogaba el teléfono.
-- En Windows, solo menos puntos por píxel en esos mismos grupos (`PUNTOS`, en `ventana.rs`): al ampliar el fractal se ve nítido en
+- En Windows, solo menos puntos por píxel en esos mismos grupos (`PUNTOS`, en `ventana.rs` de la aplicación): al ampliar el fractal se ve nítido en
   3 a 5 s y antes tardaba de 79 a 164. La línea de órdenes, que es la que se mide, no lleva topes.
 - App de Windows, probada en Wine. App de Android, probada en un emulador sin aceleración (Android 11).
 
@@ -38,3 +38,5 @@ faltan los documentos que PDF Arena no enseña.
    lectura (casi todo, poner en la lista 15 millones de letras y 20 de puntos) y 1,3 de dibujo (los rectángulos del último nivel).
 5. En Android, al llegar a la fase de interfaz: los hilos de dibujo ahora se reutilizan (`pool.rs`) y se quedan con la prioridad de
    quien los creó, así que los de la búsqueda (más baja) y los de las teselas se pueden mezclar. Comprobarlo en el teléfono.
+6. En Android, al volver a hacer la aplicación: el motor se ha reordenado por dentro. Su parte en Rust compila, pero no se ha
+   probado en un teléfono.

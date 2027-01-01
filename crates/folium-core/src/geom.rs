@@ -76,10 +76,6 @@ impl M {
     pub fn esc(x: f64, y: f64) -> M {
         M::new(x, 0.0, 0.0, y, 0.0, 0.0)
     }
-    /// Factor medio de escala.
-    pub fn escala(&self) -> f64 {
-        self.det().abs().sqrt()
-    }
     /// El mayor y el menor estiramiento.
     pub fn estira(&self) -> (f64, f64) {
         let s = self.a * self.a + self.b * self.b + self.c * self.c + self.d * self.d;

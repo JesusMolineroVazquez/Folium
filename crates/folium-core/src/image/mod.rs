@@ -2,9 +2,13 @@
 use crate::color::Cs;
 use crate::doc::Doc;
 use crate::filters::flate::{Estado, Inflater};
-use crate::filters::{self, ccitt, dct, jbig2, jpx, Params};
+use crate::filters::{self, Params, ccitt, dct, jbig2, jpx};
 use crate::obj::{Obj, Stream};
 use std::sync::{Arc, Mutex};
+
+mod salida;
+
+use salida::Salida;
 
 /// Un plano de 8 bits.
 #[derive(Debug, Default)]
@@ -69,7 +73,7 @@ fn promedia(w: usize, h: usize, n: usize, px: &[u8], kx: usize, ky: usize) -> (u
     if w * h == 0 {
         return (w2, h2, o);
     }
-    let bloque = h2.div_ceil(if w * h > 1 << 20 { crate::hilos() } else { 1 });
+    let bloque = h2.div_ceil(if w * h > 1 << 20 { crate::freno::hilos() } else { 1 });
     std::thread::scope(|s| {
         for (b, o) in o.chunks_mut(bloque * w2 * n).enumerate() {
             let mut corre = move || {
@@ -184,10 +188,6 @@ impl Ref {
     /// ¿Trae máscara blanda? Entonces la del estado gráfico no cuenta (11.6.5.3).
     pub fn manda_la_suya(&self) -> bool {
         self.smask_dentro || self.s.dict.has("SMask") && self.smask.is_some()
-    }
-    /// ¿Lleva opacidad propia?
-    pub fn con_alfa(&self) -> bool {
-        self.smask.is_some() || self.mascara.is_some() || self.clave.is_some() || self.smask_dentro
     }
     /// Los píxeles, sabiendo que se va a ver a unos `tw`×`th`, y si derecha o girada.
     pub fn carga(&self, doc: &Doc, tw: f64, th: f64, recta: bool) -> Arc<Imagen> {
@@ -483,280 +483,3 @@ fn por_filas(d: &[u8], p: &Params, fila: usize, h: usize, mut f: impl FnMut(&[u8
         y += 1;
     }
 }
-
-/// Cómo se pasa de muestras a color.
-enum Conv {
-    /// Ya están en gris o RGB de 8 bits.
-    Igual,
-    /// Un componente: tabla.
-    Tabla(Box<[[u8; 3]; 256]>),
-    /// Cada componente por su tabla (RGB con `Decode`).
-    PorCanal(Vec<[u8; 256]>),
-    General(Vec<[f32; 256]>),
-}
-struct Salida<'a> {
-    w: usize,
-    h: usize,
-    red: (usize, usize),
-    r: &'a Ref,
-    cs: &'a Cs,
-    nc: usize,
-    bpc: usize,
-    conv: Conv,
-    /// Componentes que salen.
-    n: usize,
-    sw: usize,
-    sh: usize,
-    y: usize,
-    suma: Vec<u32>,
-    suma_a: Vec<u32>,
-    px: Vec<u8>,
-    alfa: Vec<u8>,
-    tmp: Vec<u8>,
-    tmp_a: Vec<u8>,
-    muestras: Vec<u8>,
-    memo: Memo,
-}
-impl<'a> Salida<'a> {
-    fn new(w: usize, h: usize, red: (usize, usize), r: &'a Ref, cs: &'a Cs, nc: usize, bpc: usize) -> Self {
-        let maxv = if bpc >= 8 { 255.0 } else { ((1usize << bpc) - 1) as f64 };
-        let def = cs.decode_defecto(bpc.min(8));
-        let dec: Vec<(f64, f64)> = match &r.decode {
-            Some(d) if d.len() >= 2 * nc => (0..nc).map(|i| (d[2 * i], d[2 * i + 1])).collect(),
-            _ => (0..nc).map(|i| def.get(i).copied().unwrap_or((0.0, 1.0))).collect(),
-        };
-        let val = |i: usize, v: usize| dec[i].0 + (v as f64).min(maxv) * (dec[i].1 - dec[i].0) / maxv;
-        let b8 = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u8;
-        let (conv, n);
-        if r.plantilla {
-            let inv = dec[0].0 > dec[0].1;
-            conv = Conv::Tabla(Box::new(std::array::from_fn(|v| if (v & 1 == 0) != inv { [255; 3] } else { [0; 3] })));
-            n = 1;
-        } else if nc == 1 {
-            let t: Box<[[u8; 3]; 256]> = Box::new(std::array::from_fn(|v| cs.rgb(&[val(0, v)]).map(b8)));
-            n = if t.iter().all(|c| c[0] == c[1] && c[1] == c[2]) { 1 } else { 3 };
-            conv = if n == 1 && bpc >= 8 && t.iter().enumerate().all(|(i, c)| c[0] as usize == i) { Conv::Igual } else { Conv::Tabla(t) };
-        } else {
-            n = 3;
-            let normal = bpc >= 8 && dec.iter().all(|d| *d == (0.0, 1.0));
-            conv = if cs.directo() == Some(3) {
-                if normal {
-                    Conv::Igual
-                } else {
-                    Conv::PorCanal((0..3).map(|i| std::array::from_fn(|v| b8(val(i, v) as f32))).collect())
-                }
-            } else {
-                Conv::General((0..nc).map(|i| std::array::from_fn(|v| val(i, v) as f32)).collect())
-            };
-        }
-        let (sw, sh) = (w.div_ceil(red.0), h.div_ceil(red.1));
-        let hay_a = r.clave.is_some();
-        Salida {
-            w,
-            h,
-            red,
-            r,
-            cs,
-            nc,
-            bpc,
-            conv,
-            n,
-            sw,
-            sh,
-            y: 0,
-            suma: vec![0; if red == (1, 1) { 0 } else { sw * n }],
-            suma_a: vec![0; if red == (1, 1) || !hay_a { 0 } else { sw }],
-            px: vec![],
-            alfa: vec![],
-            tmp: vec![],
-            tmp_a: vec![],
-            muestras: vec![],
-            memo: Memo::default(),
-        }
-    }
-    /// Una fila, de bytes a color.
-    fn convierte(&self, f: &[u8], muestras: &mut Vec<u8>, o: &mut [u8], a: Option<&mut [u8]>, memo: &mut Memo) {
-        let (w, nc) = (self.w, self.nc);
-        let falta = if self.r.plantilla { 0xFF } else { 0 };
-        let total = w * nc;
-        // muestras de un byte
-        let m: &[u8] = if self.bpc == 8 && f.len() >= total {
-            &f[..total]
-        } else {
-            muestras.clear();
-            muestras.resize(total, if self.bpc < 8 { falta & ((1 << self.bpc) - 1) } else { falta });
-            match self.bpc {
-                8 => muestras[..f.len().min(total)].copy_from_slice(&f[..f.len().min(total)]),
-                16 => {
-                    for (d, s) in muestras.iter_mut().zip(f.chunks_exact(2)) {
-                        *d = s[0];
-                    }
-                }
-                1 => {
-                    for (d, s) in muestras.chunks_mut(8).zip(f) {
-                        for (i, d) in d.iter_mut().enumerate() {
-                            *d = s >> (7 - i) & 1;
-                        }
-                    }
-                }
-                b => {
-                    let k = 8 / b;
-                    for (d, s) in muestras.chunks_mut(k).zip(f) {
-                        for (i, d) in d.iter_mut().enumerate() {
-                            *d = s >> (8 - b * (i + 1)) & ((1 << b) - 1) as u8;
-                        }
-                    }
-                }
-            }
-            muestras
-        };
-        match &self.conv {
-            Conv::Igual => o.copy_from_slice(m),
-            Conv::Tabla(t) => {
-                if self.n == 1 {
-                    for (d, s) in o.iter_mut().zip(m) {
-                        *d = t[*s as usize][0];
-                    }
-                } else {
-                    for (d, s) in o.chunks_exact_mut(3).zip(m) {
-                        d.copy_from_slice(&t[*s as usize]);
-                    }
-                }
-            }
-            Conv::PorCanal(t) => {
-                for (d, s) in o.chunks_exact_mut(3).zip(m.chunks_exact(3)) {
-                    for i in 0..3 {
-                        d[i] = t[i][s[i] as usize];
-                    }
-                }
-            }
-            Conv::General(t) => {
-                let mut v = vec![0f64; nc];
-                memo.0.resize(4096, (0, [0; 3]));
-                for (d, s) in o.chunks_exact_mut(3).zip(m.chunks_exact(nc)) {
-                    let mut calc = || {
-                        for i in 0..nc {
-                            v[i] = t[i][s[i] as usize] as f64;
-                        }
-                        self.cs.rgb(&v).map(|x| (x * 255.0).round().clamp(0.0, 255.0) as u8)
-                    };
-                    let c = if nc <= 4 {
-                        let k = s.iter().fold(0u32, |a, b| a << 8 | *b as u32);
-                        let i = (k.wrapping_mul(0x9E37_79B1) >> 20) as usize;
-                        let e = &mut memo.0[i];
-                        if e.0 != k as u64 + 1 {
-                            *e = (k as u64 + 1, calc());
-                        }
-                        e.1
-                    } else {
-                        calc()
-                    };
-                    d.copy_from_slice(&c);
-                }
-            }
-        }
-        if let (Some(a), Some(k)) = (a, &self.r.clave) {
-            let corre = if self.bpc == 16 { 8 } else { 0 };
-            for (a, s) in a.iter_mut().zip(m.chunks_exact(nc)) {
-                let tapa = k.len() >= 2 * nc && (0..nc).all(|i| (s[i] as i64) >= k[2 * i] >> corre && (s[i] as i64) <= k[2 * i + 1] >> corre);
-                *a = if tapa { 0 } else { 255 };
-            }
-        }
-    }
-    /// Todas las filas a la vez, sin reducir.
-    fn todo(self, d: &[u8], paso: usize) -> (Imagen, Option<Plano>) {
-        let (w, h, n) = (self.w, self.h, self.n);
-        let con_a = self.r.clave.is_some();
-        let mut px = vec![0u8; w * h * n];
-        let mut al = vec![0u8; if con_a { w * h } else { 0 }];
-        if w * h > 0 {
-            let hilos = if w * h > 100_000 { crate::hilos() } else { 1 };
-            let bloque = h.div_ceil(hilos).max(1);
-            std::thread::scope(|s| {
-                let mut al = &mut al[..];
-                for (i, o) in px.chunks_mut(bloque * w * n).enumerate() {
-                    let k = if con_a { o.len() / n } else { 0 };
-                    let (a, r) = std::mem::take(&mut al).split_at_mut(k);
-                    al = r;
-                    let yo = &self;
-                    let mut corre = move || {
-                        let mut memo = Memo::default();
-                        let mut ms = vec![];
-                        for (j, o) in o.chunks_mut(w * n).enumerate() {
-                            let f = d.get((i * bloque + j) * paso..).unwrap_or(&[]);
-                            let a = if con_a { Some(&mut a[j * w..(j + 1) * w]) } else { None };
-                            yo.convierte(&f[..f.len().min(paso)], &mut ms, o, a, &mut memo);
-                        }
-                    };
-                    if hilos == 1 {
-                        corre()
-                    } else {
-                        s.spawn(corre);
-                    }
-                }
-            });
-        }
-        (Imagen { w, h, n, px, alfa: None, red: (1, 1), ..Default::default() }, con_a.then_some(Plano::new(w, h, al)))
-    }
-    /// Añade una fila, promediando con sus vecinas.
-    fn fila(&mut self, f: &[u8]) {
-        if self.y >= self.h {
-            return;
-        }
-        let (w, n) = (self.w, self.n);
-        let mut o = std::mem::take(&mut self.tmp);
-        let mut a = std::mem::take(&mut self.tmp_a);
-        let mut ms = std::mem::take(&mut self.muestras);
-        o.resize(w * n, 0);
-        let con_a = self.r.clave.is_some();
-        a.resize(if con_a { w } else { 0 }, 0);
-        let mut memo = std::mem::take(&mut self.memo);
-        self.convierte(f, &mut ms, &mut o, if con_a { Some(&mut a) } else { None }, &mut memo);
-        self.memo = memo;
-        let kx = self.red.0;
-        if n == 1 {
-            for (s, p) in self.suma.iter_mut().zip(o.chunks(kx)) {
-                *s += p.iter().map(|x| *x as u32).sum::<u32>();
-            }
-        } else {
-            for (s, p) in self.suma.chunks_exact_mut(3).zip(o.chunks(3 * kx)) {
-                let mut t = [0u32; 3];
-                for q in p.chunks_exact(3) {
-                    for i in 0..3 {
-                        t[i] += q[i] as u32;
-                    }
-                }
-                for i in 0..3 {
-                    s[i] += t[i];
-                }
-            }
-        }
-        for (s, p) in self.suma_a.iter_mut().zip(a.chunks(kx)) {
-            *s += p.iter().map(|x| *x as u32).sum::<u32>();
-        }
-        (self.tmp, self.tmp_a, self.muestras) = (o, a, ms);
-        self.y += 1;
-        if self.y % self.red.1 == 0 || self.y == self.h {
-            let filas = if self.y % self.red.1 == 0 { self.red.1 } else { self.y % self.red.1 };
-            let cols = |x: usize| kx.min(w - x * kx);
-            for x in 0..self.sw {
-                let k = (cols(x) * filas) as u32;
-                for i in 0..n {
-                    self.px.push(((self.suma[x * n + i] + k / 2) / k) as u8);
-                }
-                if con_a {
-                    self.alfa.push(((self.suma_a[x] + k / 2) / k) as u8);
-                }
-            }
-            self.suma.fill(0);
-            self.suma_a.fill(0);
-        }
-    }
-    fn fin(self) -> (Imagen, Option<Plano>) {
-        let a = self.r.clave.is_some().then(|| Plano::new(self.sw, self.sh, self.alfa));
-        (Imagen { w: self.sw, h: self.sh, n: self.n, px: self.px, alfa: None, red: self.red, ..Default::default() }, a)
-    }
-}
-/// Los últimos colores convertidos.
-#[derive(Default)]
-struct Memo(Vec<(u64, [u8; 3])>);

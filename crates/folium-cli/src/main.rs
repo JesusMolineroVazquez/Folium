@@ -2,8 +2,7 @@
 //!
 //! Dibuja cada página con el lado mayor a LADO_PX en `PREFIJO_pN.ppm` y cuenta por la salida estándar, en JSON, lo que tarda cada paso.
 use folium_core::doc::Doc;
-use folium_core::hoja::Hoja;
-use folium_core::render::Formato;
+use folium_core::hoja::{Formato, Hoja};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
@@ -35,7 +34,7 @@ fn a_salvo<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 fn texto(f: &str, paginas: &[String]) {
     let doc = a_salvo(|| {
         let d = folium_core::data::abrir(std::path::Path::new(f)).map_err(|e| e.to_string())?;
-        folium_core::hoja::con_pila(|| Doc::open(d, b""))
+        folium_core::hoja::con_pila(|| Doc::open(d, b"")).map_err(|e| e.to_string())
     });
     let doc = match doc {
         Ok(d) => d,
@@ -75,7 +74,7 @@ fn main() {
     let t = Instant::now();
     let doc = a_salvo(|| {
         let d = folium_core::data::abrir(std::path::Path::new(&a[1])).map_err(|e| e.to_string())?;
-        let d = folium_core::hoja::con_pila(|| Doc::open(d, b""))?;
+        let d = folium_core::hoja::con_pila(|| Doc::open(d, b"")).map_err(|e| e.to_string())?;
         let n = d.num_paginas();
         Ok((d, n))
     });

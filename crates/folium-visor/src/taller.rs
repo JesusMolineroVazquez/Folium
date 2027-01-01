@@ -1,6 +1,6 @@
 //! El taller dibuja teselas en su propio hilo, primero las que se ven, y las guarda.
 use crate::libro::Libro;
-use folium_core::render::Formato;
+use folium_core::hoja::Formato;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};

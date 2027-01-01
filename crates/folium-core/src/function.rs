@@ -167,22 +167,6 @@ impl Funcion {
         }
         Some(Funcion { dominio, rango, tipo, salidas })
     }
-    pub fn entradas(&self) -> usize {
-        match &self.tipo {
-            Tipo::Lista(f) => f.first().map_or(1, |f| f.entradas()),
-            Tipo::Identidad => 1,
-            Tipo::Misma(f) => f.entradas(),
-            _ => self.dominio.len(),
-        }
-    }
-    /// El programa PostScript, si es lo único que hay.
-    pub fn ps(&self) -> Option<(&Arc<Prog>, &[(f64, f64)], &[(f64, f64)])> {
-        match &self.tipo {
-            Tipo::Ps(p) => Some((p, &self.dominio, &self.rango)),
-            Tipo::Misma(f) => f.ps(),
-            _ => None,
-        }
-    }
     /// Muchos puntos a la vez, si se puede: `x`, los de cada entrada; `o`, `n` seguidos de cada salida.
     pub fn eval_lote(&self, x: &mut [Vec<f64>], n: usize, o: &mut [f64], mem: &mut crate::vm::Memoria) {
         match &self.tipo {
@@ -228,13 +212,6 @@ impl Funcion {
                     }
                 }
             }
-        }
-    }
-    pub fn partes(&self) -> Option<&[Arc<Funcion>]> {
-        match &self.tipo {
-            Tipo::Lista(f) => Some(f),
-            Tipo::Misma(f) => f.partes(),
-            _ => None,
         }
     }
     /// Si cada función solo da un valor, cuántas hay.

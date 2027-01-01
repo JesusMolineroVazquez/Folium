@@ -18,7 +18,7 @@ enum I {
     Bin(Op, bool, R, R, R),
     /// Con una constante a la derecha.
     BinK(Op, R, R, f64),
-    BinI(Op, bool, R, R, R),
+    BinI(Op, R, R, R),
     BinIK(Op, R, R, i32),
     NegI(R, R),
     AbsI(R, R),
@@ -618,7 +618,7 @@ impl Gen<'_> {
                 } else {
                     let rb = self.en_e(b);
                     let r = self.nuevo();
-                    self.ins.push(I::BinI(o, false, r, ra, rb));
+                    self.ins.push(I::BinI(o, r, ra, rb));
                     self.e.insert(i, r);
                 }
             }
@@ -804,7 +804,7 @@ fn lee(i: &I, f: &mut impl FnMut(R)) {
     match *i {
         I::Cte(..) | I::CteI(..) | I::Entrada(..) | I::Bucle(_) => {}
         I::Un(_, _, _, a) | I::BinK(_, _, a, _) | I::BinIK(_, _, a, _) | I::NegI(_, a) | I::AbsI(_, a) | I::ModK(_, a, _) | I::AI(_, a) | I::AD(_, a) | I::Copia(_, a) => f(a),
-        I::Bin(_, _, _, a, b) | I::BinI(_, _, _, a, b) | I::Ronda { a, b, .. } => {
+        I::Bin(_, _, _, a, b) | I::BinI(_, _, a, b) | I::Ronda { a, b, .. } => {
             f(a);
             f(b);
         }
@@ -823,7 +823,7 @@ fn cambia(i: &mut I, f: &mut impl FnMut(R) -> R, destino: &mut impl FnMut(R) -> 
             *a = f(*a);
             *d = destino(*d);
         }
-        I::Bin(_, _, d, a, b) | I::BinI(_, _, d, a, b) | I::Ronda { d, a, b, .. } => {
+        I::Bin(_, _, d, a, b) | I::BinI(_, d, a, b) | I::Ronda { d, a, b, .. } => {
             *a = f(*a);
             *b = f(*b);
             *d = destino(*d);
@@ -852,9 +852,9 @@ fn rondas(ins: Vec<I>, v: u32, sal: &[R]) -> Vec<I> {
     let mut o = Vec::with_capacity(ins.len());
     let mut i = 0;
     while i < ins.len() {
-        if let [p, I::BinIK(Op::Add, d1, a1, c), I::BinI(op @ (Op::Add | Op::Xor), _, d2, x, y), f, ..] = ins[i..] {
+        if let [p, I::BinIK(Op::Add, d1, a1, c), I::BinI(op @ (Op::Add | Op::Xor), d2, x, y), f, ..] = ins[i..] {
             let p = match p {
-                I::BinI(Op::Mul, _, d, a, b) if a == b => Some((d, a, 0, CUADRADO)),
+                I::BinI(Op::Mul, d, a, b) if a == b => Some((d, a, 0, CUADRADO)),
                 I::BinIK(Op::Mul, d, a, k) => Some((d, a, k, 0)),
                 _ => None,
             };
@@ -1295,7 +1295,7 @@ fn una(i: &I, x: &[&[f64]], n: usize, l: usize, m: &mut [f64]) {
             let (d, a) = dos(m, l, d, a, n);
             ui(d, a, |a| a.wrapping_abs());
         }
-        I::BinI(o, _, d, a, c) => {
+        I::BinI(o, d, a, c) => {
             let (d, a, c) = tres(m, l, d, a, c, n);
             match o {
                 Op::Add => bi(d, a, c, |a, b| a.wrapping_add(b)),

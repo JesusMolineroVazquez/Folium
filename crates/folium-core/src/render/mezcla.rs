@@ -1,0 +1,238 @@
+//! Poner un color sobre otro: opacidad, modos de fusión y grupos que se tapan (ISO 32000-1, 11.3).
+use super::*;
+
+/// De dónde sale el color.
+pub(super) enum Fuente<'a> {
+    Solido(Rgb),
+    Capa(&'a Capa),
+}
+
+/// Pone `src` sobre `capa` en la fila `y`, desde `x`, con la cobertura `cov`.
+pub(super) fn compon(capa: &mut Capa, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32, bm: Mezcla) {
+    let i = (y - capa.r.y0) as usize * capa.r.w() + (x - capa.r.x0) as usize;
+    let n = cov.len();
+    if capa.ko {
+        return knockout(capa, i, y, x, cov, src, alfa, bm);
+    }
+    if let Some(f) = &mut capa.forma {
+        for (j, (f, c)) in f[i..i + n].iter_mut().zip(cov).enumerate() {
+            let s = match src {
+                Fuente::Solido(_) => *c,
+                Fuente::Capa(k) => {
+                    let q = (y - k.r.y0) as usize * k.r.w() + (x - k.r.x0) as usize + j;
+                    *c * k.forma.as_ref().map_or(k.px[q][3], |f| f[q])
+                }
+            };
+            *f += s * (1.0 - *f);
+        }
+    }
+    let px = &mut capa.px[i..i + n];
+    if bm == Mezcla::Normal {
+        match src {
+            Fuente::Solido(c) => {
+                let s = [c[0], c[1], c[2], 1.0];
+                for (p, k) in px.chunks_mut(8).zip(cov.chunks(8)) {
+                    // casi todo es de dentro o de fuera del todo
+                    if alfa == 1.0 && k.iter().fold(true, |b, k| b & (*k == 1.0)) {
+                        p.fill(s);
+                        continue;
+                    }
+                    capa.medios += k.iter().fold(0, |n, k| n + (*k > 0.004 && *k < 0.996) as u32) as u64;
+                    for (p, k) in p.iter_mut().zip(k) {
+                        let a = k * alfa;
+                        for t in 0..4 {
+                            p[t] += (s[t] - p[t]) * a;
+                        }
+                    }
+                }
+            }
+            Fuente::Capa(s) => {
+                let f = &s.fila(y)[(x - s.r.x0) as usize..][..n];
+                for ((p, s), k) in px.iter_mut().zip(f).zip(cov) {
+                    let a = k * alfa;
+                    let q = 1.0 - s[3] * a;
+                    for t in 0..4 {
+                        p[t] = p[t] * q + s[t] * a;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let fondo = capa.fondo.as_ref().map(|f| &f[i..i + n]);
+    for (j, p) in px.iter_mut().enumerate() {
+        let k = cov[j] * alfa;
+        if k <= 0.0 {
+            continue;
+        }
+        let (cs, a) = color_de(src, x, y, j);
+        let a = a * k;
+        if a <= 0.0 {
+            continue;
+        }
+        let b = match fondo {
+            None => *p,
+            Some(f) => {
+                let q = 1.0 - p[3];
+                std::array::from_fn(|t| p[t] + f[j][t] * q)
+            }
+        };
+        let c = mezclado(bm, &b, cs);
+        for t in 0..3 {
+            p[t] += (c[t] - p[t]) * a;
+        }
+        p[3] += (1.0 - p[3]) * a;
+    }
+}
+
+#[inline]
+fn color_de(src: &Fuente, x: i32, y: i32, j: usize) -> (Rgb, f32) {
+    match src {
+        Fuente::Solido(c) => (*c, 1.0),
+        Fuente::Capa(s) => {
+            let p = s.fila(y)[(x - s.r.x0) as usize + j];
+            if p[3] <= 0.0 {
+                ([0.0; 3], 0.0)
+            } else {
+                ([p[0] / p[3], p[1] / p[3], p[2] / p[3]], p[3])
+            }
+        }
+    }
+}
+
+/// (1-αb)·Cs + αb·B(Cb, Cs), con el fondo `b` premultiplicado.
+#[inline]
+fn mezclado(bm: Mezcla, b: &Px, cs: Rgb) -> Rgb {
+    if b[3] <= 0.0 || bm == Mezcla::Normal {
+        return cs;
+    }
+    let ab = b[3].min(1.0);
+    let cb = [b[0] / b[3], b[1] / b[3], b[2] / b[3]].map(|x| x.clamp(0.0, 1.0));
+    let m = mezcla(bm, cb, cs);
+    std::array::from_fn(|t| cs[t] * (1.0 - ab) + m[t] * ab)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn knockout(capa: &mut Capa, i: usize, y: i32, x: i32, cov: &[f32], src: &Fuente, alfa: f32, bm: Mezcla) {
+    for (j, c) in cov.iter().enumerate() {
+        if *c <= 0.0 {
+            continue;
+        }
+        let (cs, a) = color_de(src, x, y, j);
+        // la forma del elemento y, aparte, su opacidad
+        let (s, q) = match src {
+            Fuente::Solido(_) => (*c, alfa),
+            Fuente::Capa(k) => {
+                let n = (y - k.r.y0) as usize * k.r.w() + (x - k.r.x0) as usize + j;
+                match &k.forma {
+                    Some(f) if f[n] > 0.0 => (*c * f[n], a / f[n] * alfa),
+                    Some(_) => (0.0, 0.0),
+                    None => (*c * a, alfa),
+                }
+            }
+        };
+        if s <= 0.0 {
+            continue;
+        }
+        let k = i + j;
+        let cs = match &capa.fondo {
+            Some(f) => mezclado(bm, &f[k], cs),
+            None => cs,
+        };
+        let p = &mut capa.px[k];
+        let o = s * q;
+        for t in 0..3 {
+            p[t] = p[t] * (1.0 - s) + cs[t] * o;
+        }
+        p[3] = p[3] * (1.0 - s) + o;
+        if let Some(f) = &mut capa.forma {
+            f[k] += s * (1.0 - f[k]);
+        }
+    }
+}
+
+fn mezcla(bm: Mezcla, b: Rgb, s: Rgb) -> Rgb {
+    use Mezcla::*;
+    let f = |g: fn(f32, f32) -> f32| -> Rgb { std::array::from_fn(|i| g(b[i], s[i])) };
+    fn dura(b: f32, s: f32) -> f32 {
+        if s <= 0.5 {
+            2.0 * b * s
+        } else {
+            1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+        }
+    }
+    match bm {
+        Normal => s,
+        Multiply => f(|b, s| b * s),
+        Screen => f(|b, s| b + s - b * s),
+        Overlay => f(|b, s| dura(s, b)),
+        Darken => f(f32::min),
+        Lighten => f(f32::max),
+        ColorDodge => f(|b, s| {
+            if b <= 0.0 {
+                0.0
+            } else if s >= 1.0 {
+                1.0
+            } else {
+                (b / (1.0 - s)).min(1.0)
+            }
+        }),
+        ColorBurn => f(|b, s| {
+            if b >= 1.0 {
+                1.0
+            } else if s <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - b) / s).min(1.0)
+            }
+        }),
+        HardLight => f(dura),
+        SoftLight => f(|b, s| {
+            if s <= 0.5 {
+                b - (1.0 - 2.0 * s) * b * (1.0 - b)
+            } else {
+                let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+        }),
+        Difference => f(|b, s| (b - s).abs()),
+        Exclusion => f(|b, s| b + s - 2.0 * b * s),
+        Hue => con_luz(con_sat(s, sat(b)), luz(b)),
+        Saturation => con_luz(con_sat(b, sat(s)), luz(b)),
+        Color => con_luz(s, luz(b)),
+        Luminosity => con_luz(b, luz(s)),
+    }
+}
+
+fn luz(c: Rgb) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+fn sat(c: Rgb) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+fn con_luz(c: Rgb, l: f32) -> Rgb {
+    let d = l - luz(c);
+    let c = c.map(|x| x + d);
+    let l = luz(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    let mut c = c;
+    if n < 0.0 {
+        c = c.map(|v| l + (v - l) * l / (l - n));
+    }
+    if x > 1.0 {
+        c = c.map(|v| l + (v - l) * (1.0 - l) / (x - l));
+    }
+    c
+}
+
+fn con_sat(c: Rgb, s: f32) -> Rgb {
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    if x <= n {
+        return [0.0; 3];
+    }
+    c.map(|v| (v - n) * s / (x - n))
+}
