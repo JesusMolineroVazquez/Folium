@@ -5,7 +5,7 @@ use crate::geom::{Rect, M};
 use crate::image;
 use crate::path::{Bloque, Path, Trazo, Tz};
 use crate::shading::Degradado;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
 pub struct Lista {
@@ -29,7 +29,11 @@ pub struct Lista {
     pub llana: bool,
     /// Distinta en cada lista, para las cachés.
     pub id: usize,
+    /// Lo que da `cajones`, en cuanto se haya pedido.
+    pub cajones: OnceLock<Vec<[f32; 4]>>,
 }
+/// Cuántos elementos seguidos comparten caja en `Lista::cajones`.
+pub const CAJON: usize = 64;
 #[derive(Clone, Copy)]
 pub struct Pos {
     pub gid: u32,
@@ -186,6 +190,20 @@ impl Lista {
             + self.clips.iter().map(clip).sum::<usize>()
             + self.items.iter().map(|i| if let Que::Forma { l, .. } | Que::Grupo { l, .. } = &i.que { dentro(l, vistas) } else { 0 }).sum::<usize>()
             + self.tintas.iter().map(|t| if let Tinta::Mosaico(m) = t { dentro(&m.l, vistas) } else { 0 }).sum::<usize>()
+    }
+    /// La caja que envuelve a cada `CAJON` elementos seguidos: lo que va junto en la página suele ir junto en la lista, y así no hay
+    /// que mirarlos todos para saber cuáles se ven.
+    pub fn cajones(&self) -> &[[f32; 4]] {
+        self.cajones.get_or_init(|| {
+            let junta = |c: &[Item]| {
+                c.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |r, i| {
+                    // con un infinito no se podría hacer la cuenta de dónde cae
+                    let c = i.caja.map(|v| v.clamp(-1e30, 1e30));
+                    [r[0].min(c[0]), r[1].min(c[1]), r[2].max(c[2]), r[3].max(c[3])]
+                })
+            };
+            self.items.chunks(CAJON).map(junta).collect()
+        })
     }
     #[inline]
     pub fn tz(&self, t: &Trozo) -> Tz<'_> {

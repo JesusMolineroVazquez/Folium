@@ -2,7 +2,10 @@ package es.folium.lector
 
 import android.graphics.Bitmap
 import android.os.Process
+import android.os.SystemClock
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.ln
 
 /** Un trozo de página a un tamaño: la página, su ancho en píxeles, la columna y la fila, y si tiene el papel oscuro. */
 data class Clave(val pagina: Int, val ancho: Int, val x: Int, val y: Int, val noche: Boolean)
@@ -25,6 +28,13 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     private val pedidos = ArrayList<Clave>()
     private val altos = HashMap<Clave, Int>()
     private var haciendo: Clave? = null
+
+    /** Las últimas que se han pedido, hechas o no: no se tiran para hacer sitio a otras. */
+    private var queridas: Set<Clave> = emptySet()
+
+    /** El ancho de página al que se vuelve siempre, y el de ahora. */
+    private var normal = 0
+    private var actual = 0
     private val hechas = HashMap<Clave, Tesela>()
     private val libres = ArrayList<Bitmap>()
     private var bytes = 0L
@@ -43,9 +53,24 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
         }
     }
 
-    /** Cambia lo que hay que hacer, por orden de prisa. Lo que se estaba dibujando y ya no hace falta se deja a medias. */
-    fun pide(v: List<Clave>, altoDe: (Clave) -> Int) = synchronized(cerrojo) {
+    /** Lo que viene tardando una, en milisegundos. */
+    private var tarda = 0.0
+
+    /** Dibujar este documento cuesta: más vale no adelantar mucho trabajo. */
+    val lento get() = synchronized(cerrojo) { tarda > 120 }
+
+    /**
+     * Cambia lo que hay que hacer, por orden de prisa. Lo que se estaba dibujando y ya no hace falta se deja a medias. Las primeras
+     * [vistas] son las que se ven; de las demás, solo las que caben: si no, unas echarían a otras y no se acabaría nunca.
+     *
+     * [w] es el ancho de página con que se está viendo, y [base], con el que se empieza.
+     */
+    fun pide(todas: List<Clave>, vistas: Int, w: Int, base: Int, altoDe: (Clave) -> Int) = synchronized(cerrojo) {
         if (fin) return@synchronized
+        val v = todas.distinct().take(maxOf(vistas, caben(tope, lado, alto)))
+        queridas = v.toHashSet()
+        normal = base
+        actual = w
         pedidos.clear()
         altos.clear()
         val h = haciendo
@@ -108,17 +133,25 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     }
 
     /**
-     * Un bitmap para una tesela. Si ya se ha llegado al tope, el de la que hace más que no se ve; las de los últimos fotogramas no se
-     * tocan, porque las puede estar leyendo la tarjeta gráfica. Con el cerrojo echado.
+     * La que menos falta hace: antes las que llevan más tiempo sin verse, y las del tamaño normal al final, que son lo que se enseña al
+     * moverse. Si hace falta se quitan hasta las que se están viendo borrosas debajo de las buenas. Con el cerrojo echado.
+     */
+    private fun sobra() = hechas.values.filter { it.clave !in queridas }.minWithOrNull(
+        compareBy({ it.clave.ancho == normal }, { it.visto }, { -abs(ln(it.clave.ancho.toDouble() / actual.coerceAtLeast(1))) }),
+    )
+
+    /**
+     * Un bitmap para una tesela. Si ya se ha llegado al tope, el de la que sobra. El de una que se ha visto en los últimos fotogramas no
+     * se vuelve a usar, porque lo puede estar leyendo la tarjeta gráfica: se deja ir. Con el cerrojo echado.
      */
     private fun bitmap(w: Int, h: Int): Bitmap {
         val entero = w * 2 > lado || h * 2 > alto
         if (entero && libres.isNotEmpty()) return libres.removeAt(libres.size - 1)
         val (bw, bh) = if (entero) lado to alto else w to h
         while (bytes + bw * bh * 4L > tope) {
-            val v = hechas.values.minByOrNull { it.visto }?.takeIf { it.visto <= fotograma - 4 } ?: break
+            val v = sobra() ?: break
             hechas.remove(v.clave)
-            if (entero && v.mapa.width == lado && v.mapa.height == alto) return v.mapa
+            if (entero && v.mapa.width == lado && v.mapa.height == alto && v.visto <= fotograma - 4) return v.mapa
             bytes -= v.mapa.allocationByteCount
         }
         val b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
@@ -174,6 +207,7 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
                 continue
             }
             val m = mapa
+            val t0 = SystemClock.elapsedRealtime()
             val bien = m != null && doc.con {
                 Motor.dibuja(it, senal, leyendo, m, c.pagina, c.ancho.toDouble(), total.toDouble(), c.x.toLong() * lado, c.y.toLong() * alto, w, h, c.noche)
             } == true
@@ -183,6 +217,7 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
             synchronized(cerrojo) {
                 haciendo = null
                 if (bien) {
+                    tarda += (SystemClock.elapsedRealtime() - t0 - tarda) * 0.25
                     hechas[c] = Tesela(c, m!!, w, h).also { it.visto = fotograma - 4 }
                 } else if (m != null) {
                     if (m.width == lado && m.height == alto) libres.add(m) else bytes -= m.allocationByteCount
@@ -190,5 +225,10 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
             }
             avisa()
         }
+    }
+
+    companion object {
+        /** Cuántas teselas caben en [tope] bytes, dejando sitio para alguna de otro tamaño. */
+        fun caben(tope: Long, lado: Int, alto: Int) = (tope / (lado * alto * 4L) - 4).coerceAtLeast(1).toInt()
     }
 }
