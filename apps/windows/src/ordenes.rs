@@ -1,0 +1,271 @@
+//! Lo que se puede pedir: los menús, las teclas y lo que hace cada orden.
+use crate::api::*;
+use crate::app::*;
+use crate::barra;
+use crate::pregunta::pregunta;
+use folium_visor::vista::Ajuste;
+use std::path::PathBuf;
+use std::ptr::null;
+
+const ABRIR: usize = 100;
+const CERRAR: usize = 101;
+const SALIR: usize = 102;
+pub const RECIENTE: usize = 110;
+const ACERCAR: usize = 200;
+const ALEJAR: usize = 201;
+const NORMAL: usize = 202;
+pub const ANCHO: usize = 203;
+pub const PAGINA: usize = 204;
+pub const NOCHE: usize = 205;
+const COMPLETA: usize = 206;
+const IR: usize = 300;
+const SIGUIENTE: usize = 301;
+const ANTERIOR: usize = 302;
+const PRIMERA: usize = 303;
+const ULTIMA: usize = 304;
+const ACERCA: usize = 400;
+const COPIAR: usize = 500;
+const TODO: usize = 501;
+const BUSCAR: usize = 502;
+const OTRA: usize = 503;
+const LA_DE_ANTES: usize = 504;
+
+/// La barra de menús y, dentro, el de los recientes.
+pub unsafe fn menus() -> (H, H) {
+    let barra = CreateMenu();
+    let pon = |m: H, id: usize, t: &str| {
+        AppendMenuW(m, if t.is_empty() { 0x800 } else { 0 }, id, ancho(t).as_ptr());
+    };
+    let sub = |t: &str| {
+        let m = CreatePopupMenu();
+        AppendMenuW(barra, 0x10, m as usize, ancho(t).as_ptr());
+        m
+    };
+    let a = sub("&Archivo");
+    pon(a, ABRIR, "&Abrir…\tCtrl+O");
+    let rec = CreatePopupMenu();
+    AppendMenuW(a, 0x10, rec as usize, ancho("Abrir &reciente").as_ptr());
+    pon(a, CERRAR, "&Cerrar documento\tCtrl+W");
+    pon(a, 0, "");
+    pon(a, SALIR, "&Salir\tAlt+F4");
+    let m = sub("&Edición");
+    pon(m, COPIAR, "&Copiar\tCtrl+C");
+    pon(m, TODO, "Seleccionar &todo\tCtrl+A");
+    pon(m, 0, "");
+    pon(m, BUSCAR, "&Buscar…\tCtrl+F");
+    pon(m, OTRA, "Buscar &siguiente\tF3");
+    pon(m, LA_DE_ANTES, "Buscar &anterior\tMayús+F3");
+    let m = sub("&Ver");
+    pon(m, ACERCAR, "&Acercar\tCtrl++");
+    pon(m, ALEJAR, "A&lejar\tCtrl+-");
+    pon(m, NORMAL, "&Tamaño real\tCtrl+1");
+    pon(m, 0, "");
+    pon(m, ANCHO, "Ajustar al a&ncho\tCtrl+0");
+    pon(m, PAGINA, "Ajustar a la &página\tCtrl+2");
+    pon(m, 0, "");
+    pon(m, NOCHE, "Modo n&oche\tCtrl+N");
+    pon(m, COMPLETA, "Pantalla &completa\tF11");
+    let m = sub("&Ir");
+    pon(m, IR, "&Ir a la página…\tCtrl+G");
+    pon(m, 0, "");
+    pon(m, SIGUIENTE, "&Siguiente\tAv Pág");
+    pon(m, ANTERIOR, "&Anterior\tRe Pág");
+    pon(m, PRIMERA, "&Primera\tInicio");
+    pon(m, ULTIMA, "&Última\tFin");
+    let m = sub("A&yuda");
+    pon(m, ACERCA, "&Acerca de Folium");
+    (barra, rec)
+}
+
+/// El menú del botón derecho.
+pub fn menu_de_boton(v: H, x: i32, y: i32) {
+    let Some(Some(hay)) = con(|a| a.vista.as_ref().map(|v| v.seleccion().is_some())) else { return };
+    unsafe {
+        let m = CreatePopupMenu();
+        AppendMenuW(m, if hay { 0 } else { 1 }, COPIAR, ancho("&Copiar\tCtrl+C").as_ptr());
+        AppendMenuW(m, 0, TODO, ancho("Seleccionar &todo\tCtrl+A").as_ptr());
+        AppendMenuW(m, 0, BUSCAR, ancho("&Buscar…\tCtrl+F").as_ptr());
+        let mut p = POINT { x, y };
+        ClientToScreen(v, &mut p);
+        TrackPopupMenu(m, 0, p.x, p.y, 0, v, null());
+        DestroyMenu(m);
+    }
+}
+
+fn elige(v: H) -> Option<PathBuf> {
+    let mut b = vec![0u16; 32768];
+    let filtro: Vec<u16> = "Documentos PDF (*.pdf)\0*.pdf\0Todos los ficheros\0*.*\0\0".encode_utf16().collect();
+    unsafe {
+        let mut o: OPENFILENAMEW = std::mem::zeroed();
+        o.tam = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        o.v = v;
+        o.filtro = filtro.as_ptr();
+        o.fichero = b.as_mut_ptr();
+        o.max = b.len() as u32;
+        o.opciones = 0x00080000 | 0x1000 | 0x4 | 0x8; // explorador, que exista, sin «solo lectura», sin cambiar de carpeta
+        if GetOpenFileNameW(&mut o) == 0 {
+            return None;
+        }
+    }
+    Some(ruta_de(&b))
+}
+
+/// Hace lo que se ha elegido en un menú o con una tecla.
+pub fn orden(v: H, id: usize) {
+    match id {
+        ABRIR => {
+            if let Some(r) = elige(v) {
+                abre(v, r, String::new());
+            }
+        }
+        CERRAR => {
+            cierra_barra();
+            con(|a| a.cierra());
+        }
+        SALIR => unsafe {
+            PostMessageW(v, WM_CLOSE, 0, 0);
+        },
+        RECIENTE..=119 => {
+            if let Some(Some(r)) = con(|a| a.recientes.v.get(id - RECIENTE).map(|x| x.0.clone())) {
+                abre(v, r, String::new());
+            }
+        }
+        ACERCAR => {
+            con(|a| a.amplia(1.25));
+        }
+        ALEJAR => {
+            con(|a| a.amplia(0.8));
+        }
+        NORMAL => {
+            con(|a| {
+                let k = a.vista.as_ref().map_or(1.0, |v| v.normal / v.escala());
+                a.amplia(k);
+            });
+        }
+        ANCHO => {
+            con(|a| a.mueve(|v| v.ajusta(Ajuste::Ancho)));
+        }
+        PAGINA => {
+            con(|a| a.mueve(|v| v.ajusta(Ajuste::Pagina)));
+        }
+        NOCHE => {
+            con(|a| {
+                a.noche = !a.noche;
+                if let Some(v) = &mut a.vista {
+                    v.noche = a.noche;
+                }
+                a.al_dia();
+            });
+            if let Some((k, n)) = con(|a| (a.normal * 0.75, a.noche)) {
+                barra::pon(k, n);
+            }
+        }
+        COPIAR => copia(v),
+        TODO => {
+            con(|a| a.mueve(|v| v.coge_todo()));
+        }
+        BUSCAR => abre_barra(v),
+        OTRA | LA_DE_ANTES => {
+            if barra::abierta() {
+                salta(id == OTRA);
+            } else {
+                abre_barra(v);
+            }
+        }
+        COMPLETA => completa(v),
+        IR => {
+            let Some(Some((p, n, k))) = con(|a| a.vista.as_ref().map(|v| (v.pagina() + 1, v.paginas(), a.normal * 0.75))) else { return };
+            if let Some(t) = pregunta(v, "Ir a la página", &format!("Número de página, de 1 a {n}:"), &p.to_string(), false, true, k) {
+                if let Ok(i) = t.trim().parse::<usize>() {
+                    con(|a| a.mueve(|v| v.ve_a(i.max(1) - 1)));
+                }
+            }
+        }
+        SIGUIENTE => {
+            con(|a| a.mueve(|v| v.ve_a(v.pagina() + 1)));
+        }
+        ANTERIOR => {
+            con(|a| a.mueve(|v| v.ve_a(v.pagina().saturating_sub(1))));
+        }
+        PRIMERA => {
+            con(|a| a.mueve(|v| v.ve_a(0)));
+        }
+        ULTIMA => {
+            con(|a| a.mueve(|v| v.ve_a(usize::MAX)));
+        }
+        ACERCA => avisa(v, concat!("Folium ", env!("CARGO_PKG_VERSION"), "\n\nLector de PDF con motor propio."), 0x40),
+        _ => {}
+    }
+}
+
+pub fn tecla(v: H, k: usize) -> bool {
+    let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+    let mayus = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    let alto = con(|a| a.alto()).unwrap_or(0.0);
+    let id = match (ctrl, k) {
+        (true, VK_O) => ABRIR,
+        (true, VK_W) => CERRAR,
+        (true, VK_G) => IR,
+        (true, VK_N) => NOCHE,
+        (true, VK_C | VK_INSERT) => COPIAR,
+        (true, VK_A) => TODO,
+        (true, VK_F) => BUSCAR,
+        (false, VK_F3) => {
+            if mayus {
+                LA_DE_ANTES
+            } else {
+                OTRA
+            }
+        }
+        (true, VK_OEM_PLUS | VK_ADD) => ACERCAR,
+        (true, VK_OEM_MINUS | VK_SUBTRACT) => ALEJAR,
+        (true, VK_0 | VK_NUMPAD0) => ANCHO,
+        (true, VK_1 | VK_NUMPAD1) => NORMAL,
+        (true, VK_2 | VK_NUMPAD2) => PAGINA,
+        (_, VK_HOME) => PRIMERA,
+        (_, VK_END) => ULTIMA,
+        (false, VK_F11) => COMPLETA,
+        (false, VK_ESCAPE) => {
+            if barra::abierta() {
+                cierra_barra();
+            } else if con(|a| a.vista.as_ref().is_some_and(|v| v.seleccion().is_some())) == Some(true) {
+                con(|a| a.mueve(|v| v.suelta()));
+            } else if con(|a| a.antes.is_some()) == Some(true) {
+                completa(v);
+            }
+            return true;
+        }
+        (false, VK_PRIOR) => {
+            con(|a| a.rueda(-alto * 0.9));
+            return true;
+        }
+        (false, VK_NEXT) => {
+            con(|a| a.rueda(alto * 0.9));
+            return true;
+        }
+        (false, VK_SPACE) => {
+            con(|a| a.rueda(if mayus { -alto * 0.9 } else { alto * 0.9 }));
+            return true;
+        }
+        (false, VK_UP | VK_DOWN) => {
+            con(|a| a.rueda(if k == VK_UP { -60.0 } else { 60.0 } * a.normal));
+            return true;
+        }
+        (false, VK_LEFT | VK_RIGHT) => {
+            // si no hay nada a los lados, cambian de página
+            let cabe = con(|a| a.vista.as_ref().is_none_or(|v| v.ajuste() != Ajuste::Libre)) == Some(true);
+            if cabe {
+                orden(v, if k == VK_LEFT { ANTERIOR } else { SIGUIENTE });
+            } else {
+                con(|a| {
+                    let d = if k == VK_LEFT { -60.0 } else { 60.0 } * a.normal;
+                    a.mueve(|v| v.desplaza(d, 0.0));
+                });
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    orden(v, id);
+    true
+}

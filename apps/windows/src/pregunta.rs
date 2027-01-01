@@ -11,12 +11,12 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
     let d = GetWindowLongPtrW(v, -21) as *mut Datos;
     match m {
         // botones: 1, aceptar; 2, cancelar
-        0x0111 if !d.is_null() && (w & 0xffff == 1 || w & 0xffff == 2) => {
+        WM_COMMAND if !d.is_null() && (w & 0xffff == 1 || w & 0xffff == 2) => {
             (*d).hecho = true;
             (*d).vale = w & 0xffff == 1;
             0
         }
-        0x0010 if !d.is_null() => {
+        WM_CLOSE if !d.is_null() => {
             (*d).hecho = true;
             0
         }
@@ -54,7 +54,7 @@ pub fn pregunta(padre: H, titulo: &str, texto: &str, ini: &str, clave: bool, num
         let fuente = CreateFontW(-e(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
         let pon = |clase: &str, t: &str, est: u32, ex: u32, x: i32, y: i32, w: i32, h: i32, id: usize| {
             let c = CreateWindowExW(ex, ancho(clase).as_ptr(), ancho(t).as_ptr(), 0x50000000 | est, e(x), e(y), e(w), e(h), v, id as H, inst, null_mut());
-            SendMessageW(c, 0x0030, fuente as usize, 1);
+            SendMessageW(c, WM_SETFONT, fuente as usize, 1);
             c
         };
         pon("STATIC", texto, 0, 0, 18, 14, 330, 22, 0);
@@ -64,7 +64,7 @@ pub fn pregunta(padre: H, titulo: &str, texto: &str, ini: &str, clave: bool, num
         EnableWindow(padre, 0);
         ShowWindow(v, 5);
         SetFocus(campo);
-        SendMessageW(campo, 0x00B1, 0, -1);
+        SendMessageW(campo, EM_SETSEL, 0, -1);
         let mut m: MSG = std::mem::zeroed();
         while !d.hecho && GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             if IsDialogMessageW(v, &m) == 0 {
@@ -72,7 +72,7 @@ pub fn pregunta(padre: H, titulo: &str, texto: &str, ini: &str, clave: bool, num
                 DispatchMessageW(&m);
             }
         }
-        if m.m == 0x0012 {
+        if m.m == WM_QUIT {
             // era el final del programa
             PostQuitMessage(m.w as i32);
         }
