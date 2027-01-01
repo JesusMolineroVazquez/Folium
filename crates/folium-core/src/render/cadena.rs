@@ -260,7 +260,7 @@ fn corto(n: &Nodo) -> bool {
 impl Pintor<'_> {
     /// Si en `n` empieza una cadena de recortes, la pinta entera. Devuelve hasta dónde se ha mirado, y si se ha pintado.
     pub(super) fn cadena(&mut self, l: &Lista, v: impl ExactSizeIterator<Item = u32> + Clone, m: &M, base: &Recorte, capa: &mut Capa, clips: &mut Vec<(u32, Recorte)>) -> (usize, bool) {
-        if base.m.is_some() || capa.ko || capa.forma.is_some() || !m.recta() || v.len() < MINIMO {
+        if base.m.is_some() || capa.ko || capa.forma.is_some() || capa.borde.is_some() || !m.recta() || v.len() < MINIMO {
             return (1, false);
         }
         let r = base.r.corta(&base.ir.f());
