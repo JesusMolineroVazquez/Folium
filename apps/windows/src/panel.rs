@@ -4,7 +4,7 @@ use crate::app::{con, va_a_entrada};
 use crate::ordenes::tecla;
 use folium_core::indice::Entrada;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 /// Lo que ocupa a lo ancho, sin escalar.
 const ANCHO: f64 = 290.0;
@@ -28,6 +28,8 @@ pub struct Panel {
 
 /// Lo que hacía el árbol con sus mensajes.
 static DE_ANTES: AtomicIsize = AtomicIsize::new(0);
+/// Para pintar la fila marcada, que se pide mientras la aplicación está a otra cosa.
+static DE_NOCHE: AtomicBool = AtomicBool::new(false);
 
 impl Panel {
     /// Sin árbol hasta que haga falta.
@@ -128,6 +130,7 @@ impl Panel {
             }
             if self.noche != Some(noche) {
                 self.noche = Some(noche);
+                DE_NOCHE.store(noche, Ordering::Relaxed);
                 if let Some(p) = quiza("uxtheme.dll", "SetWindowTheme") {
                     let f: extern "system" fn(H, *const u16, *const u16) -> i32 = std::mem::transmute(p);
                     f(self.v, ancho(if noche { "DarkMode_Explorer" } else { "Explorer" }).as_ptr(), null());
@@ -199,11 +202,6 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
     let padre = GetParent(v);
     let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
     match (m, w) {
-        (WM_LBUTTONUP, _) => {
-            if let Some(i) = en(v, (l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32) {
-                PostMessageW(padre, VE_A_ENTRADA, i, 0);
-            }
-        }
         (WM_KEYDOWN, VK_RETURN) => {
             let fila = SendMessageW(v, TVM_GETNEXTITEM, 9, 0) as H;
             if let Some(i) = (!fila.is_null()).then(|| dato(v, fila)).flatten() {
@@ -215,7 +213,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
             SetFocus(padre);
             return 0;
         }
-        (WM_KEYDOWN, VK_F1..=VK_F12) => {
+        (WM_KEYDOWN, VK_BACK | VK_F1..=VK_F12) => {
             tecla(padre, w);
             return 0;
         }
@@ -223,16 +221,47 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
             tecla(padre, w);
             return 0;
         }
-        (WM_SYSKEYDOWN, VK_LEFT | VK_RIGHT) => return SendMessageW(padre, m, w, l),
+        (WM_SYSKEYDOWN, VK_LEFT | VK_RIGHT) | (WM_SYSKEYUP | WM_KEYUP, VK_MENU) => return SendMessageW(padre, m, w, l),
         // las letras harían sonar un aviso si no encuentran nada
-        (WM_CHAR, 0x0D | 0x1B) => return 0,
+        (WM_CHAR, 0x08 | 0x0D | 0x1B) => return 0,
         _ => {}
     }
     CallWindowProcW(DE_ANTES.load(Ordering::Relaxed), v, m, w, l)
 }
 
+/// Un clic en el árbol: él se queda con el botón hasta que se suelta y lo cuenta luego con un aviso a la ventana.
+pub unsafe fn tocado(v: H) {
+    let mut p = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut p);
+    ScreenToClient(v, &mut p);
+    if let Some(i) = con(|a| a.panel.ventana() == v).unwrap_or(false).then(|| en(v, p.x, p.y)).flatten() {
+        PostMessageW(GetParent(v), VE_A_ENTRADA, i, 0);
+    }
+}
+
+/// La fila marcada se pinta con color propio: el de Windows no se lee con fondo oscuro en todas las versiones.
+pub unsafe fn pinta_fila(n: *mut NMTVCUSTOMDRAW) -> isize {
+    let n = &mut *n;
+    // antes de empezar: que pregunte por cada fila
+    if n.momento == 1 {
+        return 0x20;
+    }
+    if n.momento == 0x10001 && n.estado & 1 != 0 {
+        let (fondo, letra) = if DE_NOCHE.load(Ordering::Relaxed) { (0x5A4430, 0xFFFFFF) } else { (0xF7E6D5, 0x202020) };
+        let p = CreateSolidBrush(fondo);
+        FillRect(n.dc, &n.caja, p);
+        DeleteObject(p);
+        (n.fondo, n.letra) = (fondo, letra);
+        // ya está marcada: que no la vuelva a marcar él
+        n.estado &= !(0x1 | 0x10 | 0x40);
+    }
+    0
+}
+
 /// Ha llegado un `VE_A_ENTRADA`.
 pub fn llega(v: H, i: usize) {
+    // el árbol ha marcado lo tocado: que se vuelva a marcar por dónde se va
+    con(|a| a.panel.actual = None);
     va_a_entrada(v, i);
     con(|a| unsafe { SetFocus(a.v) });
 }

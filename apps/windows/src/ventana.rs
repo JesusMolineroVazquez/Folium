@@ -7,6 +7,7 @@ use folium_core::indice::Destino;
 use folium_visor::vista::{Ajuste, Vista};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Los puntos que se calculan en cada tesela con muchísimo detalle: tres por lado de píxel. Más casi no se nota, y tarda veinte
@@ -69,6 +70,9 @@ pub fn arranca() {
     }
 }
 
+/// Se ha usado Alt con una flecha y aún no se ha soltado.
+static ALT_GASTADO: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
     let (lx, ly) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
     // el documento empieza donde acaba el panel
@@ -130,7 +134,18 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         // volver y adelante: con las flechas o con los botones del lado del ratón
         WM_SYSKEYDOWN if w == VK_LEFT || w == VK_RIGHT => {
             orden(v, if w == VK_LEFT { ATRAS } else { ADELANTE });
+            ALT_GASTADO.store(true, Ordering::Relaxed);
             return 0;
+        }
+        // soltar Alt después de eso no es pedir el menú
+        WM_SYSKEYUP | WM_KEYUP if w == VK_MENU && ALT_GASTADO.swap(false, Ordering::Relaxed) => return 0,
+        WM_NOTIFY if l != 0 => {
+            let n = &*(l as *const NMHDR);
+            if n.codigo == NM_CLICK {
+                panel::tocado(n.ventana);
+            } else if n.codigo == NM_CUSTOMDRAW {
+                return panel::pinta_fila(l as *mut NMTVCUSTOMDRAW);
+            }
         }
         WM_XBUTTONUP => {
             orden(v, if w >> 16 & 0xffff == 1 { ATRAS } else { ADELANTE });
@@ -298,7 +313,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             });
             return 0;
         }
-        WM_SETCURSOR if l & 0xffff == 1 => {
+        WM_SETCURSOR if l & 0xffff == 1 && w as H == v => {
             // sobre las letras, la raya de escribir
             let mut p = POINT::default();
             GetCursorPos(&mut p);

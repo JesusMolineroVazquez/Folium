@@ -166,6 +166,27 @@ pub struct TVITEMW {
     pub hijos: i32,
     pub dato: isize,
 }
+/// La cabeza de los avisos de los controles.
+#[repr(C)]
+pub struct NMHDR {
+    pub ventana: H,
+    pub id: usize,
+    pub codigo: u32,
+}
+/// Lo que pregunta el árbol al pintar cada fila.
+#[repr(C)]
+pub struct NMTVCUSTOMDRAW {
+    pub cabeza: NMHDR,
+    pub momento: u32,
+    pub dc: H,
+    pub caja: RECT,
+    pub fila: usize,
+    pub estado: u32,
+    pub dato: isize,
+    pub letra: u32,
+    pub fondo: u32,
+    pub nivel: i32,
+}
 #[repr(C)]
 pub struct TVHITTESTINFO {
     pub p: POINT,
@@ -311,10 +332,15 @@ pub const WM_SETFONT: u32 = 0x0030;
 pub const EM_SETSEL: u32 = 0x00B1;
 pub const EM_LIMITTEXT: u32 = 0x00C5;
 pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_KEYUP: u32 = 0x0101;
 /// Ha cambiado lo escrito en un campo: viene en un `WM_COMMAND`.
 pub const EN_CHANGE: usize = 0x0300;
 pub const WM_CHAR: u32 = 0x0102;
 pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_SYSKEYUP: u32 = 0x0105;
+pub const WM_NOTIFY: u32 = 0x004E;
+pub const NM_CLICK: u32 = -2i32 as u32;
+pub const NM_CUSTOMDRAW: u32 = -12i32 as u32;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_VSCROLL: u32 = 0x0115;
@@ -354,6 +380,7 @@ pub const TVM_GETITEMW: u32 = 0x113E;
 // ---- teclas ----
 
 pub const VK_BACK: usize = 0x08;
+pub const VK_MENU: usize = 0x12;
 
 pub const VK_RETURN: usize = 0x0D;
 pub const VK_SHIFT: usize = 0x10;

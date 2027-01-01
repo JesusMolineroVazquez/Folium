@@ -445,6 +445,15 @@ impl App {
         if let Some(v) = &mut self.vista {
             f(v);
             self.al_dia();
+            // el enlace que había debajo del ratón puede haberse ido
+            if self.encima.is_some() {
+                let mut p = POINT::default();
+                unsafe {
+                    GetCursorPos(&mut p);
+                    ScreenToClient(self.v, &mut p);
+                }
+                self.apunta_a(Some((p.x - self.izq(), p.y)));
+            }
         }
     }
     /// Desplaza con suavidad.
