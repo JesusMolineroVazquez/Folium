@@ -1,5 +1,6 @@
 //! Poner un color sobre otro: opacidad, modos de fusión y grupos que se tapan (ISO 32000-1, 11.3).
 use super::*;
+use crate::procesador::con_avx2;
 
 /// De dónde sale el color.
 pub(super) enum Fuente<'a> {
@@ -41,37 +42,8 @@ pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32]
     let px = &mut capa.px[i..i + n];
     if bm == Mezcla::Normal {
         match src {
-            Fuente::Solido(c) => {
-                let s = [c[0], c[1], c[2], 1.0];
-                for (p, k) in px.chunks_mut(8).zip(cov.chunks(8)) {
-                    // casi todo es de dentro o de fuera del todo
-                    if k.iter().fold(true, |b, k| b & (*k == 1.0)) {
-                        if alfa == 1.0 {
-                            p.fill(s);
-                        } else {
-                            p.iter_mut().for_each(|p| *p = std::array::from_fn(|t| p[t] + (s[t] - p[t]) * alfa + NADA - NADA));
-                        }
-                        continue;
-                    }
-                    capa.medios += a_medias(k);
-                    for (p, k) in p.iter_mut().zip(k) {
-                        let a = k * alfa;
-                        for t in 0..4 {
-                            p[t] = p[t] + (s[t] - p[t]) * a + NADA - NADA;
-                        }
-                    }
-                }
-            }
-            Fuente::Capa(s) => {
-                let f = &s.fila(y)[(x - s.r.x0) as usize..][..n];
-                for ((p, s), k) in px.iter_mut().zip(f).zip(cov) {
-                    let a = k * alfa;
-                    let q = 1.0 - s[3] * a;
-                    for t in 0..4 {
-                        p[t] = p[t] * q + s[t] * a;
-                    }
-                }
-            }
+            Fuente::Solido(c) => solido(px, cov, c, alfa, &mut capa.medios),
+            Fuente::Capa(s) => encima(px, cov, &s.fila(y)[(x - s.r.x0) as usize..][..n], alfa),
         }
         return;
     }
@@ -98,6 +70,47 @@ pub(super) fn compon(capa: &mut Capa, rec: &Recorte, y: i32, x: i32, cov: &[f32]
             p[t] += (c[t] - p[t]) * a;
         }
         p[3] += (1.0 - p[3]) * a;
+    }
+}
+
+con_avx2!(
+    /// Un color liso. En `medios` se cuentan los píxeles que se cubren solo en parte.
+    fn solido(px: &mut [Px], cov: &[f32], c: &Rgb, alfa: f32, medios: &mut u64) = solido_
+);
+#[inline(always)]
+fn solido_(px: &mut [Px], cov: &[f32], c: &Rgb, alfa: f32, medios: &mut u64) {
+    let s = [c[0], c[1], c[2], 1.0];
+    for (p, k) in px.chunks_mut(8).zip(cov.chunks(8)) {
+        // casi todo es de dentro o de fuera del todo
+        if k.iter().fold(true, |b, k| b & (*k == 1.0)) {
+            if alfa == 1.0 {
+                p.fill(s);
+            } else {
+                p.iter_mut().for_each(|p| *p = std::array::from_fn(|t| p[t] + (s[t] - p[t]) * alfa + NADA - NADA));
+            }
+            continue;
+        }
+        *medios += a_medias(k);
+        for (p, k) in p.iter_mut().zip(k) {
+            let a = k * alfa;
+            for t in 0..4 {
+                p[t] = p[t] + (s[t] - p[t]) * a + NADA - NADA;
+            }
+        }
+    }
+}
+con_avx2!(
+    /// Los píxeles de otra capa.
+    fn encima(px: &mut [Px], cov: &[f32], s: &[Px], alfa: f32) = encima_
+);
+#[inline(always)]
+fn encima_(px: &mut [Px], cov: &[f32], s: &[Px], alfa: f32) {
+    for ((p, s), k) in px.iter_mut().zip(s).zip(cov) {
+        let a = k * alfa;
+        let q = 1.0 - s[3] * a;
+        for t in 0..4 {
+            p[t] = p[t] * q + s[t] * a;
+        }
     }
 }
 

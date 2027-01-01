@@ -1,14 +1,18 @@
 //! De las muestras descomprimidas a píxeles, fila a fila y reduciendo por el camino si hace falta.
 use super::*;
+use crate::color::Bytes;
+use std::borrow::Cow;
 
 /// Cómo se pasa de muestras a color.
-enum Conv {
+enum Conv<'a> {
     /// Ya están en gris o RGB de 8 bits.
     Igual,
     /// Un componente: tabla.
     Tabla(Box<[[u8; 3]; 256]>),
     /// Cada componente por su tabla (RGB con `Decode`).
     PorCanal(Vec<[u8; 256]>),
+    /// Lo que se sabe hacer por filas.
+    Filas(Bytes<'a>),
     General(Vec<[f32; 256]>),
 }
 
@@ -20,7 +24,7 @@ pub(super) struct Salida<'a> {
     pub(super) cs: &'a Cs,
     nc: usize,
     bpc: usize,
-    conv: Conv,
+    conv: Conv<'a>,
     /// Componentes que salen.
     n: usize,
     sw: usize,
@@ -65,7 +69,11 @@ impl<'a> Salida<'a> {
                     Conv::PorCanal((0..3).map(|i| std::array::from_fn(|v| b8(val(i, v) as f32))).collect())
                 }
             } else {
-                Conv::General((0..nc).map(|i| std::array::from_fn(|v| val(i, v) as f32)).collect())
+                let t: Vec<[f32; 256]> = (0..nc).map(|i| std::array::from_fn(|v| val(i, v) as f32)).collect();
+                match cs.por_bytes(&t) {
+                    Some(b) => Conv::Filas(b),
+                    None => Conv::General(t),
+                }
             };
         }
         let (sw, sh) = (w.div_ceil(red.0), h.div_ceil(red.1));
@@ -149,6 +157,7 @@ impl<'a> Salida<'a> {
                     }
                 }
             }
+            Conv::Filas(b) => b.fila(m, o),
             Conv::General(t) => {
                 let mut v = vec![0f64; nc];
                 memo.0.resize(4096, (0, [0; 3]));
@@ -183,35 +192,34 @@ impl<'a> Salida<'a> {
         }
     }
     /// Todas las filas a la vez, sin reducir.
-    pub(super) fn todo(self, d: &[u8], paso: usize) -> (Imagen, Option<Plano>) {
+    pub(super) fn todo(self, d: Cow<[u8]>, paso: usize) -> (Imagen, Option<Plano>) {
         let (w, h, n) = (self.w, self.h, self.n);
         let con_a = self.r.clave.is_some();
+        if matches!(self.conv, Conv::Igual) && self.bpc == 8 && !con_a && d.len() >= w * h * n {
+            // ya están como se quieren
+            let mut px = d.into_owned();
+            px.truncate(w * h * n);
+            return (Imagen { w, h, n, px, alfa: None, red: (1, 1), ..Default::default() }, None);
+        }
         let mut px = vec![0u8; w * h * n];
         let mut al = vec![0u8; if con_a { w * h } else { 0 }];
         if w * h > 0 {
             let hilos = if w * h > 100_000 { crate::freno::hilos() } else { 1 };
             let bloque = h.div_ceil(hilos).max(1);
-            std::thread::scope(|s| {
-                let mut al = &mut al[..];
-                for (i, o) in px.chunks_mut(bloque * w * n).enumerate() {
-                    let k = if con_a { o.len() / n } else { 0 };
-                    let (a, r) = std::mem::take(&mut al).split_at_mut(k);
-                    al = r;
-                    let yo = &self;
-                    let mut corre = move || {
-                        let mut memo = Memo::default();
-                        let mut ms = vec![];
-                        for (j, o) in o.chunks_mut(w * n).enumerate() {
-                            let f = d.get((i * bloque + j) * paso..).unwrap_or(&[]);
-                            let a = if con_a { Some(&mut a[j * w..(j + 1) * w]) } else { None };
-                            yo.convierte(&f[..f.len().min(paso)], &mut ms, o, a, &mut memo);
-                        }
-                    };
-                    if hilos == 1 {
-                        corre()
-                    } else {
-                        s.spawn(corre);
-                    }
+            let mut al = &mut al[..];
+            let mut partes = vec![];
+            for (i, o) in px.chunks_mut(bloque * w * n).enumerate() {
+                let (a, r) = std::mem::take(&mut al).split_at_mut(if con_a { o.len() / n } else { 0 });
+                al = r;
+                partes.push((i * bloque, o, a));
+            }
+            crate::pool::reparte(hilos, partes, |(y, o, a)| {
+                let mut memo = Memo::default();
+                let mut ms = vec![];
+                for (j, o) in o.chunks_mut(w * n).enumerate() {
+                    let f = d.get((y + j) * paso..).unwrap_or(&[]);
+                    let a = if con_a { Some(&mut a[j * w..(j + 1) * w]) } else { None };
+                    self.convierte(&f[..f.len().min(paso)], &mut ms, o, a, &mut memo);
                 }
             });
         }
