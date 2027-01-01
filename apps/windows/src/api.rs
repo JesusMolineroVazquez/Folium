@@ -223,6 +223,8 @@ extern "system" {
     pub fn GetScrollInfo(v: H, b: i32, s: *mut SCROLLINFO) -> i32;
     pub fn LoadCursorW(i: H, n: usize) -> H;
     pub fn LoadIconW(i: H, n: usize) -> H;
+    pub fn LoadImageW(i: H, n: usize, tipo: u32, w: i32, h: i32, c: u32) -> H;
+    pub fn DestroyIcon(i: H) -> i32;
     pub fn SetCursor(c: H) -> H;
     pub fn SetCapture(v: H) -> H;
     pub fn ReleaseCapture() -> i32;
@@ -360,6 +362,7 @@ pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_DROPFILES: u32 = 0x0233;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_DPICHANGED: u32 = 0x02E0;
+pub const WM_SETICON: u32 = 0x0080;
 
 // del árbol
 pub const TVI_ROOT: isize = -0x10000;
