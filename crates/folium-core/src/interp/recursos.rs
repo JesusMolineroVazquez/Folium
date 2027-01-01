@@ -79,6 +79,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let m = doc.matriz(&s.dict).por(&ctm);
         let l = self.compila(&s, Gs::new())?;
+        // si no dice cuál, el que en su espacio sea el negro
         let mut fondo = [0.0; 3];
         if luz {
             let gr = doc.at(&s.dict, "Group");
@@ -94,7 +95,6 @@ impl<'a, 'b> Interp<'a, 'b> {
                         _ => fondo,
                     }
                 }
-                (None, Some(cs)) => fondo = cs.rgb(&cs.inicial()),
                 _ => {}
             }
         }

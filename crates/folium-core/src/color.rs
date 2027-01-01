@@ -3,6 +3,7 @@ use crate::doc::Doc;
 use crate::function::{Funcion, MAX_SAL};
 use crate::obj::*;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 mod bytes;
 
@@ -356,31 +357,104 @@ pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Rgb {
     [o[0], o[1], o[2]]
 }
 
-/// Las tintas que dan un color, con todo el negro que se pueda: lo contrario de `cmyk`. Lo que no se puede imprimir se queda en lo más
-/// parecido.
+/// Las tintas que dan un color, con casi todo el negro que se pueda: lo contrario de `cmyk`. Lo que no se puede imprimir se queda en lo
+/// más parecido.
 pub fn a_cmyk(c: Rgb) -> [f32; 4] {
-    // como si cada tinta quitara del todo su color y nada de los demás
-    let ideal = |c: Rgb| {
-        let k = 1.0 - c[0].max(c[1]).max(c[2]);
-        let q = if k < 1.0 { 1.0 / (1.0 - k) } else { 0.0 };
-        [(1.0 - k - c[0]) * q, (1.0 - k - c[1]) * q, (1.0 - k - c[2]) * q, k]
-    };
-    let quiere = ideal(c);
-    let mut t = quiere;
-    // y se corrige con lo que dan de verdad
-    for _ in 0..12 {
-        let da = ideal(cmyk(t[0], t[1], t[2], t[3]));
-        let mut mueve = 0.0f32;
-        for i in 0..4 {
-            let n = (t[i] + quiere[i] - da[i]).clamp(0.0, 1.0);
-            mueve = mueve.max((n - t[i]).abs());
-            t[i] = n;
+    // buscarlas cuesta: se buscan las de los colores de una rejilla, según hacen falta, y lo de en medio sale de las de alrededor
+    const N: usize = 33;
+    static REJILLA: [AtomicU64; N * N * N] = [const { AtomicU64::new(0) }; N * N * N];
+    let (mut i, mut f) = ([0; 3], [0.0; 3]);
+    for t in 0..3 {
+        let x = c[t].clamp(0.0, 1.0) * (N - 1) as f32;
+        i[t] = (x as usize).min(N - 2);
+        f[t] = x - i[t] as f32;
+    }
+    let mut o = [0.0; 4];
+    for k in 0..8 {
+        let e = [k >> 2, k >> 1 & 1, k & 1];
+        let p = (0..3).fold(1.0, |p, t| p * if e[t] == 1 { f[t] } else { 1.0 - f[t] });
+        if p == 0.0 {
+            continue;
         }
-        if mueve < 1e-3 {
-            break;
+        let n = [i[0] + e[0], i[1] + e[1], i[2] + e[2]];
+        let g = &REJILLA[(n[0] * N + n[1]) * N + n[2]];
+        let mut v = g.load(Relaxed);
+        if v == 0 {
+            // de 0 a 65534 cada una, más uno
+            v = busca_tintas(n.map(|x| x as f32 / (N - 1) as f32)).iter().fold(0, |v, t| v << 16 | (t * 65534.0 + 1.5) as u64);
+            g.store(v, Relaxed);
+        }
+        for (t, o) in o.iter_mut().enumerate() {
+            *o += p * ((v >> (48 - 16 * t) & 0xFFFF) as f32 - 1.0) / 65534.0;
         }
     }
-    t
+    o
+}
+fn busca_tintas(c: Rgb) -> [f32; 4] {
+    // tanto negro como se pueda sin pasarse en ningún color, y lo que falte, como si cada tinta solo quitara el suyo
+    let (mut k, mut paso) = (0.0, 0.5);
+    for _ in 0..10 {
+        let g = cmyk(0.0, 0.0, 0.0, k + paso);
+        if (0..3).all(|i| g[i] >= c[i] - 1e-3) {
+            k += paso;
+        }
+        paso /= 2.0;
+    }
+    k = if k > 0.998 { 1.0 } else { k };
+    let g = cmyk(0.0, 0.0, 0.0, k);
+    let t = |i: usize| (1.0 - c[i] / g[i].max(1e-3)).clamp(0.0, 1.0);
+    let a = ajusta(c, [t(0), t(1), t(2), k]);
+    if a.1 < 1e-4 {
+        return a.0;
+    }
+    // desde otro sitio, por si se ha atascado
+    let b = ajusta(c, [1.0 - c[0], 1.0 - c[1], 1.0 - c[2], 0.0]);
+    if b.1 < a.1 { b.0 } else { a.0 }
+}
+/// Las corrige con lo que dan de verdad, moviéndolas lo menos posible (Gauss-Newton). También, lo que les falta.
+fn ajusta(c: Rgb, mut t: [f32; 4]) -> ([f32; 4], f32) {
+    let da = |t: &[f32; 4]| cmyk(t[0], t[1], t[2], t[3]);
+    let falta = |t: &[f32; 4]| std::array::from_fn(|i| c[i] - da(t)[i]);
+    let mide = |r: &Rgb| r.iter().map(|x| x * x).sum::<f32>();
+    let mut r: Rgb = falta(&t);
+    let mut freno = 1e-3;
+    for _ in 0..40 {
+        if mide(&r) < 1e-6 {
+            break;
+        }
+        // cuánto cambia cada color con cada tinta
+        let mut j: [Rgb; 4] = std::array::from_fn(|i| {
+            let (mut a, mut b) = (t, t);
+            a[i] = (t[i] - 0.02).max(0.0);
+            b[i] = (t[i] + 0.02).min(1.0);
+            let (x, y) = (da(&a), da(&b));
+            std::array::from_fn(|k| (y[k] - x[k]) / (b[i] - a[i]))
+        });
+        // las que ya no dan más de sí se quedan quietas
+        let mut d = [0.0f32; 4];
+        for _ in 0..4 {
+            let m: [[f32; 3]; 3] = std::array::from_fn(|a| std::array::from_fn(|b| j.iter().map(|j| j[a] * j[b]).sum::<f32>() + if a == b { freno } else { 0.0 }));
+            let Some(l) = resuelve(m, r) else { break };
+            d = j.map(|j| (0..3).map(|k| j[k] * l[k]).sum());
+            let Some(i) = (0..4).find(|i| t[*i] <= 0.0 && d[*i] < 0.0 || t[*i] >= 1.0 && d[*i] > 0.0) else { break };
+            j[i] = [0.0; 3];
+        }
+        let n = std::array::from_fn(|i| (t[i] + d[i]).clamp(0.0, 1.0));
+        let q = falta(&n);
+        if mide(&q) < mide(&r) {
+            (t, r, freno) = (n, q, freno * 0.3);
+        } else {
+            freno *= 10.0;
+        }
+    }
+    (t, mide(&r))
+}
+/// Tres ecuaciones con tres incógnitas.
+fn resuelve(m: [[f32; 3]; 3], r: Rgb) -> Option<Rgb> {
+    let det = |a: Rgb, b: Rgb, c: Rgb| a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    let d = det(m[0], m[1], m[2]);
+    // (la matriz es simétrica: sus filas son sus columnas)
+    (d.abs() > 1e-20).then(|| [det(r, m[1], m[2]) / d, det(m[0], r, m[2]) / d, det(m[0], m[1], r) / d])
 }
 
 /// Los espacios sin datos son siempre el mismo, para que dos estados iguales se reconozcan.
@@ -649,4 +723,24 @@ fn xyz_srgb(x: [f64; 3], blanco: &[f64; 3]) -> Rgb {
     let w = [0.95047, 1.0, 1.08883];
     let y: [f64; 3] = std::array::from_fn(|i| x[i] / blanco[i] * w[i]);
     std::array::from_fn(|i| a_srgb((D65[i * 3] * y[0] + D65[i * 3 + 1] * y[1] + D65[i * 3 + 2] * y[2]) as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// De tinta a luz, a tinta y otra vez a luz, todo se queda casi igual.
+    #[test]
+    fn tintas_de_ida_y_vuelta() {
+        let (mut peor, mut suma) = (0.0f32, 0.0);
+        for i in 0..11 * 11 * 11 * 11 {
+            let v = [i % 11, i / 11 % 11, i / 121 % 11, i / 1331].map(|x| x as f32 / 10.0);
+            let c = cmyk(v[0], v[1], v[2], v[3]);
+            let t = a_cmyk(c);
+            let d = cmyk(t[0], t[1], t[2], t[3]);
+            let e = (0..3).map(|i| (c[i] - d[i]).abs()).fold(0.0, f32::max);
+            peor = peor.max(e);
+            suma += e;
+        }
+        assert!(peor < 0.06 && suma / 14641.0 < 0.005, "{peor} {}", suma / 14641.0);
+    }
 }

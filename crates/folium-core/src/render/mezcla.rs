@@ -230,6 +230,15 @@ impl Mezclador {
     /// Las tintas se funden al revés que la luz: con lo que les falta para llenarse (11.3.5.1). El negro va por su cuenta, y en los
     /// modos que no separan los colores es el de debajo o, en Luminosity, el de encima (11.3.5.3).
     fn tintas(&mut self, b: Rgb, s: Rgb) -> Rgb {
+        // lo más corriente: una sombra sobre papel blanco, o lo blanco de una imagen
+        if self.bm == Mezcla::Multiply {
+            if b == [1.0; 3] {
+                return s;
+            }
+            if s == [1.0; 3] {
+                return b;
+            }
+        }
         if let Some((x, y, r)) = self.hecho {
             if (x, y) == (b, s) {
                 return r;
