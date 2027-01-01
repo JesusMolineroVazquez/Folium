@@ -28,7 +28,7 @@ retomarlo si se corta.
   hace lo mismo. PDFium lo hace con todas, también las inclinadas, y MuPDF con ninguna. En un rayado con menos de 4 píxeles de una raya a
   la siguiente (`APRETADO`) no se hace, porque saldría casi macizo: `path::pasos` los busca, en un trazo o en muchos seguidos, y van con el
   grosor que tienen. De 3225 páginas juzgadas cambian 4, y ampliados, 7 de 3207 PDFs; los exámenes salen igual. Quitar el ajuste del
-  todo tampoco cambia ningún veredicto, pero toca 652 páginas, casi todas con tablas y marcos que quedan más tenues.
+  todo tampoco cambia ningún veredicto, pero toca 652 páginas y deja más tenues también las líneas sueltas.
 - El oráculo no da más de sí: lo que queda son puntos caóticos, que cambian de color con el último decimal de la cuenta. Hacer la
   misma cuenta en otro orden ya los mueve 0,98, más que los 0,15 que se aleja Folium en esa franja.
 - Fluidez (páginas de internet): pasar página 3,5 ms de mediana, abrir 9 ms, ampliar a 4000 px 24 ms. De 576 páginas, 544 se
