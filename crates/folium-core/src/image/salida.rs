@@ -189,7 +189,7 @@ impl<'a> Salida<'a> {
         let mut px = vec![0u8; w * h * n];
         let mut al = vec![0u8; if con_a { w * h } else { 0 }];
         if w * h > 0 {
-            let hilos = if w * h > 100_000 { crate::hilos() } else { 1 };
+            let hilos = if w * h > 100_000 { crate::freno::hilos() } else { 1 };
             let bloque = h.div_ceil(hilos).max(1);
             std::thread::scope(|s| {
                 let mut al = &mut al[..];

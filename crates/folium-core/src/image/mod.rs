@@ -73,7 +73,7 @@ fn promedia(w: usize, h: usize, n: usize, px: &[u8], kx: usize, ky: usize) -> (u
     if w * h == 0 {
         return (w2, h2, o);
     }
-    let bloque = h2.div_ceil(if w * h > 1 << 20 { crate::hilos() } else { 1 });
+    let bloque = h2.div_ceil(if w * h > 1 << 20 { crate::freno::hilos() } else { 1 });
     std::thread::scope(|s| {
         for (b, o) in o.chunks_mut(bloque * w2 * n).enumerate() {
             let mut corre = move || {
@@ -188,10 +188,6 @@ impl Ref {
     /// ¿Trae máscara blanda? Entonces la del estado gráfico no cuenta (11.6.5.3).
     pub fn manda_la_suya(&self) -> bool {
         self.smask_dentro || self.s.dict.has("SMask") && self.smask.is_some()
-    }
-    /// ¿Lleva opacidad propia?
-    pub fn con_alfa(&self) -> bool {
-        self.smask.is_some() || self.mascara.is_some() || self.clave.is_some() || self.smask_dentro
     }
     /// Los píxeles, sabiendo que se va a ver a unos `tw`×`th`, y si derecha o girada.
     pub fn carga(&self, doc: &Doc, tw: f64, th: f64, recta: bool) -> Arc<Imagen> {

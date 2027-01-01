@@ -123,10 +123,9 @@ pub fn dibuja(doc: &Doc, l: &Lista, m: &M, w: usize, h: usize, sal: &mut [u8], p
             p.suelta(capa);
         }
     };
-    let n = crate::hilos().min(baldosas.len());
+    let n = crate::freno::hilos().min(baldosas.len());
     crate::pool::en_paralelo(n, &trabaja);
 }
-pub const PILA: usize = if cfg!(target_pointer_width = "64") { 512 << 20 } else { 32 << 20 };
 
 /// Reparte los elementos de las listas grandes entre las baldosas que tocan.
 fn indexa(l: &Lista, m: &M, bal: &[IRect], (nx, ny, w, h): (usize, usize, usize, usize), out: &mut HashMap<(usize, [u64; 6]), Vec<Vec<u32>>>, prof: usize, vistas: &mut usize) {
@@ -373,7 +372,7 @@ impl<'a> Pintor<'a> {
                     // nadie la toca: en su sitio exacto, y los bordes, según lo que ocupa de cada píxel
                     let mut tmp = self.capa(r);
                     let r = self.muestrea(&im, &mt, lados, false, &mut tmp);
-                    self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa, true);
+                    self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa);
                     self.suelta(tmp);
                     return;
                 }
@@ -383,7 +382,7 @@ impl<'a> Pintor<'a> {
                 }
                 let mut tmp = self.capa(r);
                 let r = self.muestrea(&im, &mt, lados, true, &mut tmp);
-                self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa, true);
+                self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa);
                 self.suelta(tmp);
             }
             Que::Plantilla { r: im, m: mi, tinta } => {
@@ -408,7 +407,7 @@ impl<'a> Pintor<'a> {
             Que::Degradado { s, m: ms } => {
                 let mut tmp = self.capa(r);
                 s.pinta(&ms.por(m), r, &mut tmp.px, false);
-                self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa, false);
+                self.pinta_capa(&rec, r, &tmp, est.alfa, est.mezcla, capa);
                 self.suelta(tmp);
             }
             Que::Forma { l: f, m: mf } => {
@@ -419,7 +418,7 @@ impl<'a> Pintor<'a> {
                 if f.peso > PESADA && !capa.ko && !self.fina && self.repetida(f, &mt, r) {
                     let fondo = (!f.llana).then(|| self.fondo(capa, r));
                     let c = self.hecha(f, &mt, r, fondo, false, capa.forma.is_some());
-                    self.pinta_capa(&rec, r, &c, 1.0, Mezcla::Normal, capa, false);
+                    self.pinta_capa(&rec, r, &c, 1.0, Mezcla::Normal, capa);
                     self.suelta(c);
                     return;
                 }
@@ -430,7 +429,7 @@ impl<'a> Pintor<'a> {
                 if self.toca_fino(g) && *aislado && !*ko && !capa.ko && capa.forma.is_none() {
                     let c = if self.fina { self.copia_fina(g, &mt, r) } else { Some(self.fino(g, &mt, r, self.cx.puntos, true)) };
                     if let Some(c) = c {
-                        self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);
+                        self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa);
                         self.suelta(c);
                         return;
                     }
@@ -441,7 +440,7 @@ impl<'a> Pintor<'a> {
                 if g.peso > PESADA && !self.fina && self.repetida(g, &mt, r) {
                     let fondo = (!aislado && (!g.llana || *ko)).then(|| self.fondo(capa, r));
                     let c = self.hecha(g, &mt, r, fondo, *ko, capa.ko || capa.forma.is_some());
-                    self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);
+                    self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa);
                     self.suelta(c);
                     return;
                 }
@@ -456,7 +455,7 @@ impl<'a> Pintor<'a> {
                 let bal = self.baldosa;
                 self.lista(g, &mt, &Recorte::de(r), &mut c);
                 self.baldosa = bal;
-                self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa, false);
+                self.pinta_capa(&rec, r, &c, est.alfa, est.mezcla, capa);
                 self.suelta(c);
             }
         }

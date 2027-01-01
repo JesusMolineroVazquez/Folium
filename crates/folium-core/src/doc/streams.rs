@@ -16,14 +16,14 @@ impl Doc {
         });
         v.get(v.partition_point(|x| *x < p)).copied()
     }
-    pub fn crudo<'a>(&'a self, s: &'a Stream) -> &'a [u8] {
+    pub(crate) fn crudo<'a>(&'a self, s: &'a Stream) -> &'a [u8] {
         match &s.raw {
             Raw::File(p, n) => self.data.get(*p..*p + *n).unwrap_or(&[]),
             Raw::Mem(v) => v,
         }
     }
     /// Los filtros y sus parámetros.
-    pub fn filtros(&self, dic: &Dict) -> Vec<(Name, Params)> {
+    pub(crate) fn filtros(&self, dic: &Dict) -> Vec<(Name, Params)> {
         let f = self.at2(dic, "Filter", "F");
         let p = self.at2(dic, "DecodeParms", "DP");
         let par = |o: &Obj| -> Params {
@@ -57,7 +57,7 @@ impl Doc {
         }
     }
     /// Los bytes tal y como estaban antes de cifrarlos.
-    pub fn descifrado<'a>(&'a self, s: &'a Stream, fs: &mut Vec<(Name, Params)>) -> std::borrow::Cow<'a, [u8]> {
+    pub(crate) fn descifrado<'a>(&'a self, s: &'a Stream, fs: &mut Vec<(Name, Params)>) -> std::borrow::Cow<'a, [u8]> {
         let raw = self.crudo(s);
         let Some(c) = &self.crypt else {
             fs.retain(|f| &*f.0 != b"Crypt");
@@ -91,7 +91,7 @@ impl Doc {
     }
     /// Como `stream`, pero deja de descomprimir cuando ya está lo que hacía falta. `basta` mira lo que hay y dice hasta dónde seguir
     /// (lo que ya hay o menos, si es suficiente).
-    pub fn stream_hasta(&self, s: &Stream, mut basta: impl FnMut(&[u8]) -> usize) -> Vec<u8> {
+    pub(crate) fn stream_hasta(&self, s: &Stream, mut basta: impl FnMut(&[u8]) -> usize) -> Vec<u8> {
         let mut fs = self.filtros(&s.dict);
         let raw = self.descifrado(s, &mut fs);
         match &fs[..] {
@@ -110,11 +110,11 @@ impl Doc {
             _ => self.stream(s),
         }
     }
-    pub fn stream(&self, s: &Stream) -> Vec<u8> {
+    pub(crate) fn stream(&self, s: &Stream) -> Vec<u8> {
         self.decodifica(s, true)
     }
     /// Aplica los filtros hasta llegar a uno de imagen, que devuelve sin aplicar.
-    pub fn stream_imagen<'a>(&'a self, s: &'a Stream, tope: usize) -> (std::borrow::Cow<'a, [u8]>, Option<(Name, Params)>) {
+    pub(crate) fn stream_imagen<'a>(&'a self, s: &'a Stream, tope: usize) -> (std::borrow::Cow<'a, [u8]>, Option<(Name, Params)>) {
         let mut fs = self.filtros(&s.dict);
         let mut b = self.descifrado(s, &mut fs);
         let n = fs.len();

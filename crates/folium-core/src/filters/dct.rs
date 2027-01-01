@@ -5,7 +5,6 @@ pub struct Jpeg {
     pub n: usize,
     /// Intercalado, 8 bits por componente, ya en RGB o CMYK si el fichero iba en YCC o YCCK.
     pub datos: Vec<u8>,
-    pub adobe: bool,
 }
 
 const ZZ: [u8; 64] = [
@@ -145,27 +144,6 @@ struct Comp {
     ac: usize,
     pred: i32,
     co: Vec<i16>,
-}
-
-/// Las medidas y componentes, sin descomprimir.
-pub fn medidas(d: &[u8]) -> Option<(usize, usize, usize)> {
-    let mut p = 0;
-    while p + 9 < d.len() {
-        if d[p] != 0xff {
-            p += 1;
-            continue;
-        }
-        let m = d[p + 1];
-        match m {
-            0xff => p += 1,
-            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
-                return Some((d[p + 7] as usize * 256 + d[p + 8] as usize, d[p + 5] as usize * 256 + d[p + 6] as usize, *d.get(p + 9)? as usize));
-            }
-            0 | 1 | 0xd0..=0xd8 => p += 2,
-            _ => p += 2 + (d[p + 2] as usize * 256 + d[p + 3] as usize),
-        }
-    }
-    None
 }
 
 pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
@@ -331,7 +309,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
             let tarea = |by0: usize, o: &mut [u8]| {
                 idct_bloque(co, q, bw, by0, o, paso, des);
             };
-            let nh = if c.bw * c.bh > 2000 { crate::hilos() } else { 1 };
+            let nh = if c.bw * c.bh > 2000 { crate::freno::hilos() } else { 1 };
             if nh > 1 {
                 let por = c.bh.div_ceil(nh);
                 std::thread::scope(|s| {
@@ -411,7 +389,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
             }
         }
     };
-    let nh = if w * h > 200_000 { crate::hilos() } else { 1 };
+    let nh = if w * h > 200_000 { crate::freno::hilos() } else { 1 };
     if nh > 1 {
         let por = h.div_ceil(nh);
         std::thread::scope(|s| {
@@ -423,7 +401,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
     } else {
         filas(0, &mut datos);
     }
-    Some(Jpeg { w, h, n, datos, adobe: adobe.is_some() })
+    Some(Jpeg { w, h, n, datos })
 }
 
 /// El alto, cuando la cabecera dice 0, viene en un segmento DNL detrás del primer barrido.

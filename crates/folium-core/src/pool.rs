@@ -1,9 +1,12 @@
 //! Hilos reutilizables con pila grande: evita crear y destruir hilos del sistema (y reservar su pila) en cada página o tesela.
-use crate::render::PILA;
+use crate::freno::hilos;
 use std::any::Any;
 use std::cell::Cell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+/// La pila de cada hilo: los objetos de un PDF pueden anidarse mucho. No ocupa memoria hasta que se usa.
+const PILA: usize = if cfg!(target_pointer_width = "64") { 512 << 20 } else { 32 << 20 };
 
 thread_local! {
     /// Este hilo ya corre con `PILA` bytes de pila.
@@ -93,7 +96,7 @@ fn toma() -> Arc<Hilo> {
 }
 
 fn devuelve(h: Arc<Hilo>) {
-    let tope = crate::hilos().saturating_add(4);
+    let tope = hilos().saturating_add(4);
     let mut l = libres().lock().unwrap_or_else(|e| e.into_inner());
     if l.len() < tope {
         l.push(h);

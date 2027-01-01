@@ -349,7 +349,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             let p0 = m.ap(x, y);
             let p1 = m.ap(x + w, y + h);
             let r = Rect::new(p0.0.min(p1.0), p0.1.min(p1.1), p0.0.max(p1.0), p0.1.max(p1.1));
-            self.rectangulo(r, par, tinta);
+            self.rectangulo(r, tinta);
             return;
         }
         let m = self.gs.ctm;

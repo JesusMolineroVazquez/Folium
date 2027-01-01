@@ -235,12 +235,11 @@ impl<'a> Pintor<'a> {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn pinta_capa(&mut self, rec: &Recorte, r: IRect, c: &Capa, alfa: f32, bm: Mezcla, capa: &mut Capa, sin_bordes: bool) {
+    pub(super) fn pinta_capa(&mut self, rec: &Recorte, r: IRect, c: &Capa, alfa: f32, bm: Mezcla, capa: &mut Capa) {
         let r = r.corta(&c.r).corta(&rec.r.enteros());
         if r.vacio() {
             return;
         }
-        let _ = sin_bordes;
         let src = Fuente::Capa(c);
         let mut fila = std::mem::take(&mut self.fila);
         for y in r.y0..r.y1 {

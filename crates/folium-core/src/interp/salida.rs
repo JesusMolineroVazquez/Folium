@@ -1,6 +1,6 @@
 //! Lo que se va poniendo en la lista: trazados, recortes y objetos de texto.
 use super::*;
-use crate::path::caja_trazo;
+use crate::path::{RECTANGULO, caja_trazo};
 
 /// Los datos de la lista ya acabada.
 pub(super) fn cuenta(mut l: Lista) -> Arc<Lista> {
@@ -168,9 +168,9 @@ impl<'a, 'b> Interp<'a, 'b> {
             return;
         }
         let (bm, masc) = (self.gs.bm, self.gs.masc.clone());
-        if let (Some(par), false, true) = (relleno, trazo, self.gs.af == 1.0 && bm == Mezcla::Normal && masc.is_none()) {
+        if relleno.is_some() && !trazo && self.gs.af == 1.0 && bm == Mezcla::Normal && masc.is_none() {
             if let Some(r) = p.t().como_rect() {
-                return self.rectangulo(r, par, tinta);
+                return self.rectangulo(r, tinta);
             }
         }
         let (t, _) = self.l.mete(p, &M::ID);
@@ -180,7 +180,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
     /// Un rectángulo opaco. Los que van seguidos, del mismo color y pegados, se juntan en un solo trazado: sin rendijas entre ellos
     /// y sin repetir trabajo.
-    pub(super) fn rectangulo(&mut self, r: Rect, par: bool, tinta: u32) {
+    pub(super) fn rectangulo(&mut self, r: Rect, tinta: u32) {
         let caja = r.corta(&self.caja_clip());
         if caja.vacio() || self.n_ocultas > 0 {
             return;
@@ -195,8 +195,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                         Que::Relleno { t, tinta: t2, .. }
                             if *t2 == tinta && (t.o + t.no) as usize == self.l.ops.len() && (t.p + t.np) as usize == self.l.pts.len() =>
                         {
-                            use crate::path::{CIERRA, LINEA, MUEVE};
-                            self.l.ops.extend_from_slice(&[MUEVE, LINEA, LINEA, LINEA, CIERRA]);
+                            self.l.ops.extend_from_slice(&RECTANGULO);
                             self.l.pts.extend_from_slice(&[(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]);
                             t.no += 5;
                             t.np += 4;
@@ -205,13 +204,13 @@ impl<'a, 'b> Interp<'a, 'b> {
                             return;
                         }
                         Que::Rect { i: ri, tinta: t2 } if *t2 == tinta => {
-                            use crate::path::{CIERRA, LINEA, MUEVE};
                             let r0 = self.l.rects[*ri as usize];
                             if *ri as usize + 1 == self.l.rects.len() {
                                 self.l.rects.pop();
                             }
                             let t = Trozo { o: self.l.ops.len() as u32, no: 10, p: self.l.pts.len() as u32, np: 8 };
-                            self.l.ops.extend_from_slice(&[MUEVE, LINEA, LINEA, LINEA, CIERRA, MUEVE, LINEA, LINEA, LINEA, CIERRA]);
+                            self.l.ops.extend_from_slice(&RECTANGULO);
+                            self.l.ops.extend_from_slice(&RECTANGULO);
                             self.l.pts.extend_from_slice(&[
                                 (r0.x0, r0.y0), (r0.x1, r0.y0), (r0.x1, r0.y1), (r0.x0, r0.y1),
                                 (r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1),
@@ -229,7 +228,6 @@ impl<'a, 'b> Interp<'a, 'b> {
         let idx = self.l.rects.len() as u32;
         self.l.rects.push(r);
         let e = self.estado(1.0, Mezcla::Normal, None);
-        let _ = par;
         self.l.items.push(Item { que: Que::Rect { i: idx, tinta }, clip: self.gs.clip, est: e, caja: caja32(&caja) });
         self.rects = Some((self.l.items.len() - 1, 1));
     }

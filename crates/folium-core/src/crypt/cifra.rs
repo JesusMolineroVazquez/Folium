@@ -72,7 +72,7 @@ fn aes_tab() -> &'static AesTab {
     })
 }
 
-struct Aes {
+pub(super) struct Aes {
     rk: Vec<[u8; 16]>,
 }
 
@@ -121,7 +121,7 @@ impl Aes {
             }
         }
     }
-    fn enc(&self, b: &mut [u8; 16]) {
+    pub(super) fn enc(&self, b: &mut [u8; 16]) {
         let t = aes_tab();
         let n = self.rk.len() - 1;
         for i in 0..16 {

@@ -11,6 +11,8 @@ pub const MUEVE: u8 = 0;
 pub const LINEA: u8 = 1;
 pub const CURVA: u8 = 2;
 pub const CIERRA: u8 = 3;
+/// Las órdenes de un rectángulo, que lleva cuatro puntos.
+pub const RECTANGULO: [u8; 5] = [MUEVE, LINEA, LINEA, LINEA, CIERRA];
 
 #[derive(Clone, Default, Debug)]
 pub struct Path {
@@ -60,7 +62,7 @@ impl Path {
         r
     }
     pub fn rect(r: &Rect) -> Path {
-        Path { ops: vec![MUEVE, LINEA, LINEA, LINEA, CIERRA], p: vec![(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)] }
+        Path { ops: RECTANGULO.to_vec(), p: vec![(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)] }
     }
     pub fn con(&self, m: &M) -> Path {
         Path { ops: self.ops.clone(), p: self.p.iter().map(|p| m.ap(p.0, p.1)).collect() }
@@ -359,6 +361,3 @@ pub fn aplana(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), to
     f(p3);
 }
 
-pub fn irect_de(r: &IRect) -> Rect {
-    r.f()
-}

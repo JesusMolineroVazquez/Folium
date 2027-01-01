@@ -113,7 +113,6 @@ pub struct Tipo3 {
     pub procs: HashMap<u8, Arc<Stream>>,
     pub matriz: M,
     pub recursos: Obj,
-    pub id: u32,
 }
 
 enum Modo {
@@ -230,10 +229,9 @@ impl Fuente {
             self.em = 1.9 * ancho;
         }
         self.modo = Modo::Simple(let_);
-        self.t3 = Some(Tipo3 { procs, matriz: m, recursos: doc.at(d, "Resources"), id: self.id as u32 });
+        self.t3 = Some(Tipo3 { procs, matriz: m, recursos: doc.at(d, "Resources") });
     }
 
-    /// Recorre una cadena letra a letra.
     /// La cadena en trozos por los que se puede partir, para no tener de una vez todas las letras de una que mida cien megas.
     pub fn trozos<'a>(&self, s: &'a [u8]) -> std::slice::Chunks<'a, u8> {
         s.chunks(if let Modo::Simple(_) = &self.modo { 4096 } else { s.len().max(1) })

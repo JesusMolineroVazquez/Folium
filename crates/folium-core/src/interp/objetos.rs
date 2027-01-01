@@ -53,7 +53,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
     }
     /// Interpreta un formulario (una vez por cada estado heredado distinto).
-    pub(super) fn compila(&mut self, s: &Arc<Stream>, gs: Gs, _m: M) -> Option<Arc<Lista>> {
+    pub(super) fn compila(&mut self, s: &Arc<Stream>, gs: Gs) -> Option<Arc<Lista>> {
         let doc = self.c.doc;
         let propio = s.dict.has("Resources");
         let clave = (s.id.0 as u64, gs.huella(&self.res, propio));
@@ -71,7 +71,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         self.c.en_curso.push(clave.0);
         let b = doc.stream(s);
         let res = if propio { doc.at(&s.dict, "Resources") } else { self.res.clone() };
-        let caja = doc.nums(&doc.at(&s.dict, "BBox")).and_then(|v| Rect::de(&v));
+        let caja = doc.caja(&s.dict, "BBox");
         let sin_color = self.sin_color;
         let mut i = Interp::new(self.c, gs, res);
         i.sin_color = sin_color;
@@ -88,7 +88,7 @@ impl<'a, 'b> Interp<'a, 'b> {
     }
     fn forma(&mut self, s: &Arc<Stream>, matriz: Option<M>) {
         let doc = self.c.doc;
-        let m = matriz.unwrap_or_else(|| doc.nums(&doc.at(&s.dict, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID)).por(&self.gs.ctm);
+        let m = matriz.unwrap_or_else(|| doc.matriz(&s.dict)).por(&self.gs.ctm);
         if self.c.lector.is_some() {
             return self.lee_forma(s, m);
         }
@@ -103,7 +103,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         if gr.is_some() {
             (gs.af, gs.as_, gs.bm) = (1.0, 1.0, Mezcla::Normal);
         }
-        let Some(l) = self.compila(s, gs, m) else { return };
+        let Some(l) = self.compila(s, gs) else { return };
         if l.items.is_empty() {
             return;
         }
@@ -145,9 +145,9 @@ impl<'a, 'b> Interp<'a, 'b> {
                 o => o,
             };
             let Some(s) = n.as_stream() else { continue };
-            let Some(r) = doc.nums(&doc.at(d, "Rect")).and_then(|v| Rect::de(&v)) else { continue };
-            let Some(b) = doc.nums(&doc.at(&s.dict, "BBox")).and_then(|v| Rect::de(&v)) else { continue };
-            let m = doc.nums(&doc.at(&s.dict, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID);
+            let Some(r) = doc.caja(d, "Rect") else { continue };
+            let Some(b) = doc.caja(&s.dict, "BBox") else { continue };
+            let m = doc.matriz(&s.dict);
             let t = b.con(&m);
             let (sx, sy) = (if t.w() > 0.0 { r.w() / t.w() } else { 1.0 }, if t.h() > 0.0 { r.h() / t.h() } else { 1.0 });
             let a = M::new(sx, 0.0, 0.0, sy, r.x0 - t.x0 * sx, r.y0 - t.y0 * sy);

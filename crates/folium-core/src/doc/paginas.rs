@@ -9,7 +9,7 @@ pub(super) enum Paginas {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Pagina {
+pub(crate) struct Pagina {
     pub dict: Arc<Dict>,
     pub id: u32,
     pub recursos: Obj,
@@ -121,7 +121,7 @@ impl Doc {
         }
         v
     }
-    pub fn pagina(&self, i: usize) -> Option<Pagina> {
+    pub(crate) fn pagina(&self, i: usize) -> Option<Pagina> {
         match self.paginas() {
             Paginas::Lista(v) => v.get(i).cloned(),
             Paginas::Arbol(n) => {
@@ -133,7 +133,7 @@ impl Doc {
         }
     }
     /// Pasa por todas las páginas sin volver a empezar desde la raíz con cada una, hasta que `f` diga que no.
-    pub fn cada_pagina(&self, mut f: impl FnMut(usize, &Pagina) -> bool) {
+    pub(crate) fn cada_pagina(&self, mut f: impl FnMut(usize, &Pagina) -> bool) {
         if let Paginas::Lista(v) = self.paginas() {
             v.iter().enumerate().all(|(i, p)| f(i, p));
             return;

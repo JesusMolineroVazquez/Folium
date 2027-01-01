@@ -80,15 +80,6 @@ impl Aristas {
             self.v.push(v);
         }
     }
-    pub fn poli(&mut self, p: &[(f64, f64)]) {
-        if p.len() < 2 {
-            return;
-        }
-        for w in p.windows(2) {
-            self.seg(w[0], w[1]);
-        }
-        self.seg(p[p.len() - 1], p[0]);
-    }
     /// Un polígono de un trazo, siempre girando en el mismo sentido.
     pub(super) fn convexo(&mut self, p: &[(f64, f64)]) {
         let mut a = 0.0;

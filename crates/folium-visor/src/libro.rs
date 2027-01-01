@@ -1,7 +1,7 @@
 //! Un documento abierto, para usarlo desde varios hilos.
 use folium_core::doc::Doc;
-use folium_core::hoja::{con_pila, medidas, medidas_todas, Hoja};
-use folium_core::render::Formato;
+pub use folium_core::doc::Fallo;
+use folium_core::hoja::{con_pila, medidas, medidas_todas, Formato, Hoja};
 use folium_core::texto::Texto;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -27,13 +27,6 @@ const BYTES_HOJAS: usize = if cfg!(target_os = "android") { 64 << 20 } else { 51
 /// Lo que pueden ocupar los textos que se recuerdan.
 const TEXTOS: usize = 32 << 20;
 
-#[derive(Debug)]
-pub enum Fallo {
-    /// Hace falta una contraseña, o la dada no vale.
-    Clave,
-    Otro(String),
-}
-
 fn a_salvo<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }
@@ -45,8 +38,7 @@ impl Libro {
     }
     pub fn de_fichero(f: std::fs::File, clave: &str) -> Result<Libro, Fallo> {
         let d = folium_core::data::desde_fichero(f).map_err(|e| Fallo::Otro(e.to_string()))?;
-        let doc = a_salvo(|| con_pila(|| Doc::open(d, clave.as_bytes()))).unwrap_or_else(|| Err("error interno".into()));
-        let doc = doc.map_err(|e| if e.contains("contraseña") { Fallo::Clave } else { Fallo::Otro(e) })?;
+        let doc = a_salvo(|| con_pila(|| Doc::open(d, clave.as_bytes()))).unwrap_or_else(|| Err(Fallo::Otro("error interno".into())))?;
         let paginas = a_salvo(|| doc.num_paginas()).unwrap_or(0);
         if paginas == 0 {
             return Err(Fallo::Otro("el documento no tiene páginas".into()));
@@ -61,7 +53,7 @@ impl Libro {
     }
     /// Ancho y alto de una página en puntos, ya girada.
     pub fn medidas(&self, i: usize) -> (f64, f64) {
-        a_salvo(|| medidas(&self.doc, i)).flatten().map_or((612.0, 792.0), |m| (m.0, m.1))
+        a_salvo(|| medidas(&self.doc, i)).flatten().unwrap_or((612.0, 792.0))
     }
     /// Las de todas las páginas, mientras `sigue` diga que sí.
     pub fn todas_las_medidas(&self, sigue: impl Fn() -> bool) -> Vec<(f32, f32)> {
@@ -84,7 +76,7 @@ impl Libro {
         if cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return None;
         }
-        let bytes = h.as_ref().map_or(0, |h| h.lista.bytes());
+        let bytes = h.as_ref().map_or(0, |h| h.bytes());
         let mut v = self.hojas.lock().unwrap();
         v.push_back((i, h.clone(), bytes));
         while v.len() > HOJAS || v.len() > 1 && v.iter().map(|h| h.2).sum::<usize>() > BYTES_HOJAS {
@@ -96,7 +88,7 @@ impl Libro {
     pub fn aligera(&self) {
         self.hojas.lock().unwrap().clear();
         self.textos.lock().unwrap().clear();
-        self.doc.cachés.imagenes.lock().unwrap().clear();
+        self.doc.aligera();
     }
     /// Las letras de una página, si ya se han leído.
     pub fn texto_hecho(&self, i: usize) -> Option<Arc<Texto>> {

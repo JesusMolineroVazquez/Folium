@@ -51,7 +51,6 @@ fn be(d: &[u8], p: usize, n: usize) -> R<usize> {
 #[derive(Clone)]
 struct CompSiz {
     prec: u32,
-    signo: bool,
     dx: usize,
     dy: usize,
 }
@@ -221,8 +220,6 @@ struct Banda {
     orient: u8, // 0 LL, 1 HL, 2 LH, 3 HH
     x0: usize,
     y0: usize,
-    x1: usize,
-    y1: usize,
     prec: Vec<Precinto>,
     mb: u32,
     paso: f32,
@@ -478,7 +475,7 @@ fn codestream(d: &[u8], mitades: u32) -> R<Jpx> {
                 let mut comps = vec![];
                 for i in 0..nc {
                     let v = be(s, 36 + 3 * i, 1)?;
-                    comps.push(CompSiz { prec: (v as u32 & 127) + 1, signo: v & 128 != 0, dx: be(s, 37 + 3 * i, 1)?.max(1), dy: be(s, 38 + 3 * i, 1)?.max(1) });
+                    comps.push(CompSiz { prec: (v as u32 & 127) + 1, dx: be(s, 37 + 3 * i, 1)?.max(1), dy: be(s, 38 + 3 * i, 1)?.max(1) });
                 }
                 let z = Siz { x1: g(0)?, y1: g(1)?, x0: g(2)?, y0: g(3)?, tw: g(4)?, th: g(5)?, tx0: g(6)?, ty0: g(7)?, comps };
                 if z.x1 <= z.x0 || z.y1 <= z.y0 || z.tw == 0 || z.th == 0 || z.tx0 > z.x0 || z.ty0 > z.y0 || nc == 0 || nc > 64 {
@@ -635,7 +632,7 @@ fn codestream(d: &[u8], mitades: u32) -> R<Jpx> {
     }
     // muchas teselas: una por hilo; pocas: los hilos se reparten cada una por dentro
     let lista: Vec<_> = tiles.iter().collect();
-    let (fuera, dentro) = if lista.len() >= 4 && siz.tw.saturating_mul(siz.th) <= 1 << 22 { (crate::hilos().min(lista.len()), 1) } else { (1, crate::hilos()) };
+    let (fuera, dentro) = if lista.len() >= 4 && siz.tw.saturating_mul(siz.th) <= 1 << 22 { (crate::freno::hilos().min(lista.len()), 1) } else { (1, crate::freno::hilos()) };
     let sig = std::sync::atomic::AtomicUsize::new(0);
     let trabaja = || {
         while let Some((it, t)) = lista.get(sig.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
@@ -841,7 +838,7 @@ fn montar(x0: usize, y0: usize, x1: usize, y1: usize, cod: &Cod, q: &Qcd, prec: 
                     prec.push(Precinto { cw, ch, bloques: bl, inc: Arbol::new(cw, ch), zbp: Arbol::new(cw, ch) });
                 }
             }
-            bandas.push(Banda { orient: o, x0: bx0, y0: by0, x1: bx1.max(bx0), y1: by1.max(by0), prec, mb, paso });
+            bandas.push(Banda { orient: o, x0: bx0, y0: by0, prec, mb, paso });
         }
         res.push(Res { x0: rx0, y0: ry0, x1: rx1, y1: ry1, ppx, ppy, pw, ph, bandas });
     }

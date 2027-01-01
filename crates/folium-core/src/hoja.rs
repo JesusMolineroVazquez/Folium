@@ -2,17 +2,18 @@
 use crate::doc::Doc;
 use crate::geom::{Rect, M};
 use crate::lista::Lista;
-use crate::render::{self, Formato};
+use crate::render;
+pub use crate::render::Formato;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 pub struct Hoja {
-    pub lista: Arc<Lista>,
+    lista: Arc<Lista>,
     /// Medidas en puntos, ya girada.
     pub ancho: f64,
     pub alto: f64,
     /// De puntos de PDF a puntos de pantalla (la y hacia abajo).
-    pub base: M,
+    base: M,
 }
 
 /// Ejecuta `f` con una pila grande: los objetos de un PDF pueden anidarse mucho.
@@ -20,9 +21,9 @@ pub fn con_pila<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     crate::pool::con_pila(f)
 }
 
-/// Medidas de una página en puntos y su giro, sin interpretarla.
-pub fn medidas(doc: &Doc, i: usize) -> Option<(f64, f64, M)> {
-    doc.pagina(i).map(|p| medidas_de(doc, &p))
+/// Ancho y alto de una página en puntos, ya girada, sin interpretarla.
+pub fn medidas(doc: &Doc, i: usize) -> Option<(f64, f64)> {
+    doc.pagina(i).map(|p| medidas_de(doc, &p)).map(|m| (m.0, m.1))
 }
 
 /// Las de todas las páginas de una vez, mientras `sigue` diga que sí.
@@ -62,15 +63,19 @@ fn medidas_de(doc: &Doc, p: &crate::doc::Pagina) -> (f64, f64, M) {
 /// Las letras de una página y dónde están, en puntos de pantalla.
 pub fn texto(doc: &Doc, i: usize) -> Option<crate::texto::Texto> {
     let p = doc.pagina(i)?;
-    let (ancho, alto, base) = medidas(doc, i)?;
+    let (ancho, alto, base) = medidas_de(doc, &p);
     Some(con_pila(|| crate::interp::texto(doc, &p, &base, ancho, alto)))
 }
 
 impl Hoja {
+    /// Lo que ocupa en memoria, más o menos.
+    pub fn bytes(&self) -> usize {
+        self.lista.bytes()
+    }
     /// Si `cancela` se enciende mientras se lee, lo leído no vale.
     pub fn new(doc: &Doc, i: usize, cancela: Option<&AtomicBool>) -> Option<Hoja> {
         let p = doc.pagina(i)?;
-        let (ancho, alto, base) = medidas(doc, i)?;
+        let (ancho, alto, base) = medidas_de(doc, &p);
         let lista = con_pila(|| crate::interp::pagina(doc, &p, cancela));
         Some(Hoja { lista, ancho, alto, base })
     }

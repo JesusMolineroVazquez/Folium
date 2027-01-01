@@ -15,7 +15,8 @@ pub enum Obj {
     Array(Arc<Vec<Obj>>),
     Dict(Arc<Dict>),
     Stream(Arc<Stream>),
-    Ref(u32, u16),
+    /// Número y generación. La generación no hace falta para leer, pero sí para volver a escribir la referencia.
+    Ref(u32, #[allow(dead_code)] u16),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,12 +72,6 @@ impl Dict {
     }
     pub fn iter(&self) -> impl Iterator<Item = (&Name, &Obj)> {
         self.v.iter().map(|e| (&e.0, &e.1))
-    }
-    pub fn len(&self) -> usize {
-        self.v.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.v.is_empty()
     }
     pub fn set(&mut self, k: &str, o: Obj) {
         match self.v.binary_search_by(|e| (*e.0).cmp(k.as_bytes())) {
@@ -194,10 +189,6 @@ const MAX_DEPTH: usize = 400;
 impl<'a> Lexer<'a> {
     pub fn new(d: &'a [u8], p: usize) -> Self {
         Lexer { lleno: false, d, p: p.min(d.len()) }
-    }
-    #[inline]
-    pub fn peek(&self) -> Option<u8> {
-        self.d.get(self.p).copied()
     }
     #[inline(always)]
     pub fn skip_ws(&mut self) {

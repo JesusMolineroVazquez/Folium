@@ -1,4 +1,5 @@
 //! Cifrado estándar de PDF: RC4 y AES, revisiones 2 a 6.
+use crate::doc::Fallo;
 use crate::obj::{Dict, Obj};
 use std::sync::Arc;
 
@@ -58,7 +59,7 @@ fn hash_r6(pass: &[u8], sal: &[u8], u: &[u8], r: i64) -> Vec<u8> {
 
 impl Crypt {
     /// Prueba la contraseña como de usuario y como de propietario.
-    pub fn new(enc: &Dict, id0: &[u8], pass: &[u8]) -> Result<Crypt, String> {
+    pub fn new(enc: &Dict, id0: &[u8], pass: &[u8]) -> Result<Crypt, Fallo> {
         // si solo van cifrados los adjuntos, el documento se abre sin contraseña
         let abierto = enc.get("V").int().unwrap_or(0) >= 4 && {
             let libre = |k: &str| match enc.get(k).as_name() {
@@ -72,7 +73,7 @@ impl Crypt {
             r => r,
         }
     }
-    fn abre(enc: &Dict, id0: &[u8], pass: &[u8]) -> Result<Crypt, String> {
+    fn abre(enc: &Dict, id0: &[u8], pass: &[u8]) -> Result<Crypt, Fallo> {
         let v = enc.get("V").int().unwrap_or(0);
         let r = enc.get("R").int().unwrap_or(2);
         let o = enc.get("O").as_str().unwrap_or(&[]).to_vec();
@@ -114,7 +115,7 @@ impl Crypt {
         let hecho = |clave| Crypt { clave, stm, str_, filtros: filtros.clone(), cifra_metadatos: meta };
         if r >= 5 {
             if o.len() < 48 || u.len() < 48 {
-                return Err("cifrado dañado".into());
+                return Err(Fallo::Otro("cifrado dañado".into()));
             }
             let pass = &pass[..pass.len().min(127)];
             let oe = enc.get("OE").as_str().unwrap_or(&[]).to_vec();
@@ -127,7 +128,7 @@ impl Crypt {
                 let k = hash_r6(pass, &o[40..48], &u[..48], r);
                 return Ok(hecho(aes_cbc_dec(&k, Some([0; 16]), &oe[..32])));
             }
-            return Err("contraseña incorrecta".into());
+            return Err(Fallo::Clave);
         }
         let acolchar = |p: &[u8]| -> Vec<u8> {
             let mut x = p[..p.len().min(32)].to_vec();
@@ -191,9 +192,9 @@ impl Crypt {
             if u.len() < 16 {
                 return Ok(hecho(k));
             }
-            return Err("hace falta contraseña".into());
+            return Err(Fallo::Clave);
         }
-        Err("contraseña incorrecta".into())
+        Err(Fallo::Clave)
     }
     pub fn metodo(&self, nombre: &[u8]) -> Method {
         self.filtros.iter().find(|x| &*x.0 == nombre).map_or(Method::None, |x| x.1)
@@ -248,6 +249,7 @@ impl Crypt {
 
 #[cfg(test)]
 mod tests {
+    use super::cifra::Aes;
     use super::*;
     fn hex(d: &[u8]) -> String {
         d.iter().map(|b| format!("{b:02x}")).collect()

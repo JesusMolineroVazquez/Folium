@@ -1,6 +1,7 @@
 //! El documento: tablas de referencias, objetos, páginas y reparación de ficheros rotos.
 use crate::crypt::Crypt;
 use crate::data::Data;
+use crate::geom::{M, Rect};
 use crate::obj::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,7 +13,7 @@ mod streams;
 mod xref;
 
 use paginas::Paginas;
-pub use paginas::Pagina;
+pub(crate) use paginas::Pagina;
 use xref::{Ent, Xref};
 
 struct ObjStm {
@@ -25,6 +26,22 @@ struct ObjStm {
 const OBJETOS: usize = 1 << 17;
 const STM_GRANDE: usize = 8 << 20;
 
+/// Por qué no se puede abrir un documento.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fallo {
+    /// Hace falta una contraseña, o la dada no vale.
+    Clave,
+    Otro(String),
+}
+impl std::fmt::Display for Fallo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Fallo::Clave => f.write_str("hace falta una contraseña, o la dada no vale"),
+            Fallo::Otro(e) => f.write_str(e),
+        }
+    }
+}
+
 pub struct Doc {
     data: Data,
     base: usize,
@@ -32,13 +49,15 @@ pub struct Doc {
     cache: RwLock<crate::rapido::Mapa<u32, Obj>>,
     stms: Mutex<HashMap<u32, Arc<ObjStm>>>,
     crypt: Option<Crypt>,
-    pub trailer: Dict,
+    trailer: Dict,
     paginas: std::sync::OnceLock<Paginas>,
     reparado: std::sync::atomic::AtomicBool,
+    /// Cuántos objetos se han buscado por todo el fichero.
+    rescates: std::sync::atomic::AtomicUsize,
     /// Dónde hay un `endstream`, si ha hecho falta buscarlos.
     finales: std::sync::OnceLock<Vec<usize>>,
     /// Datos derivados (fuentes, imágenes, forms compilados...) que se guardan con el documento.
-    pub cachés: crate::cache::Caches,
+    pub(crate) cachés: crate::cache::Caches,
 }
 
 thread_local! {
@@ -46,7 +65,7 @@ thread_local! {
 }
 
 impl Doc {
-    pub fn open(data: Data, pass: &[u8]) -> Result<Doc, String> {
+    pub fn open(data: Data, pass: &[u8]) -> Result<Doc, Fallo> {
         let base = find(&data[..data.len().min(4096)], b"%PDF-", 0).unwrap_or(0);
         let mut doc = Doc {
             data,
@@ -58,6 +77,7 @@ impl Doc {
             trailer: Dict::new(),
             paginas: Default::default(),
             reparado: false.into(),
+            rescates: 0.into(),
             finales: Default::default(),
             cachés: Default::default(),
         };
@@ -74,7 +94,7 @@ impl Doc {
                 doc.buscar_raiz();
             }
             if !doc.raiz_vale() && doc.sueltas().is_empty() {
-                return Err("no es un PDF, o está demasiado dañado".into());
+                return Err(Fallo::Otro("no es un PDF, o está demasiado dañado".into()));
             }
         }
         Ok(doc)
@@ -83,11 +103,8 @@ impl Doc {
     fn d(&self) -> &[u8] {
         &self.data[self.base..]
     }
-    pub fn bytes(&self) -> &[u8] {
-        &self.data
-    }
 
-    fn preparar_cifrado(&mut self, pass: &[u8]) -> Result<(), String> {
+    fn preparar_cifrado(&mut self, pass: &[u8]) -> Result<(), Fallo> {
         self.crypt = None;
         let e = self.resolve(self.trailer.get("Encrypt"));
         let Some(enc) = e.as_dict() else { return Ok(()) };
@@ -107,7 +124,7 @@ impl Doc {
         }
         let enc2 = hondo(self, enc, 0);
         if !enc2.get("Filter").is_null() && !enc2.get("Filter").is_name("Standard") {
-            return Err("cifrado no estándar".into());
+            return Err(Fallo::Otro("cifrado no estándar".into()));
         }
         let id = self.resolve(self.trailer.get("ID"));
         let id0 = id.as_array().and_then(|a| a.first().map(|o| self.resolve(o)));
@@ -201,7 +218,7 @@ impl Doc {
         }
     }
 
-    pub fn get(&self, n: u32) -> Obj {
+    pub(crate) fn get(&self, n: u32) -> Obj {
         if let Some(o) = self.cache.read().unwrap().get(&n) {
             return o.clone();
         }
@@ -311,7 +328,7 @@ impl Doc {
     }
 
     /// Sigue las referencias hasta llegar a un objeto de verdad.
-    pub fn resolve(&self, o: &Obj) -> Obj {
+    pub(crate) fn resolve(&self, o: &Obj) -> Obj {
         let mut o = o.clone();
         for _ in 0..32 {
             match o {
@@ -321,11 +338,11 @@ impl Doc {
         }
         Obj::Null
     }
-    pub fn at(&self, d: &Dict, k: &str) -> Obj {
+    pub(crate) fn at(&self, d: &Dict, k: &str) -> Obj {
         self.resolve(d.get(k))
     }
     /// La primera de dos claves (la larga y la abreviada).
-    pub fn at2(&self, d: &Dict, k: &str, k2: &str) -> Obj {
+    pub(crate) fn at2(&self, d: &Dict, k: &str, k2: &str) -> Obj {
         let o = self.at(d, k);
         if o.is_null() {
             self.at(d, k2)
@@ -333,13 +350,25 @@ impl Doc {
             o
         }
     }
-    pub fn nums(&self, o: &Obj) -> Option<Vec<f64>> {
+    pub(crate) fn nums(&self, o: &Obj) -> Option<Vec<f64>> {
         let o = self.resolve(o);
         let a = o.as_array()?;
         Some(a.iter().map(|x| self.resolve(x).num().unwrap_or(0.0)).collect())
     }
 
-    pub fn catalogo(&self) -> Arc<Dict> {
+    /// Cuatro números que hacen un rectángulo.
+    pub(crate) fn caja(&self, d: &Dict, k: &str) -> Option<Rect> {
+        self.nums(d.get(k)).and_then(|v| Rect::de(&v))
+    }
+    /// La matriz de un formulario o de un patrón; sin ella, la que no cambia nada.
+    pub(crate) fn matriz(&self, d: &Dict) -> M {
+        self.nums(d.get("Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID)
+    }
+    /// Suelta las imágenes ya descomprimidas, que es lo que más ocupa. Si hacen falta otra vez, se vuelven a leer.
+    pub fn aligera(&self) {
+        self.cachés.imagenes.lock().unwrap().clear();
+    }
+    pub(crate) fn catalogo(&self) -> Arc<Dict> {
         self.resolve(self.trailer.get("Root")).as_dict().cloned().unwrap_or_default()
     }
 }

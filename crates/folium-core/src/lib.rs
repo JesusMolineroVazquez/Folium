@@ -1,29 +1,40 @@
 //! Folium: motor de PDF propio, sin dependencias.
-pub mod cache;
-mod capas;
-pub mod color;
-pub mod crypt;
+//!
+//! Lo que usan las aplicaciones es solo lo público: se abre un [`doc::Doc`], se saca una [`hoja::Hoja`] o su [`texto`], y con
+//! [`freno`] se dice cuánto se puede gastar. Lo demás es de puertas adentro y puede cambiar. El orden de abajo es el de las capas:
+//! cada una usa las anteriores. En ESTRUCTURA.md está el recorrido entero.
+
+// lo que no sabe nada de PDF
 pub mod data;
-pub mod doc;
-pub mod filters;
-pub mod font;
 pub mod freno;
-pub mod function;
-pub mod geom;
-pub mod hoja;
-pub mod image;
-pub mod interp;
-pub mod lista;
-pub mod obj;
-pub mod path;
-pub mod ps;
-pub mod raster;
-pub mod render;
-pub mod shading;
+mod geom;
+mod path;
+mod pool;
+mod rapido;
+mod raster;
+
+// el fichero: objetos, cifrado, filtros y páginas
+mod crypt;
+pub mod doc;
+mod filters;
+mod obj;
+
+// lo que se usa para pintar
+mod cache;
+mod capas;
+mod color;
+mod font;
+mod function;
+mod image;
+mod ps;
+mod shading;
+mod vm;
+
+// del contenido de una página a una lista, y de la lista a píxeles o a letras
+mod cinta;
+mod interp;
+mod lista;
+mod render;
 pub mod texto;
 
-use freno::hilos;
-pub mod vm;
-mod cinta;
-pub(crate) mod pool;
-mod rapido;
+pub mod hoja;

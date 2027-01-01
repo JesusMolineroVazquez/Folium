@@ -170,8 +170,7 @@ impl Doc {
             return Obj::Null;
         }
         let d = self.d();
-        static VECES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if VECES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 200 {
+        if self.rescates.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 200 {
             return Obj::Null;
         }
         let aguja = format!("{n} ");

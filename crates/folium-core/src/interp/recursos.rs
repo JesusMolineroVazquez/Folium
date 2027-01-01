@@ -71,8 +71,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         if let Some(m) = self.c.mascaras.get(&clave).filter(|_| s.id.0 != 0) {
             return Some(m.clone());
         }
-        let m = doc.nums(&doc.at(&s.dict, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID).por(&ctm);
-        let l = self.compila(&s, Gs::new(), m)?;
+        let m = doc.matriz(&s.dict).por(&ctm);
+        let l = self.compila(&s, Gs::new())?;
         let mut fondo = [0.0; 3];
         if luz {
             let gr = doc.at(&s.dict, "Group");
@@ -127,13 +127,13 @@ impl<'a, 'b> Interp<'a, 'b> {
         let doc = self.c.doc;
         let r = doc.resolve(o);
         let d = r.as_dict()?.clone();
-        let m = doc.nums(&doc.at(&d, "Matrix")).and_then(|v| M::de(&v)).unwrap_or(M::ID);
+        let m = doc.matriz(&d);
         if doc.at(&d, "PatternType").int() == Some(2) {
             let s = self.degradado(d.get("Shading"))?;
             return Some(Tinta::Degradado(s, m));
         }
         let s = r.as_stream()?;
-        let caja = doc.nums(&doc.at(&d, "BBox")).and_then(|v| Rect::de(&v))?;
+        let caja = doc.caja(&d, "BBox")?;
         let paso = |k: &str, def: f64| doc.at(&d, k).num().filter(|x| *x != 0.0 && x.is_finite()).unwrap_or(def).abs();
         let (px, py) = (paso("XStep", caja.w()), paso("YStep", caja.h()));
         let mut gs = Gs::new();
