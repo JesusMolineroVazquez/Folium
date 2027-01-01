@@ -781,7 +781,7 @@ impl App {
                     let y = (y / (todo - ve).max(1.0)).clamp(0.0, 1.0) * (h - a) as f64;
                     inicio::letrero(l.dc, &t, (w - a / 3, y as i32), true, w * 2 / 3, k, noche);
                 } else {
-                    inicio::letrero(l.dc, &t, (0, h - a), false, w * 2 / 3, k, noche);
+                    inicio::letrero(l.dc, &t, (0, h - a), false, w * 9 / 10, k, noche);
                 }
             }
             if izq > 0 {

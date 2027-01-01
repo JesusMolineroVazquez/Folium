@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
@@ -921,7 +922,7 @@ class Lector : Activity() {
     }
 
     private fun menu(v: View) {
-        PopupMenu(this, v).apply {
+        PopupMenu(Temas.de(this, vista.noche), v).apply {
             val hay = doc != null
             menu.add(0, 6, 0, R.string.como_se_ve).isEnabled = hay
             menu.add(0, 1, 0, R.string.ir_a_pagina).isEnabled = hay
@@ -962,7 +963,8 @@ class Lector : Activity() {
         val i = Intent(Intent.ACTION_SEND).setType(tipo).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         i.clipData = ClipData.newRawUri(nombre, u)
         try {
-            startActivity(Intent.createChooser(i, null))
+            // a nosotros mismos no hace falta
+            startActivity(Intent.createChooser(i, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(this, Lector::class.java))))
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, R.string.no_se_puede, Toast.LENGTH_SHORT).show()
         }

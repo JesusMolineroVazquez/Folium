@@ -271,7 +271,7 @@ class Panel(
             f.findViewById<ImageButton>(R.id.mas).apply {
                 imageTintList = ColorStateList.valueOf(color)
                 setOnClickListener {
-                    PopupMenu(c, it).apply {
+                    PopupMenu(Temas.de(c, noche), it).apply {
                         menu.add(0, 1, 0, R.string.cambiar_nombre)
                         menu.add(0, 2, 0, R.string.quitar)
                         setOnMenuItemClickListener { q ->

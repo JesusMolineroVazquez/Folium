@@ -47,36 +47,38 @@ tocarlas.
 | Dónde | Qué hace |
 |---|---|
 | `libro` | Un documento abierto, para usarlo desde varios hilos |
-| `plano` | Dónde cae cada página |
-| `taller` | Dibuja las teselas en segundo plano y las guarda |
+| `plano` | Dónde cae cada página, también de dos en dos |
+| `mira` | Cómo se ve una página, girada y recortada: pasa de sus puntos a los de la pantalla y al revés |
+| `margenes` | Qué hay que recortar de cada página |
+| `taller` | Dibuja las teselas y las miniaturas en segundo plano y las guarda |
 | `lector`, `busca` | Lee el texto y los enlaces de lo que se ve, y busca en todo el documento |
-| `vista/` | Lo que se ve en la ventana: tamaño y posición (`mod`), seleccionar y buscar (`letras`), índice, enlaces y volver atrás (`saltos`), componer la imagen (`pinta`) |
+| `vista/` | Lo que se ve en la ventana: tamaño, posición y forma de ver (`mod`), seleccionar y buscar (`letras`), índice, enlaces y volver atrás (`saltos`), componer la imagen (`pinta`) |
 
 ## Las aplicaciones
 
 - **Windows**: `ventana` atiende a Windows, `ordenes` tiene los menús y las teclas, y `app` lo que hay abierto y lo que se hace con
-  ello. Aparte, el índice (`panel`), lo que se ve sin documento (`inicio`), la barra de buscar, los diálogos, los recientes, el
+  ello. Aparte, el panel (`panel` es el índice y `lateral`, las miniaturas y los marcadores), lo que se guarda de cada documento
+  (`apuntes`), imprimir (`imprime`), lo que se ve sin documento (`inicio`), la barra de buscar, los diálogos, los recientes, el
   portapapeles y la imagen de la ventana (`lienzo`). `api` son las funciones de Windows.
 - **Android**: la interfaz está en Kotlin y habla con el motor por `motor/` (en Rust) y `Motor.kt`. `Plano.kt`, `Teselas.kt` y
   `VistaPdf.kt` hacen en el teléfono lo que `plano`, `taller` y `vista` en Windows, porque allí las teselas son bitmaps de la tarjeta
   gráfica y el dedo no puede esperar. Lo que dependa de dónde cae cada página hay que escribirlo en los dos sitios. `Destinos.kt`
   entiende el índice y los enlaces que da el motor, `PanelIndice.kt` enseña el índice, y los saltos y el volver están en `Lector.kt`.
+  `Mira.kt` es `mira`; los márgenes los mira el motor. `Panel.kt` tiene las miniaturas y los marcadores, `Apuntes.kt` los guarda,
+  `Impresion.kt` imprime y `Prestamos.kt` deja a otras aplicaciones los ficheros que se comparten.
 
 ## Dónde va lo que falta
 
 | Idea | Dónde |
 |---|---|
-| Miniaturas | `taller`, pidiendo la página entera a poca escala |
-| Página a página, doble página, recortar márgenes | `plano`, y `Plano.kt` |
-| Girar la vista | `hoja`, que ya parte de una matriz, y las medidas que recibe `plano` |
 | Pestañas en Windows | `app`: una `Vista` por pestaña. Cada una lleva ya su documento y sus teselas |
 | Modo lectura, leer en voz alta, tablas | Encima de `texto`, que ya da letras, líneas y sitio |
 | Buscar en muchos PDFs | `busca`, con varios `Libro` |
-| Subrayar, notas, formularios, marcadores propios | Primero, guardar. Un módulo nuevo, `escribe`, que añada los objetos cambiados al final del fichero sin tocar lo de antes. `Doc` conserva los bytes originales y la generación de cada objeto, que es lo que necesita |
+| Subrayar, notas, formularios | Primero, guardar. Un módulo nuevo, `escribe`, que añada los objetos cambiados al final del fichero sin tocar lo de antes. `Doc` conserva los bytes originales y la generación de cada objeto, que es lo que necesita |
 | Unir, separar, reordenar, firmar | Encima de `escribe` |
 | OCR, sincronizar | Aparte del motor, que no tiene dependencias ni usa la red |
 
-El orden que menos trabajo repite: disposición de las páginas, pestañas, y después `escribe` con todo lo que
+El orden que menos trabajo repite: pestañas, y después `escribe` con todo lo que
 cuelga de él.
 
 ## Cómo se cambia sin empeorar

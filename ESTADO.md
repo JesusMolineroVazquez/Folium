@@ -1,7 +1,7 @@
 # Estado del trabajo
 
-La última versión es la 0.3.3, la misma para Android y Windows, que amplía más deprisa los planos. De la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
-retomarlo si se corta.
+La última versión es la 0.4.0, la misma para Android y Windows: miniaturas de las páginas, marcadores, página a página, doble página, girar,
+recortar los márgenes, compartir e imprimir. El motor dibuja lo mismo que en la 0.3.3. Notas para retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
 - Páginas corrientes 408 de 408. Texto 177 de 177.
@@ -59,6 +59,13 @@ retomarlo si se corta.
   antes la dirección. Un documento no puede abrir ficheros ni programas.
 - Modo noche (`noche.rs`): se dibuja de día y se da la vuelta a la claridad de todo menos de las fotos, que se distinguen de los
   escaneados y los dibujos mirando sus colores. Cuesta un 2 % más que de día. De día no cambia ni un byte de los 1136 PDFs de pdf.js.
+- Formas de ver (0.4.0). Girar y recortar son la misma matriz (`mira.rs`, `Mira.kt`) por la que pasan el dibujo, la búsqueda, lo
+  seleccionado y los enlaces. Los márgenes se miran dibujando pequeñas hasta 24 páginas repartidas por el documento, las pares por un lado
+  y las impares por otro, y cada página se queda al menos con lo que tenga dibujado. Cómo se colocan las páginas vale para todos los
+  documentos; el giro, el recorte y los marcadores, para cada uno.
+- Los marcadores se guardan en la aplicación, no en el PDF: `%APPDATA%\Folium\apuntes.txt` en Windows y las preferencias en Android.
+- Imprimir: en Windows se dibuja a la resolución del papel, hasta 600 puntos por pulgada, a franjas y en otro hilo. En Android se le da el
+  PDF tal cual si Android sabe leerlo; si no, o si tiene contraseña, las páginas dibujadas a 200 puntos por pulgada.
 - App de Windows, probada en Wine. App de Android, probada con la versión firmada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
@@ -67,8 +74,8 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.3.3 en un teléfono de verdad con los documentos más pesados.
-3. Instalador de Windows.
+2. Probar la 0.4.0 en un teléfono de verdad, y en un Windows de verdad con una impresora.
+3. Instalador de Windows, y compartir con la ventana de Windows: ahora se copia el archivo para pegarlo donde haga falta.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
 5. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y

@@ -60,7 +60,7 @@
     <string name="cambiar_nombre">Rename</string>
     <string name="quitar">Remove</string>
     <string name="nombre_marcador">Bookmark name</string>
-    <string name="como_se_ve">How it looks</string>
+    <string name="como_se_ve">View options</string>
     <string name="seguidas">Scrolling</string>
     <string name="de_una">Page by page</string>
     <string name="al_ancho">Fit width</string>

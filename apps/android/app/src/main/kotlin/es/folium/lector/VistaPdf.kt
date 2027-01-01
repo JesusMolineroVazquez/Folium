@@ -904,7 +904,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private fun sueltaPagina() {
         gesto = Gesto.NADA
         val v = golpe / vuelta
-        val a = if (abs(golpe) > 350 * densidad) -golpe.toDouble() else if (abs(desliz) > 0.3) -desliz else 0.0
+        val a = if (abs(golpe) > 350 * densidad) -golpe.toDouble() else if (abs(desliz) > 0.25) -desliz else 0.0
         val va = a != 0.0 && (a > 0) == (desliz < 0) && pasa(a > 0, v = v)
         if (!va) paso.lanza(desliz, 0.0)
         golpe = 0f
