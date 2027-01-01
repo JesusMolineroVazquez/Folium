@@ -17,6 +17,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             let r = doc.resolve(v);
             let n = r.num();
+            self.l.suyo |= matches!(&**k, b"CA" | b"ca" | b"BM" | b"SMask");
             match (&**k, n) {
                 (b"LW", Some(n)) => Arc::make_mut(&mut self.gs.trazo).ancho = n.abs(),
                 (b"LC", Some(n)) => Arc::make_mut(&mut self.gs.trazo).remate = (n as u8).min(2),
@@ -26,7 +27,12 @@ impl<'a, 'b> Interp<'a, 'b> {
                 (b"ca", Some(n)) => self.gs.af = n.clamp(0.0, 1.0) as f32,
                 (b"D", _) => {
                     if let Some(a) = r.as_array() {
-                        if let (Some(g), f) = (a.first().and_then(|g| doc.nums(g)), a.get(1).and_then(|f| doc.resolve(f).num())) {
+                        if let (Some(Obj::Array(g)), f) = (a.first().map(|g| doc.resolve(g)), a.get(1).and_then(|f| doc.resolve(f).num())) {
+                            if self.c.guiones.len() > 1000 {
+                                self.c.guiones.clear();
+                            }
+                            let haz = || Guion::new(g.iter().map(|x| doc.resolve(x).num().unwrap_or(0.0)));
+                            let g = self.c.guiones.entry(Arc::as_ptr(&g) as usize).or_insert_with(|| (g.clone(), haz())).1.clone();
                             let t = Arc::make_mut(&mut self.gs.trazo);
                             t.guion = g;
                             t.fase = f.unwrap_or(0.0);
@@ -73,6 +79,7 @@ impl<'a, 'b> Interp<'a, 'b> {
         }
         let m = doc.matriz(&s.dict).por(&ctm);
         let l = self.compila(&s, Gs::new())?;
+        // si no dice cuál, el que en su espacio sea el negro
         let mut fondo = [0.0; 3];
         if luz {
             let gr = doc.at(&s.dict, "Group");
@@ -88,9 +95,6 @@ impl<'a, 'b> Interp<'a, 'b> {
                         _ => fondo,
                     }
                 }
-                // una máscara CMYK en la que no se pinta nada no tapa: así lo hacen todos
-                (None, Some(cs)) if matches!(*cs, Cs::Cmyk) && l.items.is_empty() => fondo = [1.0; 3],
-                (None, Some(cs)) => fondo = cs.rgb(&cs.inicial()),
                 _ => {}
             }
         }
@@ -130,6 +134,16 @@ impl<'a, 'b> Interp<'a, 'b> {
         let m = doc.matriz(&d);
         if doc.at(&d, "PatternType").int() == Some(2) {
             let s = self.degradado(d.get("Shading"))?;
+            if let Obj::Dict(e) = doc.at(&d, "ExtGState") {
+                // trae su estado gráfico: se pinta como con `sh`, en un grupo que se ve con lo de debajo (11.6.7)
+                let mut i = Interp::new(self.c, Gs::new(), Obj::Null);
+                i.estado_ext(&e);
+                let est = i.estado(i.gs.af, i.gs.bm, i.gs.masc.clone());
+                if !i.l.estados[est as usize].llano() {
+                    i.emite(Que::Degradado { s, m: Box::new(M::ID), fondo: true }, Rect::TODO, est);
+                    return Some(Tinta::Mosaico(Arc::new(Mosaico { l: i.fin(), m, caja: Rect::TODO, px: 0.0, py: 0.0 })));
+                }
+            }
             return Some(Tinta::Degradado(s, m));
         }
         let s = r.as_stream()?;

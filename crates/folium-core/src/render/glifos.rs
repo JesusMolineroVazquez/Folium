@@ -26,6 +26,49 @@ const TOPE_GLIFOS: usize = 2 << 20;
 const MIOS: usize = 1024;
 
 impl<'a> Pintor<'a> {
+    /// Letras mucho más pequeñas que un píxel: cada una deja su tinta en el píxel en el que cae. Solas no se ven, pero miles sí, y
+    /// redondeadas de una en una se perderían. No si alguna es mucho más grande que su cuerpo.
+    #[allow(clippy::too_many_arguments)]
+    fn motas(&mut self, f: &Arc<Letras>, l: &M, v: &[Pos], src: &Fuente, m: &M, est: &Estado, rec: &Recorte, r: IRect, capa: &mut Capa) -> bool {
+        let mide = (l.a * l.d - l.b * l.c).abs() as f32;
+        // ni todas juntas llegan a mover un píxel
+        if mide * v.len() as f32 <= 1e-7 {
+            return true;
+        }
+        // la tinta y el centro de las últimas letras, que casi siempre se repiten
+        let mut vistas = [(u32::MAX, 0.0f32, (0.0f64, 0.0f64)); 64];
+        let mut motas = std::mem::take(&mut self.motas);
+        motas.clear();
+        for p in v {
+            let d = &mut vistas[p.gid as usize % 64];
+            if d.0 != p.gid {
+                let g = f.glifo(p.gid);
+                let c = g.caja.con(l);
+                if c.w() > 0.5 || c.h() > 0.5 {
+                    return false;
+                }
+                *d = (p.gid, g.tinta() * mide, if c.vacio() { (0.0, 0.0) } else { ((c.x0 + c.x1) / 2.0, (c.y0 + c.y1) / 2.0) });
+            }
+            let q = m.ap(p.x, p.y);
+            let (x, y) = (q.0 + d.2.0, q.1 + d.2.1);
+            if !(x >= r.x0 as f64 && x < r.x1 as f64 && y >= r.y0 as f64 && y < r.y1 as f64) {
+                continue;
+            }
+            let (x, y, k) = (x.floor() as i32, y.floor() as i32, d.1 * p.ex.abs());
+            match motas.last_mut() {
+                Some(u) if (u.0, u.1) == (x, y) => u.2 += k,
+                _ => motas.push((x, y, k)),
+            }
+        }
+        for (x, y, k) in &motas {
+            // como si se hubieran puesto una a una
+            let mut k = [-(-k).exp_m1()];
+            rec.aplica(*y, *x, &mut k);
+            compon(capa, rec, *y, *x, &k, src, est.alfa, est.mezcla);
+        }
+        self.motas = motas;
+        true
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn glifos(&mut self, f: &Arc<Letras>, ml: &[f32; 4], v: &[Pos], t: &Tinta, m: &M, est: &Estado, rec: &Recorte, r: IRect, capa: &mut Capa) {
         let l = M::new(ml[0] as f64, ml[1] as f64, ml[2] as f64, ml[3] as f64, 0.0, 0.0).por(&m.lineal());
@@ -48,12 +91,10 @@ impl<'a> Pintor<'a> {
             }
             return;
         }
-        // letras tan pequeñas que, redondeando, ninguna deja marca en ningún píxel
-        let mide = (l.a * l.d - l.b * l.c).abs();
-        if mide < 0.5 / 255.0 && mide * f.mancha() < 0.49 / 255.0 {
+        let src = Fuente::Solido(solido.unwrap());
+        if g < 0.25 && self.motas(f, &l, v, &src, m, est, rec, r, capa) {
             return;
         }
-        let src = Fuente::Solido(solido.unwrap());
         let lm = [l.a, l.b, l.c, l.d].map(|x| (x as f32).to_bits());
         let mut fila = std::mem::take(&mut self.fila);
         let mut mios = std::mem::take(&mut self.mios);

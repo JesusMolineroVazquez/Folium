@@ -19,7 +19,7 @@ impl<'a> Pintor<'a> {
     }
     /// Una lista pesada dibujada en una capa propia, o la que se hizo antes igual que esta.
     pub(super) fn hecha(&mut self, l: &Lista, m: &M, r: IRect, fondo: Option<Vec<Px>>, ko: bool, forma: bool) -> Capa {
-        let mut h = 1u64 | (ko as u64) << 1 | (forma as u64) << 2;
+        let mut h = 1u64 | (ko as u64) << 1 | (forma as u64) << 2 | (self.cmyk as u64) << 3;
         for p in fondo.iter().flatten().flatten() {
             h = (h.rotate_left(5) ^ p.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         }
@@ -70,6 +70,24 @@ impl<'a> Pintor<'a> {
             }
         }
         true
+    }
+    /// Color medio de lo que ocupa una lista, puesta sobre el color `b`, sin contar este.
+    pub(super) fn media_sobre(&mut self, l: &Lista, c: &Rect, b: Px) -> Px {
+        const N: i32 = 16;
+        let n = N as f64;
+        let m = M::new(n / c.w(), 0.0, 0.0, n / c.h(), -c.x0 * n / c.w(), -c.y0 * n / c.h());
+        let r = IRect::new(0, 0, N, N);
+        let mut capa = self.capa(r);
+        capa.fondo = Some(vec![b; r.area()]);
+        let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
+        let ms = std::mem::take(&mut self.masc);
+        self.exacto += 1;
+        self.lista(l, &m, &Recorte::de(r), &mut capa);
+        self.exacto -= 1;
+        (self.baldosa, self.masc) = (bal, ms);
+        let s = capa.px.iter().fold([0.0f32; 4], |s, p| std::array::from_fn(|i| s[i] + p[i]));
+        self.suelta(capa);
+        s.map(|x| x / (N * N) as f32)
     }
     /// Color medio (premultiplicado) de lo que ocupa una lista, y cuánto de ese sitio toca.
     pub(super) fn media(&mut self, l: &Lista, c: &Rect) -> (Px, f32) {

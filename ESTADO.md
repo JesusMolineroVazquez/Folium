@@ -5,9 +5,10 @@ recortar los márgenes, compartir e imprimir. El motor dibuja lo mismo que en la
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
 - Páginas corrientes 408 de 408. Texto 177 de 177.
-- Conformidad 353 de 353 y hostiles 288 de 288 (cuatro necesitan entre 6 y 13 GB de memoria), con las 114 pruebas y los 11 casos
-  que PDF Arena añadió el 31-12-2026. `type3_modo`, la que fallaba, sale bien porque la arena la cambió: la norma dice que las letras
-  Type3 se ven aunque sean invisibles (`3 Tr`), pero en dos PDFs reales (`issue5421` y `type3_advance`) los tres jueces las esconden.
+- Conformidad 489 de 489 y hostiles 318 de 318 (dos necesitan entre 6 y 13 GB de memoria, y `glifos_compartidos` tarda aquí 50 s, lo
+  mismo que antes), con todo lo que PDF Arena añadió hasta el 1-1-2027 y con dos semillas. `type3_modo`, la que fallaba, sale bien porque
+  la arena la cambió: la norma dice que las letras Type3 se ven aunque sean invisibles (`3 Tr`), pero en dos PDFs reales (`issue5421` y
+  `type3_advance`) los tres jueces las esconden.
 - PDFs reales 797 de 800. `bug1671312_ArialNarrow` e `issue4934` piden una Arial Narrow que no llevan y la de repuesto es otra;
   `issue20453` da números de glifo de una Arial que no lleva, y cada juez dibuja letras distintas y ninguna es la buena.
 - Documentos de internet, la lista fija de PDF Arena: 2421 de 2425 páginas (la 0.1.1, 2383). Las otras cuatro: bordes
@@ -16,6 +17,19 @@ recortar los márgenes, compartir e imprimir. El motor dibuja lo mismo que en la
   repuesto: Times, Helvetica y Courier sin incrustar salen ahora de las fuentes Foxit, y Arial, Times New Roman y las demás de
   Windows, del sistema si están (en el Mac de la arena lo están; aquí se ha comprobado poniéndolas un rato en su carpeta). Y una
   página ampliada, la 1 de 6152984, porque a las fuentes chinas de los noventa hay que ejecutarles el programa (`font/programa.rs`).
+- Con las pruebas del 1-1-2027, la versión `d090842` sacó 97,7 % (puesto 12 de 62) y dejó 24 fallos. Lo que los causaba está arreglado, y
+  cada regla tiene su prueba en `tests/reglas.rs`, con documentos que no son los de la arena:
+  - Fusiones: lo que lleva un mosaico se funde con la página (`relleno_raro`), y también el estado que trae un degradado (`patron`). Un
+    grupo que se declara en CMYK funde tinta a tinta (`Mezclador::tintas`). Las tintas se sacan del color ya en RGB (`a_cmyk`), así que es aproximado.
+    Poppler y PDFium lo hacen siempre en RGB: en la página 8 de 4252578 nos separamos algo más de ellos, y tarda 165 ms en vez de 130.
+  - Máscaras: un formulario que no es un grupo la hereda y la puede quitar (`forma`). Lo que no pinta la máscara es siempre negro.
+  - Letras: las mucho más pequeñas que un píxel dejan su tinta (`motas`); las rellenas y trazadas cuentan como una figura; una Type3 que
+    pone su opacidad no suma la de fuera (`Lista::suyo`); los CMap se pueden encadenar cientos de veces.
+  - Guiones que no se ven: solo se cambian por su tono medio si en cada trazo caben muchos (`SUELTOS`).
+  - Imágenes: la clave de color de 16 bits entera, y en JPEG 2000 `/Decode` no cuenta. Las JPEG grandes se reducen según salen, ninguna pasa
+    de `TOPE` y, si hay muchas a la vez (`A_MANO`), se guardan con el detalle que se ve.
+  - Lo que no se acaba: listas de páginas o de funciones metidas en sí mismas, formularios que se llaman en árbol (`SIN_FIN`),
+    guiones por millones (`Guion`, que se comparte) y espacios en blanco citados miles de veces (`sin_relleno`).
 - «Monstruos», diferencia a 1008 px (0 es idéntico): firmamento 0,05, enigma 0,06, helipuerto 0,25, infinito 0,34, ovillo 0,39,
   fractal 0,73, guiones 0,03, babel 0,57 y 0,62, oráculo 0,22, gigapixel 0,18, cebolla 0,12. Tardan entre 0,05 y 30 s; el
   abismo, 2 (la 0.1.1, 8).

@@ -26,8 +26,11 @@ pub(super) struct Obra {
     /// Hasta qué fila de grupos están los planos.
     fila: usize,
     /// Hasta qué fila de píxeles está la imagen.
-    y: usize,
+    pub(super) y: usize,
+    /// Las filas de píxeles de `datos`, que empiezan por la `fuera` si se van entregando; si no, están todas.
     pub(super) datos: Vec<u8>,
+    pub(super) fuera: usize,
+    pub(super) a_trozos: bool,
 }
 
 impl Planos<'_> {
@@ -52,13 +55,15 @@ impl Planos<'_> {
         o.fila = hasta;
         let y = if hasta == self.f.my { self.h } else { hasta * 8 * self.m.1 - self.m.1 };
         let fila = self.w * n;
-        if o.datos.is_empty() {
+        if o.a_trozos {
+            o.datos.resize(fila * (y - o.fuera), 0);
+        } else if o.datos.is_empty() {
             o.datos = vec![0; fila * self.h];
         }
         let nh = if self.w * (y - o.y) > 200_000 { crate::freno::hilos() } else { 1 };
         let por = (y - o.y).div_ceil(nh);
-        let (de, planos, base) = (o.y, &o.planos, o.base);
-        reparte(nh, o.datos[de * fila..y * fila].chunks_mut(por * fila).enumerate().collect(), |(k, tr)| color(self, planos, base, de + k * por, tr));
+        let (de, planos, base, fuera) = (o.y, &o.planos, o.base, o.fuera);
+        reparte(nh, o.datos[(de - fuera) * fila..(y - fuera) * fila].chunks_mut(por * fila).enumerate().collect(), |(k, tr)| color(self, planos, base, de + k * por, tr));
         o.y = y;
     }
 }

@@ -189,13 +189,12 @@ pub(crate) fn nombres(doc: &Doc) -> Nombres {
         let mut vistos = HashSet::new();
         let mut pila = vec![n.get("Dests").clone()];
         while let Some(o) = pila.pop() {
-            if let Obj::Ref(n, _) = o {
-                if !vistos.insert(n) {
-                    continue;
-                }
-            }
+            let id = if let Obj::Ref(n, _) = o { n } else { 0 };
             let o = doc.resolve(&o);
             let Some(d) = o.as_dict() else { continue };
+            if !crate::doc::paginas::nuevo(d, id, &mut vistos) {
+                continue;
+            }
             if let Some(k) = doc.at(d, "Kids").as_array() {
                 pila.extend(k.iter().rev().cloned());
             }

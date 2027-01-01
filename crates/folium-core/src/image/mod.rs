@@ -4,6 +4,7 @@ use crate::doc::Doc;
 use crate::filters::flate::{Estado, Inflater};
 use crate::filters::{self, Params, ccitt, dct, jbig2, jpx};
 use crate::obj::{Obj, Stream};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 mod salida;
@@ -45,6 +46,8 @@ pub struct Imagen {
     pub alfa: Option<Arc<Plano>>,
     /// Cuántos píxeles de la original hay en cada uno de estos.
     pub red: (usize, usize),
+    /// Lo reducida que se pidió.
+    pedida: (usize, usize),
     /// La última versión reducida, para dibujarla girada y pequeña.
     reducida: Mutex<Option<(usize, usize, Arc<Imagen>)>>,
 }
@@ -134,6 +137,30 @@ pub const GRANDE: usize = 1 << 25;
 const CACHE: usize = 160 << 20;
 #[cfg(not(target_os = "android"))]
 const CACHE: usize = 700 << 20;
+/// Lo más que ocupa una imagen ya descomprimida. Si da para más, se reduce aunque se vea muy ampliada.
+const TOPE: usize = filters::TOPE;
+/// Lo que tienen a mano entre todas las páginas que se están dibujando.
+static A_MANO: AtomicUsize = AtomicUsize::new(0);
+
+impl Drop for Ref {
+    fn drop(&mut self) {
+        if let Some(i) = self.hecha.get_mut().ok().and_then(|i| i.take()) {
+            A_MANO.fetch_sub(i.bytes(), Relaxed);
+        }
+    }
+}
+
+/// Lo que hay que reducir, además, para que quepa.
+fn acota(w: usize, h: usize, n: usize, mut red: (usize, usize)) -> (usize, usize) {
+    while w.div_ceil(red.0).saturating_mul(h.div_ceil(red.1)).saturating_mul(n) > TOPE {
+        if w / red.0 >= h / red.1 {
+            red.0 *= 2;
+        } else {
+            red.1 *= 2;
+        }
+    }
+    red
+}
 
 impl Ref {
     pub fn new(doc: &Doc, s: &Arc<Stream>, res: &Obj) -> Option<Ref> {
@@ -207,7 +234,9 @@ impl Ref {
         if let Some(i) = self.ya(doc, red) {
             return i;
         }
-        let i = Arc::new(self.descomprime(doc, red, tw, th, recta));
+        let mut i = self.descomprime(doc, red, tw, th, recta);
+        i.pedida = red;
+        let i = Arc::new(i);
         if self.id.0 != 0 {
             let mut c = doc.cachés.imagenes.lock().unwrap();
             let mut total: usize = c.values().map(|i| i.bytes()).sum::<usize>() + i.bytes();
@@ -223,11 +252,14 @@ impl Ref {
             c.insert(self.id, i.clone());
         }
         // aunque se vacíe la caché, mientras se dibuja esta página sigue a mano
-        *self.hecha.lock().unwrap() = Some(i.clone());
+        A_MANO.fetch_add(i.bytes(), Relaxed);
+        if let Some(v) = self.hecha.lock().unwrap().replace(i.clone()) {
+            A_MANO.fetch_sub(v.bytes(), Relaxed);
+        }
         i
     }
     fn ya(&self, doc: &Doc, red: (usize, usize)) -> Option<Arc<Imagen>> {
-        let vale = |i: &Arc<Imagen>| i.red.0 <= red.0 && i.red.1 <= red.1;
+        let vale = |i: &Arc<Imagen>| i.pedida.0 <= red.0 && i.pedida.1 <= red.1;
         if let Some(i) = self.hecha.lock().unwrap().as_ref().filter(|i| vale(i)) {
             return Some(i.clone());
         }
@@ -236,13 +268,22 @@ impl Ref {
         }
         None
     }
-    fn reduccion(&self, tw: f64, th: f64, recta: bool) -> (usize, usize) {
-        // las JPEG 2000 cuestan mucho y se pueden pedir a menor tamaño
-        let jpx = match self.s.dict.get("Filter") {
+    /// ¿Lo tapa todo? Nada de lo que trae dice que tenga partes transparentes.
+    pub fn opaca(&self) -> bool {
+        !self.plantilla && !self.smask_dentro && self.opacidad().is_none() && self.clave.is_none() && !self.es_jpx()
+    }
+    fn es_jpx(&self) -> bool {
+        match self.s.dict.get("Filter") {
             Obj::Array(a) => a.iter().any(|f| f.is_name("JPXDecode")),
             o => o.is_name("JPXDecode"),
-        };
-        if self.w.saturating_mul(self.h) < if jpx { 1 << 21 } else { GRANDE } {
+        }
+    }
+    fn reduccion(&self, tw: f64, th: f64, recta: bool) -> (usize, usize) {
+        // las JPEG 2000 cuestan mucho y se pueden pedir a menor tamaño
+        let jpx = self.es_jpx();
+        // con muchas grandes a la vez, ninguna se guarda con más detalle del que se ve
+        let llenas = A_MANO.load(Relaxed) > 2 * CACHE;
+        if self.w.saturating_mul(self.h) < if jpx || llenas { 1 << 21 } else { GRANDE } {
             return (1, 1);
         }
         // Girada se vuelve a reducir hasta dejar dos por píxel. Derecha, cuantos más queden menos se nota que los bordes de los
@@ -252,14 +293,14 @@ impl Ref {
             if jpx || !recta {
                 return ((q / 2.0).floor() as usize).clamp(1, 4096);
             }
-            let k = ((q / 4.0).floor() as usize).clamp(1, 4096);
+            let k = ((if llenas { q } else { q / 4.0 }).floor() as usize).clamp(1, 4096);
             let e = q.round();
             if (q - e).abs() * t > 0.5 {
                 return k;
             }
             (k / 2 + 1..=k).rev().find(|k| e as usize % k == 0).unwrap_or(k)
         };
-        (k(self.w, tw), k(self.h, th))
+        acota(self.w, self.h, self.cs.as_ref().map_or(1, |c| c.n()).min(3), (k(self.w, tw), k(self.h, th)))
     }
 
     fn descomprime(&self, doc: &Doc, red: (usize, usize), tw: f64, th: f64, recta: bool) -> Imagen {
@@ -302,26 +343,34 @@ impl Ref {
             return sal.fin();
         }
         drop(crudo);
+        let nada = || (Imagen { red: (1, 1), n: 1, ..Default::default() }, None);
         let tope = fila(w, nc, bpc).saturating_mul(h).max(64);
         let (b, filtro) = doc.stream_imagen(&self.s, tope);
         let mut alfa_dentro = None;
         let datos: std::borrow::Cow<[u8]> = match filtro {
             None => b,
             Some((n, p)) => match &*n {
-                b"DCTDecode" | b"DCT" => match dct::decode(&b, p.color_transform) {
-                    Some(j) => {
-                        (w, h, bpc) = (j.w, j.h, 8);
-                        if cs.as_ref().map_or(0, |c| c.n()) != j.n {
-                            cs = Some(Arc::new(match j.n {
-                                1 => Cs::Gris,
-                                3 => Cs::Rgb,
-                                _ => Cs::Cmyk,
-                            }));
-                        }
-                        j.datos.into()
+                b"DCTDecode" | b"DCT" => {
+                    let Some((jw, jh, n)) = dct::medidas(&b) else { return nada() };
+                    (w, h, bpc) = (jw, jh, 8);
+                    if cs.as_ref().map_or(0, |c| c.n()) != n {
+                        cs = Some(Arc::new(match n {
+                            1 => Cs::Gris,
+                            3 => Cs::Rgb,
+                            _ => Cs::Cmyk,
+                        }));
                     }
-                    None => return (Imagen { red: (1, 1), n: 1, ..Default::default() }, None),
-                },
+                    red = acota(w, h, n.min(3), red);
+                    if red != (1, 1) {
+                        // se reduce según sale
+                        let cs = cs.unwrap();
+                        let mut sal = Salida::new(w, h, red, self, &cs, n, 8);
+                        let Some(_) = dct::decode(&b, p.color_transform, Some(&mut |f| f.chunks_exact(w * n).for_each(|f| sal.fila(f)))) else { return nada() };
+                        return sal.fin();
+                    }
+                    let Some(d) = dct::decode(&b, p.color_transform, None) else { return nada() };
+                    d.into()
+                }
                 b"JPXDecode" => match {
                     let ind = matches!(cs.as_deref(), Some(Cs::Indexado { .. }));
                     jpx::decode(&b, ind, if ind { 0 } else { red.0.min(red.1).ilog2() })
@@ -364,7 +413,7 @@ impl Ref {
                         }
                         b.into()
                     }
-                    Err(_) => return (Imagen { red: (1, 1), n: 1, ..Default::default() }, None),
+                    Err(_) => return nada(),
                 },
                 b"JBIG2Decode" => {
                     let g = filters::globales(doc, &p);
@@ -373,7 +422,7 @@ impl Ref {
                             (w, h, bpc) = (m.w, m.h, 1);
                             m.empaquetado(true).into()
                         }
-                        Err(_) => return (Imagen { red: (1, 1), n: 1, ..Default::default() }, None),
+                        Err(_) => return nada(),
                     }
                 }
                 b"CCITTFaxDecode" | b"CCF" => {
@@ -395,8 +444,12 @@ impl Ref {
                 _ => b,
             },
         };
+        if datos.is_empty() {
+            return nada();
+        }
         let cs = cs.unwrap_or(gris);
         let nc = cs.n().max(1);
+        red = acota(w, h, nc.min(3), red);
         let paso = fila(w, nc, bpc).max(1);
         let copia = red == (1, 1);
         if copia {
@@ -410,10 +463,7 @@ impl Ref {
             return r;
         }
         let mut sal = Salida::new(w, h, red, self, &cs, nc, bpc);
-        for y in 0..h {
-            let f = datos.get(y * paso..).unwrap_or(&[]);
-            sal.fila(&f[..f.len().min(paso)]);
-        }
+        datos.chunks(paso).take(h).for_each(|f| sal.fila(f));
         let mut r = sal.fin();
         if alfa_dentro.is_some() {
             r.1 = alfa_dentro;
@@ -445,7 +495,7 @@ fn sin_matte<const N: usize>(px: &mut [u8], a: &[u8], m: &[f32; 3]) {
     }
 }
 
-/// Va descomprimiendo y entrega las filas ya sin predictor.
+/// Va descomprimiendo y entrega las filas que haya, ya sin predictor.
 fn por_filas(d: &[u8], p: &Params, fila: usize, h: usize, mut f: impl FnMut(&[u8])) {
     let mut inf = Inflater::new(d);
     let png = p.predictor >= 10;
@@ -472,9 +522,7 @@ fn por_filas(d: &[u8], p: &Params, fila: usize, h: usize, mut f: impl FnMut(&[u8
         }
         let hay = (o.len() - pos).min(paso);
         if hay == 0 {
-            f(&[]);
-            y += 1;
-            continue;
+            return;
         }
         let t = &o[pos..pos + hay];
         pos += hay;

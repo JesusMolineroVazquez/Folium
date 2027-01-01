@@ -168,9 +168,6 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
         }
         self.vistos.letras = letras;
-        if recorta && self.clip_texto.is_none() {
-            self.clip_texto = Some(Path::default());
-        }
         let a = self.l.letras.len();
         if a == de {
             return;
@@ -268,25 +265,21 @@ impl<'a, 'b> Interp<'a, 'b> {
         gs.modo = 0;
         (gs.af, gs.as_, gs.bm) = (1.0, 1.0, Mezcla::Normal);
         Self::rebasa(&mut gs, &m);
-        let clave = ((f.id as u64) << 8 | l.cod as u64 & 255 | 1 << 50, gs.huella(&self.res, !t.recursos.is_null()));
-        let lista = match self.c.formas.get(&clave) {
-            Some(l) => l.clone(),
-            None => {
-                if self.c.en_curso.contains(&clave.0) || self.c.en_curso.len() > 2000 {
-                    return;
-                }
-                self.c.en_curso.push(clave.0);
-                let b = self.c.doc.stream(s);
-                let res = if t.recursos.is_null() { self.res.clone() } else { t.recursos.clone() };
-                let mut i = Interp::new(self.c, gs, res);
-                i.corre(&b);
-                let l = i.fin();
-                self.c.en_curso.pop();
-                self.c.formas.insert(clave, l.clone());
-                l
-            }
-        };
+        let Some(mut lista) = self.compila_t3(f, l.cod as u8, s, gs.clone()) else { return };
+        let suyo = lista.suyo;
+        if suyo {
+            // pone su propia opacidad, fusión o máscara: las de fuera son solo con las que empieza
+            (gs.af, gs.as_, gs.bm, gs.masc) = (self.gs.af, self.gs.as_, self.gs.bm, self.masc_dentro(&m));
+            let Some(d) = self.compila_t3(f, l.cod as u8, s, gs) else { return };
+            lista = d;
+        }
         if lista.items.is_empty() {
+            return;
+        }
+        if suyo {
+            self.l.suyo = true;
+            let (caja, e) = (lista.caja.con(&m), self.estado(1.0, Mezcla::Normal, None));
+            self.emite(Que::Forma { l: lista, m: Box::new(m) }, caja, e);
             return;
         }
         let e = self.estado(self.gs.af, self.gs.bm, self.gs.masc.clone());
@@ -294,6 +287,25 @@ impl<'a, 'b> Interp<'a, 'b> {
         let b = Box::new(m);
         let que = if self.l.estados[e as usize].llano() { Que::Forma { l: lista, m: b } } else { Que::Grupo { l: lista, m: b, aislado: false, ko: false } };
         self.emite(que, caja, e);
+    }
+    fn compila_t3(&mut self, f: &Fuente, cod: u8, s: &Stream, gs: Gs) -> Option<Arc<Lista>> {
+        let rec = &f.t3.as_ref()?.recursos;
+        let clave = ((f.id as u64) << 8 | cod as u64 | 1 << 50, gs.huella(&self.res, !rec.is_null()));
+        if let Some(l) = self.c.formas.get(&clave) {
+            return Some(l.clone());
+        }
+        if self.c.en_curso.contains(&clave.0) || self.c.en_curso.len() > 2000 {
+            return None;
+        }
+        self.c.en_curso.push(clave.0);
+        let b = self.c.doc.stream(s);
+        let res = if rec.is_null() { self.res.clone() } else { rec.clone() };
+        let mut i = Interp::new(self.c, gs, res);
+        i.corre(&b);
+        let l = i.fin();
+        self.c.en_curso.pop();
+        self.c.formas.insert(clave, l.clone());
+        Some(l)
     }
     /// Lo de `muestra`, cuando lo que se quiere son las letras.
     fn lee(&mut self, f: &Fuente, s: &[u8]) {

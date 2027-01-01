@@ -9,14 +9,6 @@ use bits::{Bits, Huff};
 use planos::{Obra, Planos};
 use secuencial::{Datos, Lector, Tira};
 
-pub struct Jpeg {
-    pub w: usize,
-    pub h: usize,
-    pub n: usize,
-    /// Intercalado, 8 bits por componente, ya en RGB o CMYK si el fichero iba en YCC o YCCK.
-    pub datos: Vec<u8>,
-}
-
 const ZZ: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50,
     43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
@@ -46,7 +38,35 @@ struct Forma {
     orden: Vec<usize>,
 }
 
-pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
+/// El ancho, el alto y los componentes, de la cabecera.
+pub fn medidas(d: &[u8]) -> Option<(usize, usize, usize)> {
+    let mut p = 0;
+    while p + 4 <= d.len() {
+        let m = d[p + 1];
+        if d[p] != 0xff || m == 0xff {
+            p += 1;
+        } else if matches!(m, 0 | 1 | 0xd0..=0xd9) {
+            p += 2;
+        } else if let 0xc0..=0xc2 = m {
+            let s = d.get(p + 5..p + 10)?;
+            let h = match s[0] as usize * 256 + s[1] as usize {
+                0 => buscar_dnl(d)?,
+                h => h,
+            };
+            return Some((s[2] as usize * 256 + s[3] as usize, h, s[4] as usize)).filter(|t| t.0 > 0 && t.1 > 0 && matches!(t.2, 1..=4));
+        } else {
+            p += 2 + (d[p + 2] as usize * 256 + d[p + 3] as usize).max(2);
+        }
+    }
+    None
+}
+
+/// A quien quiere las filas de píxeles según salen, unas cuantas cada vez.
+pub type Filas<'a> = Option<&'a mut dyn FnMut(&[u8])>;
+
+/// Los píxeles: intercalados, 8 bits por componente, ya en RGB o CMYK si el fichero iba en YCC o YCCK. Las medidas las da `medidas`.
+/// Si los datos no dan ni para un bit por bloque, solo salen las filas para las que alcanzan. Con `filas`, lo que devuelve va vacío.
+pub fn decode(d: &[u8], transform: Option<i64>, mut filas: Filas) -> Option<Vec<u8>> {
     let mut qt = [[16u16; 64]; 4];
     let mut dc: [Option<Box<Huff>>; 4] = Default::default();
     let mut ac: [Option<Box<Huff>>; 4] = Default::default();
@@ -61,6 +81,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
     let mut f = Forma { mx: 0, my: 0, nb: 0, orden: vec![] };
     let mut co: Vec<[i16; 64]> = vec![];
     let mut obra = Obra::default();
+    obra.a_trozos = filas.is_some();
     while p + 4 <= d.len() {
         if d[p] != 0xff {
             p += 1;
@@ -155,6 +176,13 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
                     f.orden.extend(std::iter::repeat_n(i, c.h * c.v));
                 }
                 f.nb = f.orden.len();
+                // cada bloque gasta al menos un bit
+                let caben = (d.len() - p.min(d.len())).saturating_mul(8).div_ceil(f.mx * f.nb).max(1);
+                if caben < f.my {
+                    f.my = caben;
+                    h = caben * 8 * vm;
+                    comps.iter_mut().for_each(|c| c.bh = f.my * c.v);
+                }
             }
             0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => return None,
             0xdd => dri = *s.first()? as usize * 256 + *s.get(1)? as usize,
@@ -193,7 +221,7 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
                         let t = comps.iter().map(|c| (dc[c.dc].as_deref().unwrap_or(&vacia), ac[c.ac].as_deref().unwrap_or(&vacia))).collect();
                         cuantiza(&mut comps, &qt);
                         let ycc = es_ycc(&comps, adobe, transform);
-                        de_una(Lector::new(dat, &f, t, dri), &Planos { w, h, m: (hm, vm), comps: &comps, f: &f, des: prec - 8, ycc }, &mut obra);
+                        de_una(Lector::new(dat, &f, t, dri), &Planos { w, h, m: (hm, vm), comps: &comps, f: &f, des: prec - 8, ycc }, &mut obra, &mut filas);
                         break;
                     }
                 }
@@ -214,13 +242,18 @@ pub fn decode(d: &[u8], transform: Option<i64>) -> Option<Jpeg> {
     if comps.is_empty() || barridos == 0 {
         return None;
     }
-    if obra.datos.is_empty() {
+    if obra.y == 0 {
         cuantiza(&mut comps, &qt);
         let todo = [Tira { bloques: co, ..Default::default() }];
         let ycc = es_ycc(&comps, adobe, transform);
-        Planos { w, h, m: (hm, vm), comps: &comps, f: &f, des: prec - 8, ycc }.sigue(&mut obra, &todo, f.my);
+        let p = Planos { w, h, m: (hm, vm), comps: &comps, f: &f, des: prec - 8, ycc };
+        let paso = if filas.is_some() { 32 } else { f.my };
+        for de in (0..f.my).step_by(paso) {
+            p.sigue(&mut obra, &todo, f.my.min(de + paso));
+            entrega(&mut obra, &mut filas);
+        }
     }
-    Some(Jpeg { w, h, n: comps.len(), datos: obra.datos })
+    Some(obra.datos)
 }
 
 fn cuantiza(comps: &mut [Comp], qt: &[[u16; 64]; 4]) {
@@ -241,8 +274,17 @@ fn es_ycc(comps: &[Comp], adobe: Option<u8>, transform: Option<i64>) -> bool {
     }
 }
 
+/// Las filas que ya están, a quien las quiera.
+fn entrega(obra: &mut Obra, filas: &mut Filas) {
+    if let Some(f) = filas {
+        f(&obra.datos);
+        obra.fuera = obra.y;
+        obra.datos.clear();
+    }
+}
+
 /// De los datos a la imagen por tandas, sin tener nunca todos los coeficientes en memoria.
-fn de_una(mut l: Lector, p: &Planos, obra: &mut Obra) {
+fn de_una(mut l: Lector, p: &Planos, obra: &mut Obra, filas: &mut Filas) {
     let (mx, my, nb) = (p.f.mx, p.f.my, p.f.nb);
     let mut tiras: Vec<Tira> = vec![];
     let mut fila = 0;
@@ -252,6 +294,7 @@ fn de_una(mut l: Lector, p: &Planos, obra: &mut Obra) {
         fila = nuevas.last().map_or(my, |t| t.hasta(nb) / mx);
         tiras.extend(nuevas);
         p.sigue(obra, &tiras, fila);
+        entrega(obra, filas);
         for t in tiras.extract_if(.., |t| t.hasta(nb) <= fila * mx) {
             l.devuelve(t);
         }

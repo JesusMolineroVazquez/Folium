@@ -206,15 +206,19 @@ impl<'a> Pintor<'a> {
     /// Multiplica el recorte por una máscara blanda.
     pub(super) fn con_mascara(&mut self, rec: &Recorte, ms: &Mascara, m: &M, r: IRect) -> Recorte {
         let mt = ms.m.por(m);
-        let clave = (ms.id, clave_m(&mt));
+        // vista desde formularios distintos, la misma cambia en los últimos decimales
+        let (f, q) = (|x: f64| x as f32 as f64, |x: f64| (x * 1024.0).round());
+        let clave = (ms.id, clave_m(&M::new(f(mt.a), f(mt.b), f(mt.c), f(mt.d), q(mt.e), q(mt.f))));
         let hecha = self.masc.iter().find(|x| x.0 == clave && r.dentro(&x.1.r)).map(|x| x.1.clone());
         let k = match hecha {
             Some(k) => k,
             None => {
                 let mut c = self.capa(rec.ir);
                 let bal = std::mem::replace(&mut self.baldosa, usize::MAX);
+                let cmyk = std::mem::replace(&mut self.cmyk, ms.l.cmyk == Some(true));
+                c.cmyk = self.cmyk;
                 self.lista(&ms.l, &mt, &Recorte::de(rec.ir), &mut c);
-                self.baldosa = bal;
+                (self.baldosa, self.cmyk) = (bal, cmyk);
                 let luz = |c: &[f32]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
                 let lf = luz(&ms.fondo);
                 let d = c

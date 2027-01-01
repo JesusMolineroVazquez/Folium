@@ -87,6 +87,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                     }
                 }
             }
+            Some(b"LZWDecode" | b"LZW") => crate::filters::lzw_hasta(b, fs[0].1.early, 1 << 28).1.unwrap_or(0),
             Some(b"ASCIIHexDecode" | b"AHx") => b.iter().position(|c| *c == b'>').map_or(0, |p| p + 1),
             Some(b"ASCII85Decode" | b"A85") => find(b, b"~>", 0).map_or(0, |p| p + 2),
             Some(b"RunLengthDecode" | b"RL") => {
@@ -133,8 +134,14 @@ impl<'a, 'b> Interp<'a, 'b> {
             if antes && detras {
                 // lo que venga tiene que parecer contenido, no datos
                 let sig = &d[(q + 2).min(d.len())..(q + 34).min(d.len())];
+                // en un comentario puede poner cualquier cosa
+                let mut comenta = false;
+                let contenido = sig.iter().all(|c| {
+                    comenta = (comenta || *c == b'%') && !matches!(c, 10 | 13);
+                    comenta || matches!(c, 9 | 10 | 12 | 13 | 32..=126) || *c == 0
+                });
                 // (si ya se sabía dónde acababan y aquí está, no hay duda)
-                if desde > ini && q <= desde + 2 || sig.iter().all(|c| matches!(c, 9 | 10 | 12 | 13 | 32..=126) || *c == 0) {
+                if desde > ini && q <= desde + 2 || contenido {
                     let f = if q > ini && is_space(d[q - 1]) && q > desde { q - 1 } else { q };
                     return Some((f, q + 2));
                 }

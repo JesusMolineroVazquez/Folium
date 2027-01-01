@@ -68,11 +68,12 @@ impl Gs {
         for x in [t.ancho, t.inglete, t.fase, self.cuerpo, self.tc, self.tw, self.th, self.tl, self.alza, self.af as f64, self.as_ as f64] {
             x.to_bits().hash(&mut h);
         }
-        for x in &t.guion {
-            x.to_bits().hash(&mut h);
-        }
+        t.guion.iter().for_each(|g| g.huella(&mut h));
         (t.remate, t.union, self.bm as u8, self.modo, self.tk).hash(&mut h);
-        self.masc.as_ref().map(|m| m.id).hash(&mut h);
+        if let Some(m) = &self.masc {
+            m.id.hash(&mut h);
+            huella_m(&m.m, &mut h);
+        }
         self.fuente.as_ref().map(|f| f.id).hash(&mut h);
         if !propio {
             res.as_dict().map(|d| Arc::as_ptr(d) as usize).hash(&mut h);

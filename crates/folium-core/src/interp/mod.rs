@@ -7,7 +7,7 @@ use crate::font::{Fuente, Letra, NADA};
 use crate::geom::{M, Rect};
 use crate::lista::*;
 use crate::obj::*;
-use crate::path::Path;
+use crate::path::{Guion, Path};
 use crate::shading::Degradado;
 use crate::texto::Texto;
 use crate::{freno, image};
@@ -36,6 +36,10 @@ pub struct Comun<'a> {
     doc: &'a Doc,
     formas: HashMap<(u64, u64), Arc<Lista>>,
     mascaras: HashMap<u64, Arc<Mascara>>,
+    /// Las mismas, vistas desde los formularios.
+    vistas: HashMap<u64, Arc<Mascara>>,
+    /// Los guiones de los estados gráficos, por la lista de la que salen, que se guarda para que no haya otra en su sitio.
+    guiones: HashMap<usize, (Arc<Vec<Obj>>, Option<Arc<Guion>>)>,
     imagenes: HashMap<(u32, u64), Option<Arc<image::Ref>>>,
     degradados: HashMap<u32, Option<Arc<Degradado>>>,
     capas: Capas,
@@ -113,6 +117,7 @@ pub fn pagina(doc: &Doc, p: &Pagina, cancela: Option<&AtomicBool>) -> Arc<Lista>
     c.cancela = cancela;
     let mut i = Interp::new(&mut c, Gs::new(), doc.resolve(&p.recursos));
     i.contenido(p);
+    i.l.cmyk = objetos::espacio(doc, &p.dict);
     i.fin()
 }
 /// Las letras de una página de ese tamaño; `base` la pone derecha y con la y hacia abajo.
@@ -130,6 +135,8 @@ fn comun(doc: &Doc) -> Comun<'_> {
         doc,
         formas: HashMap::new(),
         mascaras: HashMap::new(),
+        vistas: HashMap::new(),
+        guiones: HashMap::new(),
         imagenes: HashMap::new(),
         degradados: HashMap::new(),
         capas: Capas::new(doc),
@@ -143,6 +150,25 @@ fn comun(doc: &Doc) -> Comun<'_> {
 
 fn conocido(d: &Doc, o: &Obj, clave: &str) -> Obj {
     o.as_dict().map(|r| d.at(r, clave)).unwrap_or_default()
+}
+
+/// Unos contenidos de más de esto no se juntan en memoria.
+const MUCHO: usize = 1 << 28;
+
+/// De los contenidos que una página cita muchas veces, quita los que no llevan más que espacios.
+fn sin_relleno(doc: &Doc, v: &mut Vec<Arc<crate::obj::Stream>>) {
+    let clave = |s: &Arc<crate::obj::Stream>| if s.id.0 != 0 { s.id.0 as usize } else { Arc::as_ptr(s) as usize };
+    let mut veces: HashMap<usize, (usize, bool)> = HashMap::new();
+    for s in v.iter() {
+        veces.entry(clave(s)).or_default().0 += 1;
+    }
+    for s in v.iter() {
+        let n = veces.get_mut(&clave(s)).unwrap();
+        if n.0 > 8 {
+            *n = (0, doc.en_blanco(s));
+        }
+    }
+    v.retain(|s| !veces[&clave(s)].1);
 }
 
 impl<'a, 'b> Interp<'a, 'b> {
@@ -173,16 +199,15 @@ impl<'a, 'b> Interp<'a, 'b> {
     /// El contenido de la página y sus anotaciones.
     fn contenido(&mut self, p: &Pagina) {
         let doc = self.c.doc;
-        let v: Vec<Arc<crate::obj::Stream>> = match doc.at(&p.dict, "Contents") {
+        let mut v: Vec<Arc<crate::obj::Stream>> = match doc.at(&p.dict, "Contents") {
             Obj::Stream(s) => vec![s],
             Obj::Array(a) => a.iter().filter_map(|o| if let Obj::Stream(s) = doc.resolve(o) { Some(s) } else { None }).collect(),
             _ => vec![],
         };
-        if crate::cinta::compensa(doc, &v) {
-            crate::cinta::Cinta::con(doc, &v, |c| self.corre_cinta(c));
-        } else {
-            let mut datos: Vec<u8> = vec![];
-            for s in &v {
+        sin_relleno(doc, &mut v);
+        let mut datos: Vec<u8> = vec![];
+        let junto = !crate::cinta::compensa(doc, &v)
+            && v.iter().all(|s| {
                 let b = doc.stream(s);
                 if datos.is_empty() {
                     datos = b;
@@ -190,8 +215,14 @@ impl<'a, 'b> Interp<'a, 'b> {
                     datos.push(b'\n');
                     datos.extend_from_slice(&b);
                 }
-            }
+                v.len() == 1 || datos.len() < MUCHO
+            });
+        if junto {
             self.corre(&datos);
+        } else {
+            // en cadena no hace falta tenerlo todo a la vez
+            drop(datos);
+            crate::cinta::Cinta::con(doc, &v, |c| self.corre_cinta(c));
         }
         self.pila.clear();
         self.gs = self.gs_nuevo();
@@ -500,7 +531,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             b"d" => {
                 let fase = self.ops.last().and_then(|o| o.num()).unwrap_or(0.0);
                 if let Some(a) = self.ops.iter().find_map(|o| o.as_array()) {
-                    let g = a.iter().map(|o| o.num().unwrap_or(0.0)).collect();
+                    let g = Guion::new(a.iter().map(|o| o.num().unwrap_or(0.0)));
                     let t = Arc::make_mut(&mut self.gs.trazo);
                     t.guion = g;
                     t.fase = fase;
@@ -615,7 +646,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                         if let Some(b) = &s.caja {
                             caja = caja.corta(&b.con(&self.gs.ctm));
                         }
-                        self.emite(Que::Degradado { s, m: Box::new(self.gs.ctm) }, caja, e);
+                        self.emite(Que::Degradado { s, m: Box::new(self.gs.ctm), fondo: false }, caja, e);
                     }
                 }
             }
@@ -663,7 +694,8 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             b"ET" => {
                 self.cierra_texto();
-                if let Some(p) = self.clip_texto.take() {
+                // si ninguna letra tenía dibujo, no se recorta nada (9.3.6)
+                if let Some(p) = self.clip_texto.take().filter(|p| !p.vacio()) {
                     self.recorta(p, false);
                 }
             }

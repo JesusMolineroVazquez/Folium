@@ -110,6 +110,34 @@ impl Doc {
             _ => self.stream(s),
         }
     }
+    /// ¿No hay más que espacios? Se mira sin tenerlo todo en memoria.
+    pub(crate) fn en_blanco(&self, s: &Stream) -> bool {
+        let blanco = |b: &[u8]| b.iter().all(|c| is_space(*c));
+        let mut fs = self.filtros(&s.dict);
+        let mut b = self.descifrado(s, &mut fs);
+        while let Some((n, p)) = (!fs.is_empty()).then(|| fs.remove(0)) {
+            if fs.is_empty() && p.predictor < 2 && (&*n == b"FlateDecode" || &*n == b"Fl") {
+                let mut inf = filters::flate::Inflater::new(&b);
+                let (mut o, mut sale) = (vec![], 0);
+                loop {
+                    let de = o.len();
+                    let e = inf.sigue(&mut o, de + (1 << 18));
+                    if !blanco(&o[de..]) {
+                        return false;
+                    }
+                    sale += o.len() - de;
+                    if e != filters::flate::Estado::Sigue || sale >= filters::TOPE {
+                        // sin nada, quizá es que no se entiende
+                        return sale > 0;
+                    }
+                    // lo que puede volver a citar
+                    o.drain(..o.len().saturating_sub(1 << 15));
+                }
+            }
+            b = filters::aplica(self, &n, &p, &b, filters::TOPE).into();
+        }
+        blanco(&b)
+    }
     pub(crate) fn stream(&self, s: &Stream) -> Vec<u8> {
         self.decodifica(s, true)
     }

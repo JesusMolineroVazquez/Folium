@@ -27,6 +27,10 @@ pub struct Lista {
     pub peso: f64,
     /// ¿Todo se pinta en modo normal, sin máscaras ni nada que mire al fondo?
     pub llana: bool,
+    /// Lleva dentro algo que pone su propia opacidad, fusión o máscara, en vez de quedarse con las que había.
+    pub suyo: bool,
+    /// Si el grupo dice en qué espacio se funden sus colores, si es en el de las cuatro tintas.
+    pub cmyk: Option<bool>,
     /// Distinta en cada lista, para las cachés.
     pub id: usize,
     /// Lo que da `cajones`, en cuanto se haya pedido.
@@ -67,7 +71,8 @@ pub enum Que {
     Glifos { f: Arc<Fuente>, m: [f32; 4], de: u32, a: u32, tinta: u32 },
     Imagen { r: Arc<image::Ref>, m: Box<M> },
     Plantilla { r: Arc<image::Ref>, m: Box<M>, tinta: u32 },
-    Degradado { s: Arc<Degradado>, m: Box<M> },
+    /// Con `fondo`, también pinta el suyo donde no llega.
+    Degradado { s: Arc<Degradado>, m: Box<M>, fondo: bool },
     /// Se dibuja tal cual, como si estuviera escrito aquí.
     Forma { l: Arc<Lista>, m: Box<M> },
     Grupo { l: Arc<Lista>, m: Box<M>, aislado: bool, ko: bool },
@@ -85,6 +90,7 @@ pub struct Mosaico {
     /// Del espacio de la celda al de la lista.
     pub m: M,
     pub caja: Rect,
+    /// De una celda a otra; 0 si solo hay una.
     pub px: f64,
     pub py: f64,
 }
@@ -165,13 +171,14 @@ impl Estado {
     }
 }
 /// Máscara blanda.
+#[derive(Clone)]
 pub struct Mascara {
     pub l: Arc<Lista>,
     pub m: M,
     pub luz: bool,
     pub fondo: Rgb,
     pub tr: Option<Box<[f32; 256]>>,
-    /// La máscara en la que ya se estaba (formularios dentro de algo enmascarado).
+    /// Distinto en cada máscara. La misma, vista desde un formulario, lo conserva.
     pub id: usize,
 }
 

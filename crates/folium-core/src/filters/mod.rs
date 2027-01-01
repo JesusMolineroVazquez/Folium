@@ -79,7 +79,7 @@ pub fn aplica(doc: &Doc, n: &[u8], p: &Params, d: &[u8], tope: usize) -> Vec<u8>
         b"ASCII85Decode" | b"A85" => ascii85(d),
         b"ASCIIHexDecode" | b"AHx" => asciihex(d),
         b"RunLengthDecode" | b"RL" => run_length(d, tope),
-        b"DCTDecode" | b"DCT" => dct::decode(d, p.color_transform).map(|i| i.datos).unwrap_or_default(),
+        b"DCTDecode" | b"DCT" => dct::decode(d, p.color_transform, None).unwrap_or_default(),
         b"CCITTFaxDecode" | b"CCF" => ccitt::decode(d, p, 0),
         b"JBIG2Decode" => {
             let g = globales(doc, p);
@@ -182,6 +182,11 @@ pub fn run_length(d: &[u8], tope: usize) -> Vec<u8> {
 }
 
 pub fn lzw(d: &[u8], early: bool, tope: usize) -> Vec<u8> {
+    lzw_hasta(d, early, tope).0
+}
+/// También, cuántos bytes ocupaban los datos, si traían su final.
+pub fn lzw_hasta(d: &[u8], early: bool, tope: usize) -> (Vec<u8>, Option<usize>) {
+    let mut fin = None;
     let mut o: Vec<u8> = Vec::with_capacity(d.len() * 3);
     // cada código es un trozo de lo ya escrito
     let mut tab: Vec<(u32, u32)> = Vec::with_capacity(4096);
@@ -208,6 +213,7 @@ pub fn lzw(d: &[u8], early: bool, tope: usize) -> Vec<u8> {
             continue;
         }
         if c == 257 {
+            fin = Some(p);
             break;
         }
         let ini = o.len() as u32;
@@ -242,7 +248,7 @@ pub fn lzw(d: &[u8], early: bool, tope: usize) -> Vec<u8> {
             _ => 9,
         };
     }
-    o
+    (o, fin)
 }
 
 pub fn prediccion(p: &Params, mut d: Vec<u8>) -> Vec<u8> {

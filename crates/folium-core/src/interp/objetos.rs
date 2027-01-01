@@ -1,5 +1,17 @@
 //! Los XObjects (imágenes y formularios) y las anotaciones.
 use super::*;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+/// Si el grupo dice en qué espacio se funden sus colores, si es en el de las cuatro tintas.
+pub(super) fn espacio(doc: &Doc, d: &Dict) -> Option<bool> {
+    let g = doc.at(d, "Group");
+    let cs = g.as_dict()?.get("CS");
+    if cs.is_null() {
+        return None;
+    }
+    Cs::new(doc, cs, &doc.at(d, "Resources")).map(|c| c.es_cmyk())
+}
 
 impl<'a, 'b> Interp<'a, 'b> {
     pub(super) fn objeto(&mut self, s: &Arc<Stream>) {
@@ -52,6 +64,15 @@ impl<'a, 'b> Interp<'a, 'b> {
             };
         }
     }
+    /// La máscara en vigor, vista desde dentro de algo que se pone en `m`.
+    pub(super) fn masc_dentro(&mut self, m: &M) -> Option<Arc<Mascara>> {
+        let (k, inv) = (self.gs.masc.as_ref()?, m.inv()?);
+        let n = k.m.por(&inv);
+        let mut h = DefaultHasher::new();
+        k.id.hash(&mut h);
+        huella_m(&n, &mut h);
+        Some(self.c.vistas.entry(h.finish()).or_insert_with(|| Arc::new(Mascara { m: n, ..(**k).clone() })).clone())
+    }
     /// Interpreta un formulario (una vez por cada estado heredado distinto).
     pub(super) fn compila(&mut self, s: &Arc<Stream>, gs: Gs) -> Option<Arc<Lista>> {
         let doc = self.c.doc;
@@ -79,6 +100,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             i.recorta(Path::rect(&c), false);
         }
         i.corre(&b);
+        i.l.cmyk = espacio(doc, &s.dict);
         let l = i.fin();
         self.c.en_curso.pop();
         if s.id.0 != 0 {
@@ -103,7 +125,14 @@ impl<'a, 'b> Interp<'a, 'b> {
         if gr.is_some() {
             (gs.af, gs.as_, gs.bm) = (1.0, 1.0, Mezcla::Normal);
         }
-        let Some(l) = self.compila(s, gs) else { return };
+        let hereda = if gr.is_none() && masc.is_some() { self.masc_dentro(&m).map(|k| Gs { masc: Some(k), ..gs.clone() }) } else { None };
+        let Some(mut l) = self.compila(s, gs) else { return };
+        // sin ser un grupo, la máscara se aplica a cada cosa por separado, y dentro se puede cambiar; si solo hay una, da lo mismo
+        let mut masc = masc;
+        if let Some(gs) = hereda.filter(|_| l.suyo || l.items.len() > 1 || matches!(l.items.first(), Some(Item { que: Que::Forma { .. } | Que::Relleno { sueltos: true, .. }, .. }))) {
+            let Some(d) = self.compila(s, gs) else { return };
+            (l, masc) = (d, None);
+        }
         if l.items.is_empty() {
             return;
         }
@@ -119,6 +148,7 @@ impl<'a, 'b> Interp<'a, 'b> {
                 self.emite(que, caja, e);
             }
             None => {
+                self.l.suyo |= l.suyo;
                 let e = self.estado(1.0, Mezcla::Normal, masc.clone());
                 let que = if masc.is_some() { Que::Grupo { l, m: b, aislado: false, ko: false } } else { Que::Forma { l, m: b } };
                 self.emite(que, caja, e);

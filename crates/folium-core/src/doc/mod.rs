@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-mod paginas;
+pub(crate) mod paginas;
 mod reparar;
 mod streams;
 mod xref;
