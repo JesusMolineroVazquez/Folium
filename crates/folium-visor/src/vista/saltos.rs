@@ -15,7 +15,8 @@ impl Vista {
     /// El renglón del índice por el que va la lectura.
     pub fn entrada_actual(&self) -> Option<usize> {
         let (i, f, _) = self.ancla((AIRE + 2.0) * self.normal);
-        self.entrada_en(i, f * self.plano.medidas(i).1)
+        let (w, h) = self.plano.medidas(i);
+        self.entrada_en(i, self.mira(i).de(self.libro.medidas(i), w / 2.0, f * h).1)
     }
     /// El renglón que manda en un punto de una página.
     fn entrada_en(&self, pagina: usize, y: f64) -> Option<usize> {
@@ -57,7 +58,7 @@ impl Vista {
     /// Lo que hay justo arriba de la ventana.
     fn donde(&self) -> (usize, f64) {
         let c = self.ancla(0.0);
-        (c.0, c.1)
+        (c.0, self.sin_recorte(c.0, c.1))
     }
     fn apunta_salto(&mut self) {
         self.adelante.clear();
@@ -72,14 +73,18 @@ impl Vista {
     fn ve_a_lugar(&mut self, s: &Lugar) {
         let i = s.pagina.min(self.paginas() - 1);
         let (w, h) = self.plano.medidas(i);
-        match s.y {
-            // con la página entera a la vista no hay nada que afinar
-            Some(y) if self.ajuste != Ajuste::Pagina && y as f64 > AIRE => self.vuelve((i, y as f64 / h, AIRE * self.normal)),
-            _ => self.ve_a(i),
+        let (px, py) = self.mira(i).a(self.libro.medidas(i), s.x.unwrap_or(0.0) as f64, s.y.unwrap_or(0.0) as f64);
+        // de lado, lo que era la altura es la anchura
+        let (hay_x, hay_y) = if self.giro % 2 == 1 { (s.y.is_some(), s.x.is_some()) } else { (s.x.is_some(), s.y.is_some()) };
+        // con la página entera a la vista no hay nada que afinar
+        if hay_y && self.ajuste != Ajuste::Pagina && py > AIRE {
+            self.vuelve((i, py / h, AIRE * self.normal));
+        } else {
+            self.ve_a(i);
         }
         // de lado, solo si no se ve
-        if let Some(x) = s.x.filter(|x| *x as f64 <= w) {
-            let x = (self.plano.esquina(i).0 + x as f64) * self.escala - self.x;
+        if hay_x && (0.0..=w).contains(&px) {
+            let x = (self.plano.esquina(i).0 + px) * self.escala - self.x;
             if x < 0.0 || x > self.w as f64 * 0.9 {
                 self.desplaza(x - AIRE * self.normal, 0.0);
             }
@@ -95,14 +100,14 @@ impl Vista {
     pub fn atras(&mut self) {
         if let Some((i, f)) = self.atras.pop() {
             self.adelante.push(self.donde());
-            self.vuelve((i, f, 0.0));
+            self.ve_justo((i, self.con_recorte(i, f), 0.0));
         }
     }
     /// Deshace el volver.
     pub fn adelante(&mut self) {
         if let Some((i, f)) = self.adelante.pop() {
             self.atras.push(self.donde());
-            self.vuelve((i, f, 0.0));
+            self.ve_justo((i, self.con_recorte(i, f), 0.0));
         }
     }
 }

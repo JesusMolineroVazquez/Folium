@@ -2,7 +2,8 @@
 use folium_core::doc::Doc;
 pub use folium_core::doc::Fallo;
 use folium_core::indice::{self, Enlace, Entrada};
-use folium_core::hoja::{con_pila, medidas, medidas_todas, Formato, Hoja};
+use crate::mira::Mira;
+use folium_core::hoja::{con_pila, medidas, medidas_todas, Formato, Hoja, M};
 use folium_core::texto::Texto;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -66,6 +67,10 @@ impl Libro {
     }
     /// Una página ya leída, lista para dibujar a cualquier tamaño. Nada si no se entiende o si `cancela` se enciende antes.
     pub fn hoja(&self, i: usize, cancela: Option<&AtomicBool>) -> Option<Arc<Hoja>> {
+        self.hoja_y(i, true, cancela)
+    }
+    /// Si no se `guarda`, las que se recuerdan siguen siendo las mismas: para mirar por encima muchas páginas.
+    fn hoja_y(&self, i: usize, guarda: bool, cancela: Option<&AtomicBool>) -> Option<Arc<Hoja>> {
         {
             let mut v = self.hojas.lock().unwrap();
             if let Some(k) = v.iter().position(|h| h.0 == i) {
@@ -80,6 +85,9 @@ impl Libro {
         let h = a_salvo(|| Hoja::new(&self.doc, i, cancela)).flatten().map(Arc::new);
         if cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return None;
+        }
+        if !guarda {
+            return h;
         }
         let bytes = h.as_ref().map_or(0, |h| h.bytes());
         let mut v = self.hojas.lock().unwrap();
@@ -162,26 +170,56 @@ impl Libro {
         }
         r
     }
-    /// Dibuja en `sal` la ventana de `w`×`h` píxeles que empieza en (x, y) de la página, a `ex` por `ey` píxeles por punto.
-    /// Falso si la página no se puede leer. `cancela` lo deja a medias; `leyendo`, solo mientras se lee la página, que luego vale para
-    /// cualquier otro trozo.
+    /// Dibuja en `sal` la ventana de `w`×`h` píxeles que empieza en (x, y) de la página mirada con `mira`, a `ex` por `ey` píxeles por
+    /// punto. Falso si la página no se puede leer. `cancela` lo deja a medias; `leyendo`, solo mientras se lee la página, que luego vale
+    /// para cualquier otro trozo.
     #[allow(clippy::too_many_arguments)]
-    pub fn dibuja(&self, i: usize, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>, leyendo: Option<&AtomicBool>) -> bool {
+    pub fn dibuja(&self, i: usize, mira: &Mira, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>, leyendo: Option<&AtomicBool>) -> bool {
         let Some(hoja) = self.hoja(i, leyendo) else { return false };
-        a_salvo(|| hoja.dibuja(&self.doc, ex, ey, x, y, w, h, sal, paso, f, cancela)).is_some()
+        let m = self.a_pixeles(i, mira, ex, ey, x, y);
+        a_salvo(|| hoja.dibuja_con(&self.doc, &m, w, h, sal, paso, f, cancela)).is_some()
+    }
+    fn a_pixeles(&self, i: usize, mira: &Mira, ex: f64, ey: f64, x: f64, y: f64) -> M {
+        mira.matriz(self.medidas(i)).por(&M::new(ex, 0.0, 0.0, ey, -x, -y))
+    }
+    /// La página entera, en `w`×`h` píxeles y sin recordarla para luego: es para verla en pequeño.
+    #[allow(clippy::too_many_arguments)]
+    pub fn miniatura(&self, i: usize, mira: &Mira, w: usize, h: usize, noche: bool, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) -> bool {
+        let Some(hoja) = self.hoja_y(i, false, cancela) else {
+            if noche {
+                de_papel(w, h, sal, paso);
+            }
+            return false;
+        };
+        let m = mira.medidas(self.medidas(i));
+        let m = self.a_pixeles(i, mira, w as f64 / m.0, h as f64 / m.1, 0.0, 0.0);
+        a_salvo(|| {
+            hoja.dibuja_con(&self.doc, &m, w, h, sal, paso, f, cancela);
+            if noche {
+                hoja.anochece_con(&self.doc, &m, w, h, sal, paso, f, cancela);
+            }
+        })
+        .is_some()
     }
     /// Hace de noche lo que `dibuja` ha dejado en `sal`, con las mismas medidas.
     #[allow(clippy::too_many_arguments)]
-    pub fn anochece(&self, i: usize, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) -> bool {
+    pub fn anochece(&self, i: usize, mira: &Mira, ex: f64, ey: f64, x: f64, y: f64, w: usize, h: usize, sal: &mut [u8], paso: usize, f: Formato, cancela: Option<&AtomicBool>) -> bool {
         match self.hoja(i, None) {
-            Some(hoja) => a_salvo(|| hoja.anochece(&self.doc, ex, ey, x, y, w, h, sal, paso, f, cancela)).is_some(),
+            Some(hoja) => {
+                let m = self.a_pixeles(i, mira, ex, ey, x, y);
+                a_salvo(|| hoja.anochece_con(&self.doc, &m, w, h, sal, paso, f, cancela)).is_some()
+            }
             None => {
-                // una página que no se entiende sigue siendo papel
-                for f in sal.chunks_mut(paso).take(h) {
-                    f[..w * 4].chunks_exact_mut(4).for_each(|p| p[..3].fill(folium_core::hoja::PAPEL_NOCHE));
-                }
+                de_papel(w, h, sal, paso);
                 true
             }
         }
+    }
+}
+
+/// Una página que no se entiende sigue siendo papel, también de noche.
+fn de_papel(w: usize, h: usize, sal: &mut [u8], paso: usize) {
+    for f in sal.chunks_mut(paso).take(h) {
+        f[..w * 4].as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[..3].fill(folium_core::hoja::PAPEL_NOCHE));
     }
 }

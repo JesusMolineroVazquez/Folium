@@ -3,12 +3,13 @@ use super::*;
 use crate::busca::Marcha;
 
 impl Vista {
-    /// La página que hay en un punto de la ventana, o la más cercana, y qué punto de ella es.
+    /// La página que hay en un punto de la ventana, o la más cercana, y qué punto de ella es, como si se viera entera y derecha.
     pub(super) fn punto(&self, x: f64, y: f64) -> (usize, f64, f64) {
         let (x, y) = ((self.x + x) / self.escala, (self.y + y) / self.escala);
-        let i = self.plano.en(y);
+        let i = self.plano.al_lado(self.en(y), x);
         let e = self.plano.esquina(i);
-        (i, x - e.0, y - e.1)
+        let (x, y) = self.mira(i).de(self.libro.medidas(i), x - e.0, y - e.1);
+        (i, x, y)
     }
     /// La letra que hay ahí, si la página ya se ha leído.
     fn letra(&self, x: f64, y: f64) -> Option<Sitio> {
@@ -101,12 +102,15 @@ impl Vista {
         let t = self.libro.texto(v.0);
         let q = t.cajas(a as usize, b as usize);
         let Some(q) = q.first() else { return };
+        if self.de_una && self.plano.fila(v.0) != self.fila {
+            self.ve_a(v.0);
+        }
         let (px, py) = self.plano.esquina(v.0);
-        let ex = |k: usize| q.iter().skip(k).step_by(2).fold((f32::MAX, f32::MIN), |m, x| (m.0.min(*x), m.1.max(*x)));
-        let ((x0, x1), (y0, y1)) = (ex(0), ex(1));
+        let (m, d) = (self.mira(v.0).matriz(self.libro.medidas(v.0)), (f64::MAX, f64::MIN));
+        let ((x0, x1), (y0, y1)) = q.as_chunks::<2>().0.iter().map(|p| m.ap(p[0] as f64, p[1] as f64)).fold((d, d), |r, p| ((r.0 .0.min(p.0), r.0 .1.max(p.0)), (r.1 .0.min(p.1), r.1 .1.max(p.1))));
         let e = self.escala;
-        let (x0, x1) = ((px + x0 as f64) * e - self.x, (px + x1 as f64) * e - self.x);
-        let (y0, y1) = ((py + y0 as f64) * e - self.y, (py + y1 as f64) * e - self.y);
+        let (x0, x1) = ((px + x0) * e - self.x, (px + x1) * e - self.x);
+        let (y0, y1) = ((py + y0) * e - self.y, (py + y1) * e - self.y);
         let (w, h) = (self.w as f64, self.h as f64);
         // si ya se ve bien, no se mueve nada
         let dx = if x0 >= 0.03 * w && x1 <= 0.97 * w { 0.0 } else { ((x0 + x1) / 2.0 - w / 2.0).min(x0 - 0.05 * w) };

@@ -1,5 +1,6 @@
 //! El taller dibuja teselas en su propio hilo, primero las que se ven, y las guarda.
 use crate::libro::Libro;
+use crate::mira::Mira;
 use folium_core::hoja::Formato;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,7 @@ pub struct Clave {
     pub x: u16,
     pub y: u16,
     pub noche: bool,
+    pub mira: Mira,
 }
 
 pub struct Tesela {
@@ -26,14 +28,18 @@ pub struct Tesela {
     pub px: Vec<u8>,
 }
 
-/// Lo que mide una página en píxeles a una escala.
+/// Lo que mide en píxeles algo de `m` puntos, a una escala.
 pub fn en_pixeles(m: (f64, f64), escala: f64) -> (usize, usize) {
     (((m.0 * escala).round() as usize).max(1), ((m.1 * escala).round() as usize).max(1))
 }
 
 struct Estado {
     pedidos: Vec<Clave>,
+    /// Páginas enteras en pequeño, para cuando no haya otra cosa que hacer.
+    minis: Vec<Clave>,
     haciendo: Option<Clave>,
+    /// Lo que se está haciendo es una de ellas.
+    en_pequeno: bool,
     hechas: HashMap<Clave, (Arc<Tesela>, u64)>,
     bytes: usize,
     turno: u64,
@@ -56,7 +62,7 @@ impl Taller {
     pub fn nuevo(libro: Arc<Libro>, tope: usize, avisa: Box<dyn Fn() + Send + Sync>) -> Taller {
         let c = Arc::new(Comun {
             libro,
-            e: Mutex::new(Estado { pedidos: vec![], haciendo: None, hechas: HashMap::new(), bytes: 0, turno: 0, fin: false }),
+            e: Mutex::new(Estado { pedidos: vec![], minis: vec![], haciendo: None, en_pequeno: false, hechas: HashMap::new(), bytes: 0, turno: 0, fin: false }),
             hay: Condvar::new(),
             cancela: AtomicBool::new(false),
             tope,
@@ -75,7 +81,17 @@ impl Taller {
                 e.pedidos.push(*k);
             }
         }
-        if e.haciendo.is_some_and(|k| !v.contains(&k)) {
+        // una miniatura espera si hay algo que dibujar de verdad
+        if e.haciendo.is_some_and(|k| !v.contains(&k)) && (!e.en_pequeno || !e.pedidos.is_empty()) {
+            self.c.cancela.store(true, Ordering::Relaxed);
+        }
+        self.c.hay.notify_one();
+    }
+    /// Cambia las miniaturas que hacen falta: páginas enteras que caben en una tesela.
+    pub fn pide_minis(&self, v: &[Clave]) {
+        let mut e = self.c.e.lock().unwrap();
+        e.minis = v.iter().filter(|k| !e.hechas.contains_key(k)).copied().collect();
+        if e.en_pequeno && e.haciendo.is_some_and(|k| !v.contains(&k)) {
             self.c.cancela.store(true, Ordering::Relaxed);
         }
         self.c.hay.notify_one();
@@ -91,9 +107,9 @@ impl Taller {
     }
     /// Las teselas de una página a otra escala, o del día si es de noche, para enseñar algo mientras se dibuja la buena. Las últimas son
     /// las que más se le parecen.
-    pub fn otras(&self, pagina: u32, escala: u64, noche: bool) -> Vec<(Clave, Arc<Tesela>)> {
+    pub fn otras(&self, pagina: u32, mira: Mira, escala: u64, noche: bool) -> Vec<(Clave, Arc<Tesela>)> {
         let e = self.c.e.lock().unwrap();
-        let mut v: Vec<_> = e.hechas.iter().filter(|(k, _)| k.pagina == pagina && (k.escala, k.noche) != (escala, noche)).map(|(k, t)| (*k, t.0.clone())).collect();
+        let mut v: Vec<_> = e.hechas.iter().filter(|(k, _)| (k.pagina, k.mira) == (pagina, mira) && (k.escala, k.noche) != (escala, noche)).map(|(k, t)| (*k, t.0.clone())).collect();
         let igual = |k: &Clave| k.escala == escala;
         v.sort_by(|a, b| igual(&a.0).cmp(&igual(&b.0)).then(f64::from_bits(a.0.escala).total_cmp(&f64::from_bits(b.0.escala))));
         v
@@ -101,7 +117,7 @@ impl Taller {
     /// ¿Queda algo por dibujar?
     pub fn ocupado(&self) -> bool {
         let e = self.c.e.lock().unwrap();
-        !e.pedidos.is_empty() || e.haciendo.is_some()
+        !e.pedidos.is_empty() || e.haciendo.is_some() && !e.en_pequeno
     }
 }
 impl Drop for Taller {
@@ -120,29 +136,33 @@ fn trabaja(c: &Comun) {
                 if e.fin {
                     return;
                 }
-                if !e.pedidos.is_empty() {
+                if !e.pedidos.is_empty() || !e.minis.is_empty() {
                     break;
                 }
                 e = c.hay.wait(e).unwrap();
             }
-            let k = e.pedidos.remove(0);
+            e.en_pequeno = e.pedidos.is_empty();
+            let k = if e.en_pequeno { e.minis[0] } else { e.pedidos.remove(0) };
             e.haciendo = Some(k);
             c.cancela.store(false, Ordering::Relaxed);
             // de noche vale lo ya dibujado de día: solo hay que oscurecerlo
             let dia = e.hechas.get(&Clave { noche: false, ..k }).filter(|_| k.noche).map(|t| t.0.clone());
-            (k, dia)
+            (k, dia, e.en_pequeno)
         };
-        let (k, dia) = k;
-        let t = dibuja(&c.libro, &k, dia, &c.cancela);
+        let (k, dia, en_pequeno) = k;
+        let t = if en_pequeno { en_mini(&c.libro, &k, &c.cancela) } else { dibuja(&c.libro, &k, dia, &c.cancela) };
         let mut e = c.e.lock().unwrap();
         e.haciendo = None;
         if c.cancela.load(Ordering::Relaxed) {
             continue;
         }
+        e.minis.retain(|m| *m != k);
         e.bytes += t.px.len();
         e.turno += 1;
         let turno = e.turno;
-        e.hechas.insert(k, (Arc::new(t), turno));
+        if let Some(v) = e.hechas.insert(k, (Arc::new(t), turno)) {
+            e.bytes -= v.0.px.len();
+        }
         // fuera las que hace más que no se usan
         while e.bytes > c.tope && e.hechas.len() > 1 {
             let v = *e.hechas.iter().min_by_key(|x| x.1 .1).unwrap().0;
@@ -155,7 +175,7 @@ fn trabaja(c: &Comun) {
 }
 
 fn dibuja(l: &Libro, k: &Clave, dia: Option<Arc<Tesela>>, cancela: &AtomicBool) -> Tesela {
-    let m = l.medidas(k.pagina as usize);
+    let m = k.mira.medidas(l.medidas(k.pagina as usize));
     let (w, h) = en_pixeles(m, f64::from_bits(k.escala));
     let (x, y) = (k.x as usize * LADO, k.y as usize * LADO);
     let (tw, th) = (w.saturating_sub(x).min(LADO).max(1), h.saturating_sub(y).min(LADO).max(1));
@@ -164,12 +184,20 @@ fn dibuja(l: &Libro, k: &Clave, dia: Option<Arc<Tesela>>, cancela: &AtomicBool) 
         Some(t) => t.px.clone(),
         None => {
             let mut px = vec![255u8; tw * th * 4];
-            l.dibuja(i, ex, ey, x, y, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela), None);
+            l.dibuja(i, &k.mira, ex, ey, x, y, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela), None);
             px
         }
     };
     if k.noche && !cancela.load(Ordering::Relaxed) {
-        l.anochece(i, ex, ey, x, y, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela));
+        l.anochece(i, &k.mira, ex, ey, x, y, tw, th, &mut px, tw * 4, Formato::Bgra, Some(cancela));
     }
     Tesela { w: tw, h: th, px }
+}
+
+fn en_mini(l: &Libro, k: &Clave, cancela: &AtomicBool) -> Tesela {
+    let (w, h) = en_pixeles(k.mira.medidas(l.medidas(k.pagina as usize)), f64::from_bits(k.escala));
+    let (w, h) = (w.min(LADO), h.min(LADO));
+    let mut px = vec![255u8; w * h * 4];
+    l.miniatura(k.pagina as usize, &k.mira, w, h, k.noche, &mut px, w * 4, Formato::Bgra, Some(cancela));
+    Tesela { w, h, px }
 }

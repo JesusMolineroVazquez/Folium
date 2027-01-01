@@ -23,7 +23,9 @@ pub struct Panel {
     actual: Option<usize>,
     /// Dónde está puesto: ancho, alto y si se ve.
     sitio: (i32, i32, bool),
+    /// El panel de la izquierda se ve; y, en él, el árbol.
     pub abierto: bool,
+    pub arbol: bool,
 }
 
 /// Lo que hacía el árbol con sus mensajes.
@@ -34,7 +36,7 @@ static DE_NOCHE: AtomicBool = AtomicBool::new(false);
 impl Panel {
     /// Sin árbol hasta que haga falta.
     pub fn nuevo() -> Panel {
-        Panel { v: null_mut(), fuente: null_mut(), k: 0.0, noche: None, filas: vec![], padres: vec![], actual: None, sitio: (0, 0, false), abierto: false }
+        Panel { v: null_mut(), fuente: null_mut(), k: 0.0, noche: None, filas: vec![], padres: vec![], actual: None, sitio: (0, 0, false), abierto: false, arbol: false }
     }
     pub fn ventana(&self) -> H {
         self.v
@@ -59,6 +61,7 @@ impl Panel {
         self.padres.clear();
         self.actual = None;
         self.abierto = false;
+        self.arbol = false;
         self.sitio = (0, 0, false);
         if !self.v.is_null() {
             unsafe {
@@ -141,24 +144,25 @@ impl Panel {
             }
         }
     }
-    pub fn coloca(&mut self, w: i32, h: i32) {
-        let sitio = (w, h, self.abierto);
+    /// Debajo de las pestañas, que ocupan `y`.
+    pub fn coloca(&mut self, w: i32, y: i32, h: i32) {
+        let sitio = (w, h, self.arbol);
         if self.v.is_null() || sitio == self.sitio {
             return;
         }
         self.sitio = sitio;
         unsafe {
-            if self.abierto {
-                SetWindowPos(self.v, null_mut(), 0, 0, w, h, 0x14);
+            if self.arbol {
+                SetWindowPos(self.v, null_mut(), 0, y, w, h - y, 0x14);
             }
-            if (IsWindowVisible(self.v) != 0) != self.abierto {
-                ShowWindow(self.v, if self.abierto { 8 } else { 0 });
+            if (IsWindowVisible(self.v) != 0) != self.arbol {
+                ShowWindow(self.v, if self.arbol { 8 } else { 0 });
             }
         }
     }
     /// Marca por dónde va la lectura, sin desplegar nada.
     pub fn marca(&mut self, i: Option<usize>) {
-        if self.v.is_null() || !self.abierto || i == self.actual {
+        if self.v.is_null() || !self.arbol || i == self.actual {
             return;
         }
         self.actual = i;
@@ -223,7 +227,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         (WM_SYSKEYDOWN, VK_LEFT | VK_RIGHT) | (WM_SYSKEYUP | WM_KEYUP, VK_MENU) => return SendMessageW(padre, m, w, l),
         // las letras harían sonar un aviso si no encuentran nada
-        (WM_CHAR, 0x08 | 0x0D | 0x1B) => return 0,
+        (WM_CHAR, 0..=0x1F) => return 0,
         _ => {}
     }
     CallWindowProcW(DE_ANTES.load(Ordering::Relaxed), v, m, w, l)
