@@ -115,7 +115,7 @@ impl<'a> Pintor<'a> {
                 fila.clear();
                 fila.extend(g.d[i..i + c.w()].iter().map(|v| *v as f32 * (1.0 / 255.0)));
                 rec.aplica(yy, c.x0, &mut fila);
-                compon(capa, yy, c.x0, &fila, &src, est.alfa, est.mezcla);
+                compon(capa, rec, yy, c.x0, &fila, &src, est.alfa, est.mezcla);
             }
         }
         self.mios = mios;

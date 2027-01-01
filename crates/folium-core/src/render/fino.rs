@@ -70,8 +70,14 @@ impl Pintor<'_> {
                 let q = IRect::new(x0, y0, (x0 + 2 * alto).min(r.x1), (y0 + alto).min(r.y1));
                 let p = IRect::new(q.x0 * k, q.y0 * k, q.x1 * k, q.y1 * k);
                 let mut c = self.capa(p);
+                if !texturas {
+                    let mut j = std::mem::take(&mut self.juntas);
+                    j.clear();
+                    j.resize(p.area(), Junta::NADA);
+                    c.juntas = Some(j);
+                }
                 match sub_idx {
-                    Some(v) => self.lista_indices(g, v, &mk, &Recorte::de(p), &mut c),
+                    Some(v) => self.elementos(g, v.iter().copied(), &mk, &Recorte::de(p), &mut c),
                     None => self.lista(g, &mk, &Recorte::de(p), &mut c),
                 }
                 let qw = q.w();
@@ -101,6 +107,7 @@ impl Pintor<'_> {
                         o[3] *= f;
                     }
                 }
+                self.juntas = c.juntas.take().unwrap_or_default();
                 self.suelta(c);
                 self.masc.clear();
             }

@@ -64,7 +64,7 @@ impl<'a> Pintor<'a> {
         if k[3] > 0.0 {
             let q = c.corta(&rec.r);
             if !q.vacio() {
-                let rec = Recorte { r: q, ir: rec.ir, m: rec.m.clone() };
+                let rec = Recorte { r: q, ..rec.clone() };
                 let e = Estado { alfa: est.alfa * k[3], mezcla: est.mezcla, masc: None };
                 self.pinta_rect(&rec, r, &Tinta::Color([k[0] / k[3], k[1] / k[3], k[2] / k[3]]), m, &e, capa);
             }

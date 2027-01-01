@@ -14,11 +14,32 @@ pub(super) struct Capa {
     /// Rellenos lisos y opacos que aún no se han escrito, uno por fila: de qué columna a cuál y de qué color. Muchas veces otro los
     /// tapa enseguida, y así no se escriben para nada.
     pub(super) pend: Vec<(i32, i32, Rgb)>,
+    /// Lo último que se ha pintado en cada punto, para juntar sin rendijas las formas pegadas. Solo donde las hay por todas partes.
+    pub(super) juntas: Option<Vec<Junta>>,
     /// Píxeles que se han pintado a medias, contando las veces.
     pub(super) medios: u64,
 }
 
+/// Las formas pegadas que llevan pintadas un punto.
+#[derive(Clone, Copy)]
+pub(super) struct Junta {
+    /// Lo que había antes de la primera.
+    pub(super) antes: Px,
+    pub(super) color: Rgb,
+    /// La parte del punto que ocupan entre todas.
+    pub(super) parte: f32,
+}
+impl Junta {
+    pub(super) const NADA: Junta = Junta { antes: [0.0; 4], color: [0.0; 3], parte: 0.0 };
+}
+
 impl Capa {
+    /// Se ha pintado algo de otra manera: lo siguiente ya no va pegado a lo de antes.
+    pub(super) fn olvida(&mut self, i: usize, n: usize) {
+        if let Some(j) = &mut self.juntas {
+            j[i..i + n].fill(Junta::NADA);
+        }
+    }
     /// Escribe lo pendiente.
     pub(super) fn vuelca(&mut self) {
         if self.pend.is_empty() {
