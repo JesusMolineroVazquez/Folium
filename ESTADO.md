@@ -1,6 +1,7 @@
 # Estado del trabajo
 
-Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, que es de lo que se habla aquí). Notas para retomarlo si se corta.
+La última versión es la 0.3.0: índice, enlaces, volver atrás, recientes con miniatura y un modo noche que respeta las fotos. Notas para
+retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
 - Páginas corrientes 408 de 408. Texto 177 de 177.
@@ -38,19 +39,23 @@ Ramas `motor` (la 0.1.1), `velocidad-y-detalle` (la 0.1.2) y `texto` (la 0.2.0, 
   y de 683 a 146 MB. Al dejar de verse un documento se para lo que se estuviera dibujando: no hacerlo era lo que ahogaba el teléfono.
 - En Windows, solo menos puntos por píxel en esos mismos grupos (`PUNTOS`, en `ventana.rs` de la aplicación): al ampliar el fractal se ve nítido en
   3 a 5 s y antes tardaba de 79 a 164. La línea de órdenes, que es la que se mide, no lleva topes.
-- App de Windows, probada en Wine. App de Android, probada en un emulador sin aceleración (Android 11).
+- Índice y enlaces (0.3.0): a otro sitio del documento se va y se puede volver; a internet, solo `http`, `https` y `mailto`, y enseñando
+  antes la dirección. Un documento no puede abrir ficheros ni programas.
+- Modo noche (`noche.rs`): se dibuja de día y se da la vuelta a la claridad de todo menos de las fotos, que se distinguen de los
+  escaneados y los dibujos mirando sus colores. Cuesta un 2 % más que de día. De día no cambia ni un byte de los 1136 PDFs de pdf.js.
+- App de Windows, probada en Wine. App de Android, probada con la versión firmada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
 96,9 % (entre 96 y 97,5) con la 0.1.2 y la 0.2.0, sobre el puesto 10 u 11 de la tabla del 31-12-2026. Con la 0.1.1, 95,5 %. Es una cuenta nuestra:
 faltan los documentos que PDF Arena no enseña.
 
 ## Falta
-1. Índice y enlaces, en las dos aplicaciones.
-2. Probar la 0.2.0 en un teléfono de verdad con los documentos más pesados.
+1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
+2. Probar la 0.3.0 en un teléfono de verdad con los documentos más pesados.
 3. Instalador de Windows.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
 5. En Android, al llegar a la fase de interfaz: los hilos de dibujo ahora se reutilizan (`pool.rs`) y se quedan con la prioridad de
    quien los creó, así que los de la búsqueda (más baja) y los de las teselas se pueden mezclar. Comprobarlo en el teléfono.
-6. En Android, al volver a hacer la aplicación: el motor se ha reordenado por dentro. Su parte en Rust compila, pero no se ha
-   probado en un teléfono.
+6. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y
+   `sistema.rs` solo sabe usar las TrueType.

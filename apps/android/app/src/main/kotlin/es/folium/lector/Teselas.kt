@@ -29,7 +29,7 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
     private val libres = ArrayList<Bitmap>()
     private var bytes = 0L
     private var fotograma = 10L
-    private var luego: ((Long, Long) -> Unit)? = null
+    private var luego: ((Long, Long) -> Boolean)? = null
     private var fin = false
 
     /** Se está haciendo lo de [luego]: si hace falta una tesela, que espere. */
@@ -62,8 +62,8 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
         cerrojo.notifyAll()
     }
 
-    /** Algo que hacer cuando no haya teselas que dibujar. */
-    fun luego(f: (libro: Long, senal: Long) -> Unit) = synchronized(cerrojo) {
+    /** Algo que hacer cuando no haya teselas que dibujar. Si da falso porque se le ha interrumpido, se vuelve a intentar. */
+    fun luego(f: (libro: Long, senal: Long) -> Boolean) = synchronized(cerrojo) {
         luego = f
         cerrojo.notifyAll()
     }
@@ -129,7 +129,7 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
 
     private fun trabaja() {
         while (true) {
-            var tarea: ((Long, Long) -> Unit)? = null
+            var tarea: ((Long, Long) -> Boolean)? = null
             var k: Clave? = null
             var total = 0
             var mapa: Bitmap? = null
@@ -164,10 +164,13 @@ class Teselas(private val doc: Documento, val lado: Int, val alto: Int, private 
                     }
                 }
             }
-            tarea?.let { t -> doc.con { t(it, senal) } }
+            val hecha = tarea?.let { t -> doc.con { t(it, senal) } } ?: true
             val c = k
             if (c == null) {
-                synchronized(cerrojo) { entretenido = false }
+                synchronized(cerrojo) {
+                    entretenido = false
+                    if (!hecha && luego == null && pedidos.isNotEmpty()) luego = tarea
+                }
                 continue
             }
             val m = mapa

@@ -330,17 +330,19 @@ class Lector : Activity() {
         else if (!donde.exists()) vista.luego { l, s -> portada(l, s, d.primera, donde) }
     }
 
-    private fun portada(l: Long, s: Long, m: FloatArray, donde: File) {
+    /** Falso si no ha dado tiempo a dibujarla. */
+    private fun portada(l: Long, s: Long, m: FloatArray, donde: File): Boolean {
         val w = 288
         val h = (w * m[1] / m[0]).toInt().coerceIn(1, 4 * w)
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        if (!Motor.dibuja(l, s, s, b, 0, w.toDouble(), h.toDouble(), 0, 0, w, h, false)) return
+        if (!Motor.dibuja(l, s, s, b, 0, w.toDouble(), h.toDouble(), 0, 0, w, h, false)) return false
         try {
             @Suppress("DEPRECATION")
             FileOutputStream(donde).use { b.compress(Bitmap.CompressFormat.WEBP, 85, it) }
         } catch (_: IOException) {
             donde.delete()
         }
+        return true
     }
 
     private fun noAbre(u: Uri, e: Throwable, clave: String?) {

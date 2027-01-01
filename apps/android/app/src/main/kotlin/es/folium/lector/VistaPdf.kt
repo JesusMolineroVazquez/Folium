@@ -152,7 +152,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     }
 
     /** Algo que hacer cuando el motor esté libre. */
-    fun luego(f: (libro: Long, senal: Long) -> Unit) {
+    fun luego(f: (libro: Long, senal: Long) -> Boolean) {
         teselas?.luego(f)
     }
 
@@ -283,10 +283,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         invalidate()
     }
 
-    /** Lo que hay justo debajo de los mandos: la página y cuánto de ella queda por encima, en anchos. */
+    /** Lo que se está leyendo, un poco por debajo de los mandos: la página y cuánto de ella queda por encima, en anchos. */
     fun cabeza(): Pair<Int, Float> {
         val p = plano ?: return 0 to 0f
-        val v = (y + margen.top + cabecera + 16 * densidad) / ancho
+        val v = (y + margen.top + cabecera + 0.15 * libreH) / ancho
         val i = p.en(v)
         return i to (v - p.arriba(i)).toFloat()
     }
