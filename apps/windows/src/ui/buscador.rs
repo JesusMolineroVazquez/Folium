@@ -80,7 +80,7 @@ impl Buscador {
     /// Lo que responde a lo escrito.
     fn llena(&mut self, vale: &[usize]) {
         let q = self.escrito.trim();
-        let o: Vec<_> = catalogo::busca(q).into_iter().filter(|o| vale.contains(&o.id)).collect();
+        let o = catalogo::busca(q, |i| vale.contains(&i));
         self.filas.clear();
         if !o.is_empty() {
             self.filas.push(Fila::Titulo(if q.is_empty() { t("Lo que más se usa") } else { t("Herramientas") }.into()));

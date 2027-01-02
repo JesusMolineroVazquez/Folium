@@ -229,7 +229,9 @@ impl Cinta {
         for q in self.piezas.iter().rev() {
             self.pinta_una(p, q);
         }
-        if !ve.pista.is_empty() && self.libre.x1 - self.libre.x0 > e(90.0) {
+        // cortado no se entiende cómo va la herramienta, y se dice en otro sitio; cuántas páginas van elegidas, sí
+        let hueco = self.libre.x1 - self.libre.x0;
+        if !ve.pista.is_empty() && (hueco >= p.mide(&ve.pista, 13.0, 400) || ve.tarea == Tarea::Paginas && hueco > e(90.0)) {
             p.texto(&ve.pista, 13.0, 400, c.floja, self.libre, DERECHA | PUNTOS);
         }
     }

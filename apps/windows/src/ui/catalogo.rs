@@ -172,7 +172,7 @@ pub const ORDENES: &[Orden] = {
     ]
 };
 /// Lo que se ofrece antes de escribir nada.
-const LO_MAS_USADO: [usize; 6] = [RESALTAR, FIRMA_MANO, AREA, PAG_PDF, NOCHE, COMPARTIR];
+const LO_MAS_USADO: [usize; 9] = [RESALTAR, FIRMA_MANO, AREA, PAG_PDF, NOCHE, COMPARTIR, ABRIR, FOTOS, UNIR];
 /// La tecla que lo abre.
 pub const ATAJO_BUSCADOR: &str = "Ctrl+K";
 /// Cuántas herramientas salen como mucho.
@@ -251,13 +251,13 @@ fn puntos(nombre: &str, otras: &str, q: &str) -> Option<u8> {
         (q.len() > 2 && n.contains(q)).then_some(3)
     }
 }
-/// Las herramientas que responden a lo escrito, la mejor primero; sin nada escrito, las que más se usan.
-pub fn busca(q: &str) -> Vec<&'static Orden> {
+/// Las herramientas que responden a lo escrito, de las que valen ahora, la mejor primero; sin nada escrito, las que más se usan.
+pub fn busca(q: &str, vale: impl Fn(usize) -> bool) -> Vec<&'static Orden> {
     let q = llano(q.trim());
     if q.is_empty() {
-        return LO_MAS_USADO.iter().filter_map(|i| de(*i)).collect();
+        return LO_MAS_USADO.iter().filter(|i| vale(**i)).filter_map(|i| de(*i)).take(CUANTAS - 1).collect();
     }
-    let mut v: Vec<_> = ORDENES.iter().filter_map(|o| Some((puntos(o.nombre(), t(o.otras), &q)?, o))).collect();
+    let mut v: Vec<_> = ORDENES.iter().filter(|o| vale(o.id)).filter_map(|o| Some((puntos(o.nombre(), t(o.otras), &q)?, o))).collect();
     v.sort_by_key(|x| x.0);
     v.into_iter().take(CUANTAS).map(|x| x.1).collect()
 }
@@ -300,9 +300,23 @@ mod pruebas {
         assert!(mas().map(|h| h.1).is_sorted());
         assert!(LO_MAS_USADO.iter().all(|i| de(*i).is_some()));
     }
+    /// Lo que se ofrece, se sabe hacer: quien añada una herramienta y se olvide de la otra mitad, se entera aquí.
+    #[test]
+    fn todas_hacen_algo() {
+        let hacen = [include_str!("../ordenes.rs"), include_str!("../anotar.rs")].concat();
+        let palabras: Vec<_> = hacen.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+        let mut n = 0;
+        for l in include_str!("catalogo.rs").lines().filter_map(|l| l.trim().strip_prefix("o(")) {
+            if let Some((id, _)) = l.split_once(", \"") {
+                assert!(palabras.contains(&id), "nadie hace {id}");
+                n += 1;
+            }
+        }
+        assert_eq!(n, ORDENES.len());
+    }
     #[test]
     fn se_encuentran() {
-        let ids = |q: &str| busca(q).iter().map(|o| o.id).collect::<Vec<_>>();
+        let ids = |q: &str| busca(q, |_| true).iter().map(|o| o.id).collect::<Vec<_>>();
         assert_eq!(ids("re")[..4], [RECORTAR, RESALTAR, RECUADRO, REHACER]);
         // sin tildes, por otra palabra, y por el principio de la segunda
         assert_eq!(ids("area")[0], AREA);
@@ -310,7 +324,8 @@ mod pruebas {
         assert!(ids("unir").contains(&PAG_PDF));
         assert!(ids("certif").contains(&FIRMAR));
         assert!(ids("zzz").is_empty());
-        assert_eq!(ids(" ").len(), LO_MAS_USADO.len());
+        assert_eq!(ids(" ").len(), CUANTAS - 1);
+        assert_eq!(busca("", |i| i == FOTOS).len(), 1);
     }
     #[test]
     fn partes() {

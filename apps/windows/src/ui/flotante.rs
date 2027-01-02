@@ -80,8 +80,11 @@ pub fn de(a: &App) -> Option<Flotante> {
     if con_tinta(a.anotar.util) {
         let listo = mide(t("Listo"), e(13.5), 600) + e(24.0);
         let mut que: Vec<_> = (0..COLORES[util].len()).map(|i| (Some(Que::Color(i)), e(COLOR))).collect();
-        que.push((None, e(AIRE)));
-        que.extend((0..3).map(|i| (Some(Que::Grueso(i)), e(COLOR))));
+        // lo que marca el texto tiene el grueso de la letra
+        if !matches!(a.anotar.util, Util::Marca(_)) {
+            que.push((None, e(AIRE)));
+            que.extend((0..3).map(|i| (Some(Que::Grueso(i)), e(COLOR))));
+        }
         que.extend([(None, e(AIRE)), (Some(Que::Listo), listo)]);
         pon(&mut f, e(12.0), que);
     }
