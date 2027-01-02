@@ -1,6 +1,7 @@
 # Estado del trabajo
 
-La última versión es la 0.5.0, la misma para Android y Windows: guarda cambios en los PDFs, anota, rellena formularios y firma. Antes, la 0.4.1
+La última versión es la 0.5.2, que solo cambia Android: con el zoom al mínimo, seguir alejando no cambia el dibujo. La 0.5.0, para Android y
+Windows, guarda cambios en los PDFs, anota, rellena formularios y firma. Antes, la 0.4.1
 trajo los arreglos del motor del 1-1-2027 (rayados apretados y los 24 fallos de PDF Arena), y la 0.4.0, miniaturas, marcadores, página a
 página, doble página, girar, recortar los márgenes, compartir e imprimir. Notas para retomarlo si se corta.
 
@@ -73,6 +74,11 @@ página, doble página, girar, recortar los márgenes, compartir e imprimir. Not
   Con cuatro hilos, a dos aumentos, una pantalla pasa de 1,7 a 0,55 s (la 0.3.1, 2,8). Además, en lo que cuesta se deja dibujada la
   página a 2,5 aumentos antes de que se amplíe (`VistaPdf.adelanta`), y ampliado se empieza por el centro. Con `-Pmide`, la aplicación
   de Android enseña lo que tarda.
+- Zoom al mínimo en Android (0.5.2). El gesto de alejar, aunque ya no se pudiera más, contaba como estar ampliando: se ponían encima las teselas
+  de la página a 2,5 aumentos, encogidas, y al soltar volvían las buenas. Ahora en lo mínimo se sigue viendo lo bueno, y para volver a ampliar
+  hay que separar los dedos un 3 % (`Minimo.kt`), que si no bastaba con que temblaran.
+- Ampliando, las teselas de otros tamaños se siguen viendo a trozos, y las líneas finas cambian. La 0.5.1, que no llegó a `main`, lo evitaba
+  mezclando tamaños y sacándolo todo a la vez al soltar, pero se veía más borroso mientras, y a Jesus le gusta más así.
 - Las teselas de Android no pasan de su tope de memoria aunque se amplíe muchas veces seguidas, y solo se adelantan las que caben; en
   los documentos que cuestan, menos.
 - Índice y enlaces (0.3.0): a otro sitio del documento se va y se puede volver; a internet, solo `http`, `https` y `mailto`, y enseñando
@@ -102,7 +108,8 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.5.0 en un teléfono y en un Windows de verdad: el lápiz, guardar, y firmar también con una tarjeta o el DNIe en Windows. De
+2. Probar la 0.5.2 en un teléfono y la 0.5.0 en un Windows de verdad: el lápiz, guardar, y firmar también con una tarjeta o el DNIe en
+   Windows. De
    las firmas, Acrobat y VALIDe ya dan por válida una hecha con un certificado de la FNMT (PAdES Baseline-B, 2-1-2027).
 3. Instalador de Windows, y compartir con la ventana de Windows: ahora se copia el archivo para pegarlo donde haga falta.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
