@@ -1,6 +1,7 @@
 # Estado del trabajo
 
-La última versión es la 0.7.0, para Android y Windows: la interfaz nueva, por tareas (Leer, Anotar, Firmar, Medir y Páginas) y con un buscador
+La última versión es la 0.7.1, para Android y Windows: la firma va en el recuadro que se marque, y medir se engancha al plano, cierra las áreas,
+mide recorridos y deja corregir los puntos. La 0.7.0 trajo la interfaz nueva, por tareas (Leer, Anotar, Firmar, Medir y Páginas) y con un buscador
 que encuentra herramientas y lo que pone el documento. La 0.6.0 trajo escribir encima de cualquier PDF, medir planos, capas, flechas y nubes, listas de
 notas y de resultados, organizar páginas, fotos a PDF y, en Windows, pestañas, instalador, compartir e inglés. La 0.5.2 arregló el zoom al
 mínimo en Android. La 0.5.0, para los dos, guarda cambios en los PDFs, anota, rellena formularios y firma. Antes, la 0.4.1
@@ -108,14 +109,20 @@ página, doble página, girar, recortar los márgenes, compartir e imprimir. Not
     (`examples/monta.rs`): cada página se ve igual, dice lo mismo, y sus enlaces van a donde iban.
   - Al probarlo salió que en Android un PDF de una sola página no tenía botón de anotar, y que lo recién guardado en Descargas podía figurar
     con 0 bytes, porque a quien prestaba el fichero se le avisaba antes de escribirlo (`Ficheros.suelto`).
-  - Lo que no hace: en Android no hay pestañas; una medida no se puede estirar, hay que hacerla otra vez; y al organizar páginas se pierden
-    las firmas.
+  - Lo que no hace: en Android no hay pestañas, y al organizar páginas se pierden las firmas.
 - La interfaz de la 0.7.0. Comprobado:
   - El motor es el mismo: la línea de órdenes, que es lo que mide PDF Arena, sale idéntica byte a byte a la de antes.
   - En Windows, todas las pantallas y todas las herramientas del catálogo en Wine. En Android, todas las pantallas en un emulador, de día, a
     oscuras y tumbado, y unos 1.600 toques al azar sin que se cierre.
   - Dónde está cada cosa y cómo se añade una función, en [ESTRUCTURA.md](ESTRUCTURA.md).
   - Android ya no coge los colores del teléfono: lleva los de Folium, como en Windows. Las preguntas siguen siendo los cuadros del sistema.
+- Lo nuevo de la 0.7.1. Comprobado:
+  - Medir en Wine y en el emulador: que se enganche a esquinas y líneas, escala de una lista o de una cota, áreas punto a punto y arrastrando,
+    recorridos, llevar a otro sitio un punto ya puesto, y la lista con lo que suman. Firmar, a mano y con certificado, en un recuadro marcado;
+    la hecha con certificado en Android, `pdfsig` la da por válida.
+  - El dibujo de las páginas no se ha tocado, así que no se han repetido las pruebas de PDF Arena.
+  - Sin comprobar: firmar con certificado en un Windows de verdad (a Wine no le vale la clave del certificado de pruebas).
+  - Lo que no hace: engancharse a un plano escaneado, que no tiene líneas sino una foto.
 - App de Windows, probada en Wine. App de Android, probada con la versión firmada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
@@ -124,7 +131,7 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.7.0 en un teléfono y en un Windows de verdad: en Windows, el marco de la ventana, que ahora lo dibuja Folium (moverla, pegarla a
+2. Probar la 0.7.1 en un teléfono y en un Windows de verdad: en Windows, el marco de la ventana, que ahora lo dibuja Folium (moverla, pegarla a
    un lado, varias pantallas), la ventana de compartir y el instalador (en Wine no hay la una, y
    del otro no se ve el aviso de SmartScreen, que saldrá porque el programa no va firmado), y firmar con una tarjeta o el DNIe. En Android,
    el selector de fotos de Android 13 y posteriores. De las firmas, Acrobat y VALIDe ya dan por válida una hecha con un certificado de la FNMT (PAdES Baseline-B, 2-1-2027).

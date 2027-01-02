@@ -60,8 +60,8 @@
     <string name="medio">Medium</string>
     <string name="grueso">Thick</string>
     <string name="toca_nota">Tap where you want the note</string>
-    <string name="toca_firma">Tap where you want the signature</string>
-    <string name="toca_certificado">Tap where you want the signature to show</string>
+    <string name="toca_firma">Drag to mark the box for the signature</string>
+    <string name="toca_certificado">Drag to mark the box where the signature will show</string>
     <string name="puedes_moverla">You can move it, or resize it from the corner</string>
     <string name="no_se_cambia">That can’t be done here.</string>
     <string name="no_se_rellena">This field can’t be filled in.</string>
@@ -106,7 +106,6 @@
     <string name="firmas_como">You sign as %1$s.\nCertificate from %2$s.</string>
     <string name="motivo">Reason, if you want one</string>
     <string name="que_se_vea">Show the signature on the page</string>
-    <string name="con_mano">With my handwritten signature next to it, if shown</string>
     <string name="sufijo_firmado">signed</string>
     <string name="letrero">Digitally signed by\n%1$s\nDate: %2$s</string>
     <string name="letrero_motivo">Reason: %1$s</string>
@@ -156,9 +155,8 @@
     <string name="distancia">Distance</string>
     <string name="area">Area</string>
     <string name="haz_distancia">Drag from one point to the other, or tap both</string>
-    <string name="haz_area">Tap each corner and, to finish, the first one again</string>
+    <string name="haz_area">Tap each corner and go back to the first one, or drag to measure a rectangle</string>
     <string name="haz_escala">Draw a line over a dimension you know</string>
-    <string name="falta_escala">The scale is missing: first draw a line over a dimension you know</string>
     <string name="escala_titulo">Drawing scale</string>
     <string name="escala_pide">How long is this line in reality? The scale in the title block also works, such as 1:100.</string>
     <string name="escala_pista">5.20 m</string>
@@ -198,7 +196,7 @@
     <string name="fondo_oscuro">Dark background</string>
     <string name="escribir_numero">Type the page number</string>
     <string name="sin_capas">This document has no layers.</string>
-    <string name="sin_medidas">The distances and areas you measure show up here.\n\nThere are none yet.</string>
+    <string name="sin_medidas">What you measure appears here, with its total.\n\nThere is nothing yet.</string>
     <string name="haz_marca">Run your finger over the text, or tap a word</string>
     <string name="haz_trazo">Draw on the page. Move it with two fingers</string>
     <string name="haz_goma">Tap what you want to erase</string>
@@ -214,4 +212,27 @@
         <item quantity="one">%1$d match in this document</item>
         <item quantity="other">%1$d matches in this document</item>
     </plurals>
+    <string name="recorrido">Path</string>
+    <string name="haz_recorrido">Tap each point. To finish, tap the last one again</string>
+    <string name="escala_n">Scale %1$s</string>
+    <string name="quitar_punto">Remove point</string>
+    <string name="cerrar_area">Close the area</string>
+    <string name="terminar">Finish</string>
+    <string name="a_que_escala">What is the scale of this drawing?</string>
+    <string name="otra_escala">Another scale…</string>
+    <string name="escala_de_linea">Say how long this line is…</string>
+    <string name="escala_de_cota">Get it from a dimension in the drawing…</string>
+    <string name="escala_otra_pide">What is its scale? For example, 1:75</string>
+    <string name="escala_otra_mal">That scale isn’t clear. Type, for example, 1:75.</string>
+    <string name="escala_comprueba">Scale %1$s on this page. Check that a dimension in the drawing measures what it says.</string>
+    <string name="con_iman">Measurements snap to the corners and lines of the drawing</string>
+    <string name="sin_iman">Measurements don’t snap to anything</string>
+    <string name="total_largo">Total length of %1$d measurements</string>
+    <string name="total_area">Total area of %1$d measurements</string>
+    <string name="de_perimetro">%1$s perimeter</string>
+    <string name="usar_guardada">Do you want to use the signature you saved?</string>
+    <string name="la_guardada">Use the saved one</string>
+    <string name="una_nueva">Make a new one</string>
+    <string name="mano_nueva">Sign with your finger.</string>
+    <string name="mano_guarda">Save it and use it from now on too</string>
 </resources>

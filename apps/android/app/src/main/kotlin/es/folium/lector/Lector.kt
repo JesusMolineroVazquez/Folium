@@ -565,7 +565,7 @@ class Lector : Activity(), Quien {
 
         override fun pideNotas() {
             val d = doc ?: return
-            (puestas ?: Puestas(d) { v, todas -> panel.notas(v, todas) }.also { puestas = it }).mira()
+            (puestas ?: Puestas(d) { v, suman, todas -> panel.notas(v, suman, todas) }.also { puestas = it }).mira()
         }
 
         override fun ve(p: Puesta) {
@@ -892,6 +892,8 @@ class Lector : Activity(), Quien {
             Orden.CERTIFICADO -> mano(Util.CERTIFICADO)
             Orden.DISTANCIA -> mano(Util.DISTANCIA)
             Orden.AREA -> mano(Util.AREA)
+            Orden.RECORRIDO -> mano(Util.RECORRIDO)
+            Orden.IMAN -> Estado(hay, edicion.iman)
             Orden.ESCALA -> mano(Util.ESCALA)
             Orden.DESHACER -> Estado(edicion.deshacible)
             Orden.REHACER -> Estado(edicion.rehacible)
@@ -946,10 +948,12 @@ class Lector : Activity(), Quien {
             Orden.FIRMA_MANO -> edicion.usa(Util.MANO)
             Orden.CERTIFICADO -> if (edicion.util == Util.CERTIFICADO) edicion.cierra() else edicion.conCertificado()
             Orden.VER_FIRMAS -> edicion.verFirmas()
-            Orden.NUEVA_MANO -> edicion.dibujaMano {}
+            Orden.NUEVA_MANO -> edicion.dibujaMano(false) {}
             Orden.DISTANCIA -> edicion.usa(Util.DISTANCIA)
             Orden.AREA -> edicion.usa(Util.AREA)
-            Orden.ESCALA -> edicion.usa(Util.ESCALA)
+            Orden.RECORRIDO -> edicion.usa(Util.RECORRIDO)
+            Orden.ESCALA -> if (edicion.util == Util.ESCALA) edicion.cierra() else edicion.cambiaEscala()
+            Orden.IMAN -> edicion.iman = !edicion.iman
             Orden.ORGANIZAR -> organiza(null)
             Orden.PAG_TODAS, Orden.PAG_GIRA, Orden.PAG_ANADE, Orden.PAG_SACA, Orden.PAG_QUITA, Orden.PAG_PDF, Orden.PAG_FOTOS, Orden.PAG_ANTES, Orden.PAG_DESPUES -> organiza(o)
             Orden.DESHACER -> edicion.deshace(true)

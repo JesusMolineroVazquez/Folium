@@ -81,6 +81,27 @@ class Papel(c: Context) : View(c) {
         strokeWidth = densidad
     }
 
+    private var fija = false
+
+    /** Solo la enseña: no se puede dibujar encima. */
+    fun ensena(m: Mano) {
+        fija = true
+        puesta = m
+    }
+    private var puesta: Mano? = null
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        val m = puesta ?: return
+        val aire = 20 * densidad
+        val c = Hueco.encaja(floatArrayOf(aire, aire, w - aire, h - aire), m.forma)
+        senda.rewind()
+        for (t in m.trazos) for (k in t.indices step 2) {
+            val (x, y) = c[0] + t[k] * (c[2] - c[0]) to c[1] + t[k + 1] * (c[3] - c[1])
+            if (k == 0) senda.moveTo(x, y)
+            senda.lineTo(x, y)
+        }
+    }
+
     /** Ya hay algo, o se ha borrado. */
     var alCambiar: ((Boolean) -> Unit)? = null
 
@@ -107,6 +128,7 @@ class Papel(c: Context) : View(c) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (fija) return false
         fun pon(x: Float, y: Float) {
             val (a, b) = x.coerceIn(0f, width.toFloat()) to y.coerceIn(0f, height.toFloat())
             trazos.last().add(a)

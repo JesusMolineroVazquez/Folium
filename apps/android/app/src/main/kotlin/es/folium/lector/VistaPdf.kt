@@ -110,7 +110,13 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     /** Se ha acabado de dibujar una figura o una medida, o hace falta saber antes la escala. */
     var alHacer: ((Figuras.Hecha) -> Unit)? = null
-    var alFaltarEscala: (() -> Unit)? = null
+    var alFaltarEscala: ((Int) -> Unit)? = null
+
+    /** Se ha dicho en qué recuadro de una página va la firma. */
+    var alEncuadrar: ((Util, Int, FloatArray) -> Unit)? = null
+
+    /** Se ha llevado a otro sitio un punto de algo ya puesto: cuál de ellos es, y a dónde. */
+    var alMoverPunto: ((Int, Nota, Int, FloatArray) -> Unit)? = null
 
     /** Se han cogido letras con una herramienta de marcar. */
     var alMarcar: ((Util) -> Unit)? = null
@@ -364,8 +370,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     fun encima(i: Int) = encimas?.ya(i)
 
-    /** Lo que mide de ancho la página [i], en puntos, y su lado más corto. */
+    /** Lo que mide la página [i], en puntos, y su lado más corto. */
     fun ancho(i: Int) = w(i)
+    fun alto(i: Int) = h(i)
     fun lado(i: Int) = minOf(w(i), h(i))
 
     /** Dónde acaban los mandos de arriba. */
@@ -415,7 +422,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             return true
         }
         val n = doc?.con { Motor.notaEn(it, i, p[0], p[1], 8 * densidad / escala(i)) }?.takeIf { it >= 0 }?.let { e.nota(it) } ?: return false
-        if (hondo != (n.clase !in Nota.NOTA..Nota.AREA)) return false
+        if (hondo != (n.clase !in Nota.NOTA..Nota.RECORRIDO)) return false
         if (n.clase == Nota.NOTA) {
             playSoundEffect(SoundEffectConstants.CLICK)
             alNota?.invoke(i, n)

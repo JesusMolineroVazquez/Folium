@@ -38,6 +38,7 @@ tocarlas.
 | `indice` | El índice del documento y los enlaces de cada página |
 | `escribe/` | Cambiar el documento: los objetos nuevos tapan a los de antes (`mod`, con deshacer), y se guardan detrás del fichero (`cola`) |
 | `anota/` | Subrayados, notas, dibujos y firmas a mano (`mod`), texto (`letrero`), flechas, recuadros y nubes (`figuras`), y la escala y las medidas de un plano (`medidas`) |
+| `enganche` | Las esquinas y las líneas que hay dibujadas en una página, para que una medida se enganche a ellas |
 | `monta/` | Un documento nuevo con páginas de otros, que se llevan todo lo que usan (`copia`), y con fotos (`foto`) |
 | `formulario` | Los campos que se rellenan, y el aspecto de lo escrito en ellos |
 | `firma/` | Firmar y comprobar firmas: el documento (`mod`), certificados (`cert`), sobres (`cms`), `der` y las cuentas de RSA y curvas (`num`) |
@@ -110,7 +111,7 @@ algo suyo (un resultado, unas opciones), va en un panel: otra hoja en `lateral` 
 - **Windows**: `ventana` atiende a Windows, `orden` tiene los números de las órdenes, `ordenes` lo que hace cada una, y `app` lo que hay
   abierto. Aparte, lo que se guarda de cada documento (`apuntes`), imprimir (`imprime`), las preguntas (`pregunta`), los recientes y el
   portapapeles. Para cambiar el documento: `anotar` (qué se hace con el ratón, y guardar), `campos` (escribir en un campo), `mano` (la firma
-  a mano) y `certificado`. Los documentos abiertos a la vez están en `pestanas`. Organizar páginas es la tarea Páginas (`organiza`), con lo
+  a mano), `medir` (la escala, el imán y cómo se acaba una medida) y `certificado`. Los documentos abiertos a la vez están en `pestanas`. Organizar páginas es la tarea Páginas (`organiza`), con lo
   que se hace en ella aparte (`mesa`) y las fotos en `fotos`. `compartir` abre la ventana de compartir de Windows, e `instala` copia el
   programa y lo apunta para abrir PDFs, sin permisos de administrador. `idioma` tiene los letreros en inglés. `api` son las funciones de
   Windows.
@@ -121,8 +122,8 @@ algo suyo (un resultado, unas opciones), va en un panel: otra hoja en `lateral` 
   lo que hay alrededor de la página, y se hace de nuevo al pasar de claro a oscuro. `Destinos.kt` entiende el índice y los enlaces que da el
   motor. `Mira.kt` es `mira`; los márgenes los mira el motor. `Listas.kt` entiende las notas, las capas y los resultados que da el motor,
   `Apuntes.kt` guarda los marcadores, `Edicion.kt` tiene todo lo que cambia el documento (qué herramienta está en la mano, notas, campos,
-  guardar y firmar), `Pluma.kt` lo que se hace con el dedo, `Figuras.kt` las flechas y las medidas, `Encima.kt` lo que se puede tocar de cada
-  página, `Mano.kt` la firma a mano y `Firmas.kt` los certificados. `Impresion.kt` imprime y `Prestamos.kt` deja a otras aplicaciones los
+  guardar y firmar), `Pluma.kt` lo que se hace con el dedo, `Figuras.kt` las flechas y las medidas, `Hueco.kt` el recuadro de una firma,
+  `Encima.kt` lo que se puede tocar de cada página, `Mano.kt` la firma a mano y `Firmas.kt` los certificados. `Impresion.kt` imprime y `Prestamos.kt` deja a otras aplicaciones los
   ficheros que se comparten. `Paginas.kt` es la tarea Páginas, y también hace un PDF de unas fotos, con `Rejilla.kt`, `Mesa.kt` (que es
   `mesa`) y `Fotos.kt`. `Recientes.kt` guarda una copia de los PDFs que llegan de otra aplicación, que solo los presta un rato: 150 MB cada
   uno y 500 entre todos como mucho.

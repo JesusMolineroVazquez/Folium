@@ -455,9 +455,10 @@ fn aspecto(doc: &Doc, obra: &mut Obra, cuadro: &Dict, p: &Pedido) -> Obj {
     if hay_letras {
         let e = Escritura::corriente(doc, obra, "Helvetica");
         let ancho = (w - x - 2.0).max(4.0);
-        let mut k: f64 = 10.0;
+        // crece con el recuadro, mientras no haya que partir ningún renglón más
+        let (mut k, suyos) = (24.0f64, p.letrero.trim().lines().count());
         let mut v = parte(&e, p.letrero.trim(), ancho / k);
-        while k > 2.0 && (v.len() as f64 * k * 1.2 > h - 2.0 || v.iter().any(|r| e.ancho(r.trim_end()) * k > ancho)) {
+        while k > 2.0 && (k > 10.0 && v.len() > suyos || v.len() as f64 * k * 1.2 > h - 2.0 || v.iter().any(|r| e.ancho(r.trim_end()) * k > ancho)) {
             k -= 0.25;
             v = parte(&e, p.letrero.trim(), ancho / k);
         }

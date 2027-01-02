@@ -99,7 +99,9 @@ object Catalogo {
         // ---- medir ----
         Herramienta(DISTANCIA, R.string.o_distancia, R.drawable.i_medir, Barra(MEDIR), corto = R.string.c_distancia, otras = R.string.b_distancia),
         Herramienta(AREA, R.string.o_area, R.drawable.i_area, Barra(MEDIR), corto = R.string.c_area, otras = R.string.b_area),
+        Herramienta(RECORRIDO, R.string.o_recorrido, R.drawable.i_recorrido, Barra(MEDIR), corto = R.string.c_recorrido, otras = R.string.b_recorrido),
         Herramienta(ESCALA, R.string.o_escala, R.drawable.i_escala, Barra(MEDIR), corto = R.string.c_escala, otras = R.string.b_escala),
+        Herramienta(IMAN, R.string.o_iman, R.drawable.i_iman, Barra(MEDIR), corto = R.string.c_iman, otras = R.string.b_iman),
         Herramienta(CAPAS, R.string.o_capas, R.drawable.i_capas, Barra(MEDIR), otras = R.string.b_capas),
         Herramienta(MEDIDAS, R.string.o_medidas, R.drawable.i_indice, Barra(MEDIR), corto = R.string.c_medidas, otras = R.string.b_medidas),
         // ---- páginas ----

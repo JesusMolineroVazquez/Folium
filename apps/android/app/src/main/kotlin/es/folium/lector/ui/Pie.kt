@@ -3,15 +3,24 @@ package es.folium.lector.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.TextView
 import es.folium.lector.R
 
+/** Algo que se puede hacer con lo que está a medias. */
+class Accion(val nombre: Int, val vale: Boolean, val fuerte: Boolean, val haz: () -> Unit) {
+    override fun equals(other: Any?) = other is Accion && nombre == other.nombre && vale == other.vale && fuerte == other.fuerte
+    override fun hashCode() = nombre
+}
+
 /** Lo que se dice o se elige de la herramienta que se tiene en la mano: qué hay que hacer, y de qué color y cómo de grueso sale. */
-class Opciones(val pista: String?, val colores: IntArray? = null, val color: Int = 0, val gruesos: Boolean = false, val grueso: Int = 0) {
-    override fun equals(other: Any?) = other is Opciones && pista == other.pista && colores.contentEquals(other.colores) && color == other.color &&
+class Opciones(val pista: String?, val colores: IntArray? = null, val color: Int = 0, val gruesos: Boolean = false, val grueso: Int = 0, val acciones: List<Accion> = emptyList()) {
+    override fun equals(other: Any?) = other is Opciones && pista == other.pista && acciones == other.acciones && colores.contentEquals(other.colores) && color == other.color &&
         gruesos == other.gruesos && grueso == other.grueso
     override fun hashCode() = 31 * color + grueso
 }
@@ -87,7 +96,8 @@ class Pie(c: Context, private val quien: Quien, private val tareas: Boolean) : L
                     setOnClickListener { quien.haz(h.orden) }
                 }
                 fichas[h] = f
-                fila.addView(f, LayoutParams(JUSTA, LLENA, 1f))
+                // dos puestas que están juntas no se tocan
+                fila.addView(f, LayoutParams(JUSTA, LLENA, 1f).apply { setMargins(context.dp(2), 0, context.dp(2), 0) })
             }
             tira.addView(Centrada(context, fila))
             tira.scrollTo(0, 0)
@@ -121,6 +131,11 @@ class Pie(c: Context, private val quien: Quien, private val tareas: Boolean) : L
             minHeight = context.dp(22)
             accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         })
+        if (o.acciones.isNotEmpty()) opciones.addView(LinearLayout(context).apply {
+            o.acciones.forEachIndexed { i, x ->
+                addView(Pulsador(context, x), LayoutParams(0, context.dp(44), 1f).apply { if (i > 0) marginStart = context.dp(8) })
+            }
+        })
         val v = o.colores ?: return
         opciones.addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -139,6 +154,25 @@ class Pie(c: Context, private val quien: Quien, private val tareas: Boolean) : L
                 setOnClickListener { quien.tinta(null, i) }
             }, lado)
         })
+    }
+}
+
+/** Un botón con letras. */
+private class Pulsador(c: Context, x: Accion) : TextView(c) {
+    init {
+        setText(x.nombre)
+        textSize = 15f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        isEnabled = x.vale
+        alpha = if (x.vale) 1f else 0.45f
+        setTextColor(c.getColor(if (x.fuerte && x.vale) R.color.sobre_acento else R.color.letra))
+        background = GradientDrawable().apply {
+            cornerRadius = c.dp(22).toFloat()
+            setColor(c.getColor(if (x.fuerte && x.vale) R.color.acento else R.color.hueco))
+        }
+        setOnClickListener { x.haz() }
     }
 }
 

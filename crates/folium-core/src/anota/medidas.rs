@@ -157,6 +157,8 @@ pub fn midiendo(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], cuadro: boo
     let largo = |i: usize| e.escribe(valores(&v[i..i + 2], Clase::Distancia, e).0, false);
     Some(match clase {
         _ if n < 2 => return None,
+        // aún no se ha movido del último punto: solo lo que ya hay
+        _ if v[n - 2] == v[n - 1] => return (n > if clase == Clase::Area { 3 } else { 2 }).then(|| medidas(&v[..n - 1], clase, e)[0].clone()),
         Clase::Area if cuadro && n == 4 => format!("{} × {} · {}", largo(0), largo(1), medidas(&v, clase, e)[0]),
         Clase::Area if n > 2 => format!("{} · {}", largo(n - 2), medidas(&v, clase, e)[0]),
         Clase::Recorrido if n > 2 => format!("+ {} = {}", largo(n - 2), medidas(&v, clase, e)[0]),

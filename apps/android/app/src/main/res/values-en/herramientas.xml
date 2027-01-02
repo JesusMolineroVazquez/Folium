@@ -85,6 +85,12 @@
     <string name="o_escala">Drawing scale</string>
     <string name="c_escala">Scale</string>
     <string name="b_escala">calibrate</string>
+    <string name="o_recorrido">Measure a path</string>
+    <string name="c_recorrido">Path</string>
+    <string name="b_recorrido">length segments sum perimeter</string>
+    <string name="o_iman">Snap measurements to the drawing</string>
+    <string name="c_iman">Snap</string>
+    <string name="b_iman">corners lines adjust magnet</string>
     <string name="o_capas">Layers</string>
     <string name="b_capas">hide drawing</string>
     <string name="o_medidas">View measurements</string>

@@ -129,7 +129,11 @@ class Panel(private val c: Context, private val vista: VistaPdf, private val qui
     private var actual = 0
 
     private var todas = emptyList<Puesta>()
-    private val puestas get() = if (hoja == MEDIDAS) todas.filter { it.clase == Nota.DISTANCIA || it.clase == Nota.AREA } else todas
+    private val puestas get() = if (hoja == MEDIDAS) todas.filter { it.clase in Nota.DISTANCIA..Nota.RECORRIDO } else todas
+
+    /** Lo que suman las medidas, si hay más de una: lo que dice, y de qué es. Va encima de ellas. */
+    private var totales = emptyList<Pair<String, String>>()
+    private val suman get() = if (hoja == MEDIDAS) totales else emptyList()
     private var leidas = false
     private var capas = emptyList<Capa>()
 
@@ -158,7 +162,7 @@ class Panel(private val c: Context, private val vista: VistaPdf, private val qui
         otras.adapter = Otras()
         otras.setOnItemClickListener { _, _, i, _ ->
             if (hoja == CAPAS) capas.getOrNull(i)?.let { if (it.id != 0 && !it.fija) quien.pon(it, !it.puesta) }
-            else puestas.getOrNull(i)?.let(quien::ve)
+            else puestas.getOrNull(i - suman.size)?.let(quien::ve)
         }
         paginas.setOnScrollListener(alDesplazar)
         lista.setOnScrollListener(alDesplazar)
@@ -193,8 +197,12 @@ class Panel(private val c: Context, private val vista: VistaPdf, private val qui
     }
 
     /** Lo que hay puesto en las páginas, entero o hasta donde se ha leído. */
-    fun notas(v: List<Puesta>, todas: Boolean) {
+    fun notas(v: List<Puesta>, suman: List<String>, todas: Boolean) {
         this.todas = v
+        val (areas, largos) = v.filter { it.clase in Nota.DISTANCIA..Nota.RECORRIDO }.partition { it.clase == Nota.AREA }
+        totales = listOf(largos.size to R.string.total_largo, areas.size to R.string.total_area).mapIndexedNotNull { i, (n, t) ->
+            suman.getOrNull(i)?.takeIf { n > 1 && it.isNotEmpty() }?.let { it to c.getString(t, n) }
+        }
         leidas = todas
         if (abierto && conNotas) refresca()
     }
@@ -205,7 +213,7 @@ class Panel(private val c: Context, private val vista: VistaPdf, private val qui
     }
 
     private val conNotas get() = hoja == NOTAS || hoja == MEDIDAS
-    private val cuantas get() = when (hoja) { MARCADORES -> marcas.size; NOTAS, MEDIDAS -> puestas.size; CAPAS -> capas.size; else -> 1 }
+    private val cuantas get() = when (hoja) { MARCADORES -> marcas.size; NOTAS, MEDIDAS -> suman.size + puestas.size; CAPAS -> capas.size; else -> 1 }
 
     /** Pone lo que toca en la lista, o dice que no hay nada. */
     private fun refresca() {
@@ -332,7 +340,7 @@ class Panel(private val c: Context, private val vista: VistaPdf, private val qui
         override fun getCount() = if (hoja >= NOTAS) cuantas else 0
         override fun getItem(i: Int) = i
         override fun getItemId(i: Int) = i.toLong()
-        override fun isEnabled(i: Int) = hoja != CAPAS || capas[i].run { id != 0 && !fija }
+        override fun isEnabled(i: Int) = if (hoja == CAPAS) capas[i].run { id != 0 && !fija } else i >= suman.size
 
         override fun getView(i: Int, viejo: View?, padre: ViewGroup): View {
             val f = viejo ?: LayoutInflater.from(c).inflate(R.layout.apunte, padre, false)
@@ -353,10 +361,22 @@ class Panel(private val c: Context, private val vista: VistaPdf, private val qui
                 icono.contentDescription = null
                 icono.backgroundTintList = ColorStateList.valueOf(0)
                 icono.imageTintList = c.tinte(R.color.letra)
-            } else puestas[i].let { p ->
+            } else if (i < suman.size) suman[i].let { (dice, que) ->
+                titulo.text = dice
+                sub.text = que
+                icono.visibility = View.GONE
+            } else puestas[i - suman.size].let { p ->
                 val clase = c.getString(CLASES[p.clase.coerceIn(0, Nota.OTRA)].first)
-                titulo.text = p.texto.ifBlank { clase }
-                sub.text = listOf(c.getString(R.string.pagina_n, p.pagina + 1), p.autor).filter { it.isNotBlank() }.joinToString(", ")
+                val n = c.getString(R.string.pagina_n, p.pagina + 1)
+                if (hoja == MEDIDAS) {
+                    // primero lo que mide, y debajo el perímetro o los tramos
+                    titulo.text = p.texto.substringBefore('\n')
+                    val mas = p.texto.substringAfter('\n', "").let { if (p.clase == Nota.AREA && it.isNotEmpty()) c.getString(R.string.de_perimetro, it) else it }
+                    sub.text = listOf(n, clase, mas).filter { it.isNotBlank() }.joinToString(" · ")
+                } else {
+                    titulo.text = p.texto.ifBlank { clase }
+                    sub.text = listOf(n, p.autor).filter { it.isNotBlank() }.joinToString(", ")
+                }
                 icono.visibility = View.VISIBLE
                 icono.contentDescription = clase
                 icono.setImageResource(CLASES[p.clase.coerceIn(0, Nota.OTRA)].second)
@@ -385,7 +405,7 @@ class Panel(private val c: Context, private val vista: VistaPdf, private val qui
             R.string.nota to R.drawable.i_nota, R.string.dibujo to R.drawable.i_lapiz, R.string.firma_mano to R.drawable.i_firma,
             R.string.texto to R.drawable.i_texto, R.string.flecha to R.drawable.i_flecha, R.string.recuadro to R.drawable.i_recuadro,
             R.string.nube to R.drawable.i_nube, R.string.distancia to R.drawable.i_medir, R.string.area to R.drawable.i_area,
-            R.string.otra_nota to R.drawable.i_indice,
+            R.string.recorrido to R.drawable.i_recorrido, R.string.otra_nota to R.drawable.i_indice,
         )
     }
 }

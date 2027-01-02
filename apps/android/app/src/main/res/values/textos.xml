@@ -61,8 +61,8 @@
     <string name="medio">Medio</string>
     <string name="grueso">Grueso</string>
     <string name="toca_nota">Toca donde quieras poner la nota</string>
-    <string name="toca_firma">Toca donde quieras poner la firma</string>
-    <string name="toca_certificado">Toca donde quieras que se vea la firma</string>
+    <string name="toca_firma">Arrastra para marcar el recuadro de la firma</string>
+    <string name="toca_certificado">Arrastra para marcar el recuadro donde se verá la firma</string>
     <string name="puedes_moverla">Puedes moverla, o cambiarla de tamaño por la esquina</string>
     <string name="no_se_cambia">Aquí no se puede.</string>
     <string name="no_se_rellena">Este campo no se puede rellenar.</string>
@@ -107,7 +107,6 @@
     <string name="firmas_como">Firmas como %1$s.\nCertificado de %2$s.</string>
     <string name="motivo">Motivo, si quieres ponerlo</string>
     <string name="que_se_vea">Que la firma se vea en la página</string>
-    <string name="con_mano">Con mi firma a mano al lado, si se ve</string>
     <string name="sufijo_firmado">firmado</string>
     <string name="letrero">Firmado digitalmente por\n%1$s\nFecha: %2$s</string>
     <string name="letrero_motivo">Motivo: %1$s</string>
@@ -157,9 +156,8 @@
     <string name="distancia">Distancia</string>
     <string name="area">Área</string>
     <string name="haz_distancia">Arrastra de un punto al otro, o toca los dos</string>
-    <string name="haz_area">Toca cada esquina y, para acabar, otra vez la primera</string>
+    <string name="haz_area">Toca cada esquina y vuelve a la primera, o arrastra para medir un rectángulo</string>
     <string name="haz_escala">Dibuja una línea sobre una cota que conozcas</string>
-    <string name="falta_escala">Falta la escala: dibuja antes una línea sobre una cota que conozcas</string>
     <string name="escala_titulo">Escala del plano</string>
     <string name="escala_pide">¿Cuánto mide esta línea de verdad? También vale la escala del cajetín, como 1:100.</string>
     <string name="escala_pista">5,20 m</string>
@@ -199,7 +197,7 @@
     <string name="fondo_oscuro">Fondo oscuro</string>
     <string name="escribir_numero">Escribir el número de la página</string>
     <string name="sin_capas">Este documento no tiene capas.</string>
-    <string name="sin_medidas">Aquí salen las distancias y las áreas que midas.\n\nTodavía no hay ninguna.</string>
+    <string name="sin_medidas">Aquí sale lo que midas, y lo que suma.\n\nTodavía no hay nada.</string>
     <string name="haz_marca">Pasa el dedo por el texto, o toca una palabra</string>
     <string name="haz_trazo">Dibuja en la página. Con dos dedos la mueves</string>
     <string name="haz_goma">Toca lo que quieras borrar</string>
@@ -218,4 +216,27 @@
         <item quantity="many">%1$d veces en este documento</item>
         <item quantity="other">%1$d veces en este documento</item>
     </plurals>
+    <string name="recorrido">Recorrido</string>
+    <string name="haz_recorrido">Toca cada punto. Para acabar, toca otra vez el último</string>
+    <string name="escala_n">Escala %1$s</string>
+    <string name="quitar_punto">Quitar punto</string>
+    <string name="cerrar_area">Cerrar el área</string>
+    <string name="terminar">Terminar</string>
+    <string name="a_que_escala">¿A qué escala está el plano?</string>
+    <string name="otra_escala">Otra escala…</string>
+    <string name="escala_de_linea">Decir lo que mide esta línea…</string>
+    <string name="escala_de_cota">Sacarla de una cota del plano…</string>
+    <string name="escala_otra_pide">¿A qué escala está? Por ejemplo, 1:75</string>
+    <string name="escala_otra_mal">No se entiende esa escala. Escribe, por ejemplo, 1:75.</string>
+    <string name="escala_comprueba">Escala %1$s en esta página. Comprueba que una cota del plano mide lo que dice.</string>
+    <string name="con_iman">Las medidas se enganchan a las esquinas y a las líneas del plano</string>
+    <string name="sin_iman">Las medidas no se enganchan a nada</string>
+    <string name="total_largo">Largo total de %1$d medidas</string>
+    <string name="total_area">Superficie total de %1$d medidas</string>
+    <string name="de_perimetro">%1$s de perímetro</string>
+    <string name="usar_guardada">¿Quieres usar la firma que tienes guardada?</string>
+    <string name="la_guardada">Usar la guardada</string>
+    <string name="una_nueva">Hacer una nueva</string>
+    <string name="mano_nueva">Firma con el dedo.</string>
+    <string name="mano_guarda">Guardarla y usarla también las próximas veces</string>
 </resources>

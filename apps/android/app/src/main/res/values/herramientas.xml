@@ -86,6 +86,12 @@
     <string name="o_escala">Escala del plano</string>
     <string name="c_escala">Escala</string>
     <string name="b_escala">cota</string>
+    <string name="o_recorrido">Medir un recorrido</string>
+    <string name="c_recorrido">Recorrido</string>
+    <string name="b_recorrido">longitud tramos suma perímetro</string>
+    <string name="o_iman">Enganchar las medidas al plano</string>
+    <string name="c_iman">Imán</string>
+    <string name="b_iman">esquinas líneas ajustar</string>
     <string name="o_capas">Capas</string>
     <string name="b_capas">ocultar muebles cotas plano</string>
     <string name="o_medidas">Ver medidas</string>

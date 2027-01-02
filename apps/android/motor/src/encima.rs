@@ -23,9 +23,9 @@ pub fn color(c: i32) -> [u8; 3] {
     [r, g, b]
 }
 /// Las clases por el número que les da `Nota` en Kotlin.
-const CLASES: [Clase; 13] = {
+const CLASES: [Clase; 14] = {
     use Clase::*;
-    [Resaltado, Subrayado, Tachado, Nota, Dibujo, Firma, Letrero, Flecha, Recuadro, Nube, Distancia, Area, Otra]
+    [Resaltado, Subrayado, Tachado, Nota, Dibujo, Firma, Letrero, Flecha, Recuadro, Nube, Distancia, Area, Recorrido, Otra]
 };
 pub fn clase(c: i32) -> Clase {
     CLASES.get(c.max(0) as usize).copied().unwrap_or(Clase::Otra)
