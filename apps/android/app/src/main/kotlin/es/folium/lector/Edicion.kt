@@ -184,6 +184,8 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         val punto = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(color)
+            // el negro, de noche, no se vería
+            if (vista.noche) setStroke(d.toInt(), 0x66FFFFFF)
         }
         val borde = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
