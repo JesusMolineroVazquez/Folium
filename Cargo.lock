@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "folium-android"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "folium-core",
  "folium-visor",
@@ -12,25 +12,25 @@ dependencies = [
 
 [[package]]
 name = "folium-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "folium-core",
 ]
 
 [[package]]
 name = "folium-core"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "folium-visor"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "folium-core",
 ]
 
 [[package]]
 name = "folium-windows"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "folium-core",
  "folium-visor",

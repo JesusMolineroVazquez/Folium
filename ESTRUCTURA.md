@@ -83,7 +83,7 @@ lee antes que los del fichero, así que lo que se dibuja, se busca o se firma es
   barra de dibujar), `campos` (escribir en un campo), `mano` (la firma a mano) y `certificado`. `api` son las funciones de Windows.
 - **Android**: la interfaz está en Kotlin y habla con el motor por `motor/` (en Rust) y `Motor.kt`. `Plano.kt`, `Teselas.kt` y
   `VistaPdf.kt` hacen en el teléfono lo que `plano`, `taller` y `vista` en Windows, porque allí las teselas son bitmaps de la tarjeta
-  gráfica y el dedo no puede esperar. Lo que dependa de dónde cae cada página hay que escribirlo en los dos sitios. `Destinos.kt`
+  gráfica y el dedo no puede esperar. `Capas.kt` elige qué se enseña mientras no está el tamaño bueno. Lo que dependa de dónde cae cada página hay que escribirlo en los dos sitios. `Destinos.kt`
   entiende el índice y los enlaces que da el motor, `PanelIndice.kt` enseña el índice, y los saltos y el volver están en `Lector.kt`.
   `Mira.kt` es `mira`; los márgenes los mira el motor. `Panel.kt` tiene las miniaturas y los marcadores, `Apuntes.kt` los guarda,
   `Edicion.kt` tiene todo lo que cambia el documento (la barra de dibujar, notas, campos, guardar y firmar), `Pluma.kt` lo que se hace con

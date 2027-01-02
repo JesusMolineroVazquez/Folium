@@ -4,7 +4,7 @@ members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor", "ap
 default-members = ["crates/folium-core", "crates/folium-cli", "crates/folium-visor"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/JesusMolineroVazquez/Folium"
