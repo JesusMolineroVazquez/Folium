@@ -1,6 +1,7 @@
 # Estado del trabajo
 
-La última versión es la 0.6.0, para Android y Windows: escribir encima de cualquier PDF, medir planos, capas, flechas y nubes, listas de
+La última versión es la 0.7.0, para Android y Windows: la interfaz nueva, por tareas (Leer, Anotar, Firmar, Medir y Páginas) y con un buscador
+que encuentra herramientas y lo que pone el documento. La 0.6.0 trajo escribir encima de cualquier PDF, medir planos, capas, flechas y nubes, listas de
 notas y de resultados, organizar páginas, fotos a PDF y, en Windows, pestañas, instalador, compartir e inglés. La 0.5.2 arregló el zoom al
 mínimo en Android. La 0.5.0, para los dos, guarda cambios en los PDFs, anota, rellena formularios y firma. Antes, la 0.4.1
 trajo los arreglos del motor del 1-1-2027 (rayados apretados y los 24 fallos de PDF Arena), y la 0.4.0, miniaturas, marcadores, página a
@@ -109,6 +110,12 @@ página, doble página, girar, recortar los márgenes, compartir e imprimir. Not
     con 0 bytes, porque a quien prestaba el fichero se le avisaba antes de escribirlo (`Ficheros.suelto`).
   - Lo que no hace: en Android no hay pestañas; una medida no se puede estirar, hay que hacerla otra vez; y al organizar páginas se pierden
     las firmas.
+- La interfaz de la 0.7.0. Comprobado:
+  - El motor es el mismo: la línea de órdenes, que es lo que mide PDF Arena, sale idéntica byte a byte a la de antes.
+  - En Windows, todas las pantallas y todas las herramientas del catálogo en Wine. En Android, todas las pantallas en un emulador, de día, a
+    oscuras y tumbado, y unos 1.600 toques al azar sin que se cierre.
+  - Dónde está cada cosa y cómo se añade una función, en [ESTRUCTURA.md](ESTRUCTURA.md).
+  - Android ya no coge los colores del teléfono: lleva los de Folium, como en Windows. Las preguntas siguen siendo los cuadros del sistema.
 - App de Windows, probada en Wine. App de Android, probada con la versión firmada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
@@ -117,7 +124,8 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.6.0 en un teléfono y en un Windows de verdad: en Windows, la ventana de compartir y el instalador (en Wine no hay la una, y
+2. Probar la 0.7.0 en un teléfono y en un Windows de verdad: en Windows, el marco de la ventana, que ahora lo dibuja Folium (moverla, pegarla a
+   un lado, varias pantallas), la ventana de compartir y el instalador (en Wine no hay la una, y
    del otro no se ve el aviso de SmartScreen, que saldrá porque el programa no va firmado), y firmar con una tarjeta o el DNIe. En Android,
    el selector de fotos de Android 13 y posteriores. De las firmas, Acrobat y VALIDe ya dan por válida una hecha con un certificado de la FNMT (PAdES Baseline-B, 2-1-2027).
 3. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
