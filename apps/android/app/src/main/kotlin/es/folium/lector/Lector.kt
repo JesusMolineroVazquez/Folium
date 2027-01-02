@@ -104,7 +104,7 @@ class Lector : Activity() {
         val se = if (f < 0.01) View.INVISIBLE else View.VISIBLE
         arriba.visibility = if (cambio > 0.99) View.INVISIBLE else se
         buscador.visibility = if (cambio < 0.01) View.GONE else View.VISIBLE
-        abajo.visibility = if (barra.max > 0 && !edicion.dibujando) se else View.INVISIBLE
+        abajo.visibility = if (doc != null && !edicion.dibujando) se else View.INVISIBLE
     }
 
     override fun onCreate(s: Bundle?) {
@@ -137,7 +137,6 @@ class Lector : Activity() {
             vaA(i)
         }
         indice = Panel(findViewById(R.id.indice), vista, alIndice, aPagina, ::nombraMarca, { q -> pon(marcas - q) }, listas)
-        barra.max = 0
         abajo.visibility = View.INVISIBLE
         edicion = Edicion(this, vista)
 
@@ -363,6 +362,7 @@ class Lector : Activity() {
         titulo()
         val antes = recientes.de(u) ?: recientes.parecido(nombre, d.paginas)
         barra.max = d.paginas - 1
+        barra.visibility = if (d.paginas > 1) View.VISIBLE else View.INVISIBLE
         val suyo = apuntes.de(u, nombre, d.paginas)
         val marca = antes?.takeIf { it.pagina < d.paginas }?.let { VistaPdf.Marca(it.pagina, it.parte) }
         vista.pon(d, marca, antes?.lupa, recientes.forma.copy(recorta = suyo.recorta, giro = suyo.giro))
@@ -1008,7 +1008,7 @@ class Lector : Activity() {
         mandosFuera = !si
         if (si) {
             arriba.visibility = View.VISIBLE
-            if (barra.max > 0 && !edicion.dibujando) abajo.visibility = View.VISIBLE
+            if (doc != null && !edicion.dibujando) abajo.visibility = View.VISIBLE
             ficha.animate().alpha(0f)
         }
         Barras.enseña(window, si)

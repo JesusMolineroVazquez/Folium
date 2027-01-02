@@ -2,7 +2,7 @@
 use crate::el;
 use crate::encima::{cambia, clase, color, escrito};
 use crate::jni::*;
-use folium_core::anota::{self, Escala, Estilo, Punto};
+use folium_core::anota::{self, Estilo, Punto};
 use folium_visor::encima::endereza;
 
 unsafe fn puntos(e: Env, v: Obj) -> Vec<Punto> {
@@ -64,9 +64,7 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_hayEscala(_: Env, _: O
 }
 /// Pone la escala de una página con lo que de verdad mide una línea. Falso si no se entiende lo que dice.
 #[no_mangle]
-pub unsafe extern "system" fn Java_es_folium_lector_Motor_ponEscala(e: Env, _: Obj, libro: i64, pagina: i32, linea: Obj, dice: Obj) -> u8 {
-    let (l, i, v) = (el(libro), pagina.max(0) as usize, puntos(e, linea));
-    let [a, b] = v[..] else { return 0 };
-    let s = Escala::de_cota(l.doc(), i, a, b, &escrito(e, dice));
-    s.map(|s| l.pon_escala(i, s)).is_some() as u8
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_ponEscala(e: Env, _: Obj, libro: i64, pagina: i32, linea: Obj, dice: Obj, coma: u8) -> u8 {
+    let [a, b] = puntos(e, linea)[..] else { return 0 };
+    el(libro).pon_escala(pagina.max(0) as usize, [a, b], &escrito(e, dice), coma != 0).is_some() as u8
 }

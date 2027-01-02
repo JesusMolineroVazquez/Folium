@@ -28,6 +28,12 @@ object Ficheros {
         false
     }
 
+    /**
+     * El número con el que escribe el motor, que se queda con él. Es otro, y [f] se cierra después: quien presta el fichero mira lo que
+     * hay, o lo sube, en cuanto se cierra el suyo, y si se le quitara antes lo vería vacío.
+     */
+    fun suelto(f: ParcelFileDescriptor) = f.dup().detachFd()
+
     /** Lo abre para leer. Si lo que dan no es un fichero sino una tubería, se copia. */
     fun abre(c: Context, u: Uri): ParcelFileDescriptor {
         val f = c.contentResolver.openFileDescriptor(u, "r") ?: throw IOException()

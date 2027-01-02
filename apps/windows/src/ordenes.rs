@@ -149,8 +149,8 @@ pub unsafe fn menus() -> (H, H) {
     pon(m, NUBE, t("N&ube"));
     pon(m, 0, "");
     pon(m, DISTANCIA, t("&Medir una distancia\tCtrl+Mayús+M"));
-    pon(m, AREA, t("Medir un á&rea"));
-    pon(m, ESCALA, t("Cambiar la e&scala…"));
+    pon(m, AREA, t("Medir un áre&a"));
+    pon(m, ESCALA, t("Cam&biar la escala…"));
     pon(m, 0, "");
     pon(m, ANOTAR, t("Barra de &dibujo\tCtrl+E"));
     pon(m, LAPIZ, t("&Lápiz"));

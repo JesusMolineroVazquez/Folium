@@ -185,7 +185,7 @@ pub fn deja(v: H) {
 pub fn menu_de_figuras(v: H, hijo: H, x: i32, y: i32, medir: bool) {
     let u = con(|a| a.anotar.util);
     let figuras = [(FLECHA, t("&Flecha"), Util::Figura(Clase::Flecha)), (RECUADRO, t("&Recuadro"), Util::Figura(Clase::Recuadro)), (NUBE, t("&Nube"), Util::Figura(Clase::Nube))];
-    let medidas = [(DISTANCIA, t("Medir una &distancia"), Util::Figura(Clase::Distancia)), (AREA, t("Medir un á&rea"), Util::Figura(Clase::Area)), (ESCALA, t("Cambiar la &escala…"), Util::Escala)];
+    let medidas = [(DISTANCIA, t("Medir una &distancia"), Util::Figura(Clase::Distancia)), (AREA, t("Medir un áre&a"), Util::Figura(Clase::Area)), (ESCALA, t("Cambiar la &escala…"), Util::Escala)];
     let que = if medir { medidas } else { figuras };
     let id = elige_de(hijo, x, y, &que.map(|(id, t, util)| (id, t, u == Some(util))));
     if let Some(q) = que.iter().find(|q| q.0 == id).filter(|q| u != Some(q.2)) {
@@ -636,8 +636,7 @@ fn pide_escala(v: H) -> Option<Escala> {
     let mut ini = String::new();
     loop {
         ini = pregunta(v, t("Escala del plano"), t("¿Cuánto mide esta línea de verdad? 5,20 m, 340 cm, o 1:100"), &ini, false, false, k())?;
-        if let Some(e) = Escala::de_cota(l.doc(), i, a, b, &ini) {
-            l.pon_escala(i, e.clone());
+        if let Some(e) = l.pon_escala(i, [a, b], &ini, crate::idioma::coma()) {
             con(|a| {
                 a.anotar.util = Util::Figura(a.anotar.luego.take().unwrap_or(Clase::Distancia));
                 a.dice(t("Escala puesta. Ya puedes medir en esta página"));

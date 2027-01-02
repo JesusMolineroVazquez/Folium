@@ -102,8 +102,14 @@ impl Libro {
         let dicha = self.escalas.lock().unwrap().get(&i).cloned();
         dicha.or_else(|| a_salvo(|| Escala::de_pagina(&self.doc, i, Some(p))).flatten())
     }
-    pub fn pon_escala(&self, i: usize, e: Escala) {
-        self.escalas.lock().unwrap().insert(i, e);
+    /// Pone la escala de una página con lo que de verdad mide una línea. Si lo escrito no dice cómo van los decimales, lo dice `coma`.
+    pub fn pon_escala(&self, i: usize, [a, b]: [Punto; 2], dice: &str, coma: bool) -> Option<Escala> {
+        let mut e = Escala::de_cota(&self.doc, i, a, b, dice)?;
+        if !dice.contains([',', '.']) {
+            e.coma = coma;
+        }
+        self.escalas.lock().unwrap().insert(i, e.clone());
+        Some(e)
     }
     /// Borra el trazo, lo marcado, lo escrito o la figura que pasa por ese punto de la página.
     pub fn borra(&self, i: usize, p: Punto, holgura: f32) -> bool {

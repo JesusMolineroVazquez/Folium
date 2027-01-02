@@ -33,6 +33,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.IOException
+import java.text.DecimalFormatSymbols
 import kotlin.concurrent.thread
 
 /** Todo lo que cambia el documento: la barra de dibujar, las notas, los campos, guardar y firmar. */
@@ -387,7 +388,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     /** Pregunta lo que mide de verdad la línea que se acaba de hacer. Ella misma se queda puesta, ya con su medida. */
     private fun pideEscala(f: Figuras.Hecha, ini: String) {
         a.pregunta(R.string.escala_titulo, a.getString(R.string.escala_pide), false, { pluma?.figuras?.deja() }, a.getString(R.string.escala_pista), ini) { t ->
-            if (a.doc?.con { Motor.ponEscala(it, f.pagina, f.todos, t.toByteArray()) } != true) {
+            if (a.doc?.con { Motor.ponEscala(it, f.pagina, f.todos, t.toByteArray(), DecimalFormatSymbols.getInstance().decimalSeparator == ',') } != true) {
                 avisa(R.string.escala_mal)
                 return@pregunta pideEscala(f, t)
             }
@@ -633,7 +634,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
             try {
                 val f = a.contentResolver.openFileDescriptor(u, "rw") ?: throw IOException()
                 // en una tubería no se puede añadir nada detrás de lo que hay
-                if (f.use(Ficheros::entero)) a.contentResolver.openFileDescriptor(u, "rw")?.let { g -> pega(d.con { Motor.guarda(it, g.detachFd()) }) } ?: Pega.DISCO
+                if (f.use(Ficheros::entero)) a.contentResolver.openFileDescriptor(u, "rw")?.use { g -> pega(d.con { Motor.guarda(it, Ficheros.suelto(g)) }) } ?: Pega.DISCO
                 else Pega.DISCO
             } catch (e: Exception) {
                 // cada aplicación dice a su manera que no deja
@@ -697,8 +698,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     private fun escribeEn(u: Uri, cola: ByteArray?): Pega {
         if (mismo(u)) return Pega.OTRO
         val r = try {
-            val f = Ficheros.vacio(a, u)
-            if (f == null) Pega.DISCO else pega(a.doc?.con { Motor.copia(it, f.detachFd(), cola) })
+            Ficheros.vacio(a, u)?.use { f -> pega(a.doc?.con { Motor.copia(it, Ficheros.suelto(f), cola) }) } ?: Pega.DISCO
         } catch (e: Exception) {
             Pega.DISCO
         }

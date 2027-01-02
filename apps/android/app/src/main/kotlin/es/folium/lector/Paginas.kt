@@ -303,8 +303,7 @@ class Paginas : Activity() {
         thread {
             val bien = try {
                 val l = LongArray(v.size) { suyos[v[it].doc]?.con { p -> p } ?: throw IllegalStateException() }
-                val f = abre()
-                f != null && Motor.monta(l, IntArray(v.size) { v[it].pagina }, IntArray(v.size) { v[it].giro }, f.detachFd(), senal) == 0
+                abre()?.use { Motor.monta(l, IntArray(v.size) { i -> v[i].pagina }, IntArray(v.size) { i -> v[i].giro }, Ficheros.suelto(it), senal) } == 0
             } catch (e: Exception) {
                 // cada aplicación dice a su manera que no deja
                 false

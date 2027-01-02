@@ -206,9 +206,9 @@ fn nueva(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], escala: Option<&Es
     let mut r = Rect::NADA;
     v.iter().for_each(|p| r.mas(p.0, p.1));
     let sub = match clase {
-        Clase::Flecha | Clase::Distancia => Some("Line").filter(|_| v.len() == 2 && lejos(a, b)),
-        Clase::Recuadro | Clase::Nube => Some("Square").filter(|_| r.w() > 2.0 * g && r.h() > 2.0 * g),
-        Clase::Area => Some("Polygon").filter(|_| v.len() > 2 && (r.w() > 0.0 && r.h() > 0.0)),
+        Clase::Flecha | Clase::Distancia => (v.len() == 2 && lejos(a, b)).then_some("Line"),
+        Clase::Recuadro | Clase::Nube => (r.w() > 2.0 * g && r.h() > 2.0 * g).then_some("Square"),
+        Clase::Area => (v.len() > 2 && r.w() > 0.0 && r.h() > 0.0).then_some("Polygon"),
         _ => None,
     }?;
     if matches!(clase, Clase::Distancia | Clase::Area) != escala.is_some() {

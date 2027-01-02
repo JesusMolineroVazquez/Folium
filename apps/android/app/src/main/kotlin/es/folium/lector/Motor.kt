@@ -160,7 +160,7 @@ object Motor {
     external fun hayEscala(libro: Long, pagina: Int, x: Float, y: Float): Boolean
 
     /** Pone la escala de una página con lo que de verdad mide una línea: «5,20 m», «340 cm» o «1:100». Falso si no se entiende. */
-    external fun ponEscala(libro: Long, pagina: Int, linea: FloatArray, dice: ByteArray): Boolean
+    external fun ponEscala(libro: Long, pagina: Int, linea: FloatArray, dice: ByteArray, coma: Boolean): Boolean
 
     /** Rellena un campo con una de las tres cosas; las otras, nulas o -1. */
     external fun rellena(libro: Long, campo: Int, que: ByteArray?, puesto: Int, elegidas: IntArray?): Boolean

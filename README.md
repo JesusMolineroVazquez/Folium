@@ -1,13 +1,14 @@
 # Folium
 
-Lector de PDF para Windows y Android con motor propio, escrito en Rust y sin dependencias. También subraya, dibuja, pone notas, rellena
-formularios, firma con certificado y comprueba firmas, sin tocar lo que el documento ya traía.
+Lector de PDF para Windows y Android con motor propio, escrito en Rust y sin dependencias. También subraya, dibuja, escribe encima de
+cualquier página, pone notas, rellena formularios, mide planos, enciende y apaga sus capas, firma con certificado y comprueba firmas, sin
+tocar lo que el documento ya traía. Y hace PDFs nuevos con páginas de otros o con fotos.
 
 - **`crates/folium-core`**: el motor. Lee el documento y dibuja cualquier trozo de una página a cualquier tamaño.
 - **`crates/folium-visor`**: lo común a los lectores: dónde cae cada página, las teselas que se dibujan en segundo plano,
   lo seleccionado y la búsqueda.
 - **`crates/folium-cli`**: el motor desde la línea de órdenes, para las pruebas.
-- **`apps/windows`**: la aplicación de Windows, un solo `Folium.exe`.
+- **`apps/windows`**: la aplicación de Windows, un solo `Folium.exe` que, si se quiere, se instala solo.
 - **`apps/android`**: la aplicación de Android, en Kotlin. El motor escribe directamente en los bitmaps, fuera del hilo de la interfaz.
 
 Qué hace cada pieza y dónde encaja lo que falta: [ESTRUCTURA.md](ESTRUCTURA.md).

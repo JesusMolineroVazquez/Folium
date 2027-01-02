@@ -336,6 +336,12 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         return floatArrayOf(px.toFloat(), py.toFloat())
     }
 
+    /** Lo mismo, sin salirse de la página. */
+    fun dentro(i: Int, cx: Float, cy: Float) = enPuntos(i, cx, cy).also {
+        it[0] = it[0].coerceIn(0f, w(i))
+        it[1] = it[1].coerceIn(0f, h(i))
+    }
+
     /** Lo que ocupa en la pantalla la página [i]. */
     fun hoja(i: Int): RectF {
         val p = plano ?: return RectF()

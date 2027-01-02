@@ -566,13 +566,15 @@
                 android:id="@+id/pestana_capas"
                 style="@style/Util"
                 android:contentDescription="@string/capas"
-                android:src="@drawable/capas" />
+                android:src="@drawable/capas"
+                android:visibility="gone" />
 
             <ImageButton
                 android:id="@+id/pestana_resultados"
                 style="@style/Util"
                 android:contentDescription="@string/resultados"
-                android:src="@drawable/buscar" />
+                android:src="@drawable/buscar"
+                android:visibility="gone" />
         </LinearLayout>
 
         <ListView

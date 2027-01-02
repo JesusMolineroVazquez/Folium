@@ -69,7 +69,7 @@ class Figuras(private val vista: VistaPdf, private val doc: Documento, private v
     fun sigue(x: Float, y: Float) {
         val f = viva ?: return
         if (!tocando) return
-        var p = vista.enPuntos(f.pagina, x, y)
+        var p = vista.dentro(f.pagina, x, y)
         val a = f.puntos[f.puntos.size - 2]
         if (f.util.mide) p = Motor.endereza(a[0], a[1], p[0], p[1])
         f.puntos[f.puntos.size - 1] = p
@@ -163,7 +163,12 @@ class Figuras(private val vista: VistaPdf, private val doc: Documento, private v
         punta.set(p)
         vista.aPantalla(f.pagina).mapPoints(punta)
         l.show(punta[0], punta[1])
+        // enseña lo que ya estaba pintado: al pararse el dedo, otra vez con lo último
+        vista.removeCallbacks(alDia)
+        vista.postDelayed(alDia, 50)
     }
+
+    private val alDia = Runnable { if (Build.VERSION.SDK_INT >= 28) cristal?.update() }
 
     // ---- pintar ----
 

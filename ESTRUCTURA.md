@@ -21,7 +21,7 @@ Ampliar repite solo el paso 3. El texto para copiar y buscar sale del paso 2, pe
 
 ## El motor: `crates/folium-core`
 
-Lo que usan las aplicaciones es `doc::Doc`, `hoja::Hoja`, `indice`, `texto`, `anota`, `formulario`, `firma`, `escribe`, `freno` y `data`. Lo demás es privado y se puede cambiar sin
+Lo que usan las aplicaciones es `doc::Doc`, `hoja::Hoja`, `indice`, `texto`, `anota`, `capas`, `formulario`, `firma`, `escribe`, `monta`, `freno` y `data`. Lo demás es privado y se puede cambiar sin
 tocarlas.
 
 | Dónde | Qué hace |
@@ -30,14 +30,15 @@ tocarlas.
 | `filters/` | Descomprimir: Flate, JPEG (`dct`), JPEG 2000 (`jpx`), JBIG2, CCITT |
 | `interp/` | El contenido de la página: `estado`, `letras`, `objetos` (imágenes, formularios y anotaciones), `recursos`, `salida` |
 | `cinta` | Lo mismo para contenidos enormes, repartido en varios hilos |
-| `capas` | Las capas que el documento puede tener apagadas |
+| `capas` | Las capas del documento: cuáles hay, cuáles trae apagadas y cuáles ha cambiado quien lo lee |
 | `font/` | Las fuentes: TrueType, CFF, Type 1, CMaps, qué se usa cuando el documento no trae la suya y los programas de las que sin ellos salen descolocadas |
 | `color`, `function`, `ps`, `vm`, `shading` | Espacios de color, funciones y degradados |
 | `image/` | De los datos de una imagen a sus píxeles |
 | `lista` | La página ya interpretada |
 | `indice` | El índice del documento y los enlaces de cada página |
 | `escribe/` | Cambiar el documento: los objetos nuevos tapan a los de antes (`mod`, con deshacer), y se guardan detrás del fichero (`cola`) |
-| `anota` | Subrayados, notas, dibujos y firmas a mano |
+| `anota/` | Subrayados, notas, dibujos y firmas a mano (`mod`), texto (`letrero`), flechas, recuadros y nubes (`figuras`), y la escala y las medidas de un plano (`medidas`) |
+| `monta/` | Un documento nuevo con páginas de otros, que se llevan todo lo que usan (`copia`), y con fotos (`foto`) |
 | `formulario` | Los campos que se rellenan, y el aspecto de lo escrito en ellos |
 | `firma/` | Firmar y comprobar firmas: el documento (`mod`), certificados (`cert`), sobres (`cms`), `der` y las cuentas de RSA y curvas (`num`) |
 | `noche` | Oscurecer la página ya dibujada, menos las fotos |
@@ -56,9 +57,11 @@ tocarlas.
 | `margenes` | Qué hay que recortar de cada página |
 | `encima` | Lo que se pone encima de las páginas, y cuántas veces ha cambiado cada una |
 | `guardar` | Escribir los cambios en el mismo fichero o en otro |
+| `paginas` | Escribir un fichero nuevo con páginas de los documentos abiertos |
+| `notas` | La lista de lo que hay puesto en el documento, que se lee en segundo plano |
 | `taller` | Dibuja las teselas y las miniaturas en segundo plano y las guarda |
 | `lector`, `busca` | Lee el texto y los enlaces de lo que se ve, y busca en todo el documento |
-| `vista/` | Lo que se ve en la ventana: tamaño, posición y forma de ver (`mod`), seleccionar y buscar (`letras`), índice, enlaces y volver atrás (`saltos`), dibujar y mover lo que se pone encima (`encima`), componer la imagen (`pinta`) |
+| `vista/` | Lo que se ve en la ventana: tamaño, posición y forma de ver (`mod`), seleccionar y buscar (`letras`), índice, enlaces y volver atrás (`saltos`), dibujar y mover lo que se pone encima (`encima`), las figuras y las medidas (`figuras`), componer la imagen (`pinta`) |
 
 ## Cambiar un documento
 
@@ -74,31 +77,42 @@ lee antes que los del fichero, así que lo que se dibuja, se busca o se firma es
   Windows (CNG o CryptoAPI) o Android (`KeyChain`). Lo mismo con fiarse de una autoridad: el motor dice si lo firmado ha cambiado, y el
   sistema, si conoce a quien da el certificado. No se sale a la red, así que no se sabe si un certificado se anuló.
 
+Una medida guarda su escala como manda la norma (`/Measure`), así que otros lectores la entienden, y Folium entiende la que traiga un
+plano. Las capas que se encienden o se apagan no cambian el documento: son solo de quien lo está mirando.
+
+Un documento nuevo no es una actualización de nadie: `monta` copia las páginas elegidas con lo que usan, vuelve a numerarlo todo y deja
+fuera lo que ya no tiene sentido. Las firmas no valen en él, y las aplicaciones lo avisan. Los JPEG van tal cual, sin volver a
+comprimirlos.
+
 ## Las aplicaciones
 
 - **Windows**: `ventana` atiende a Windows, `ordenes` tiene los menús y las teclas, y `app` lo que hay abierto y lo que se hace con
   ello. Aparte, el panel (`panel` es el índice y `lateral`, las miniaturas y los marcadores), lo que se guarda de cada documento
   (`apuntes`), imprimir (`imprime`), lo que se ve sin documento (`inicio`), la barra de buscar, los diálogos, los recientes, el
   portapapeles y la imagen de la ventana (`lienzo`). Para cambiar el documento: `anotar` (qué se hace con el ratón, y guardar), `tinta` (la
-  barra de dibujar), `campos` (escribir en un campo), `mano` (la firma a mano) y `certificado`. `api` son las funciones de Windows.
+  barra de dibujar), `campos` (escribir en un campo), `mano` (la firma a mano) y `certificado`. Los documentos abiertos a la vez están en
+  `pestanas`. Organizar páginas es otra ventana (`organiza`), con lo que se hace en ella aparte (`mesa`) y las fotos en `fotos`.
+  `compartir` abre la ventana de compartir de Windows, e `instala` copia el programa y lo apunta para abrir PDFs, sin permisos de
+  administrador. `idioma` tiene los letreros en inglés. `api` son las funciones de Windows.
 - **Android**: la interfaz está en Kotlin y habla con el motor por `motor/` (en Rust) y `Motor.kt`. `Plano.kt`, `Teselas.kt` y
   `VistaPdf.kt` hacen en el teléfono lo que `plano`, `taller` y `vista` en Windows, porque allí las teselas son bitmaps de la tarjeta
   gráfica y el dedo no puede esperar. `Minimo.kt` es el tope de alejarse. Lo que dependa de dónde cae cada página hay
   que escribirlo en los dos sitios. `Destinos.kt`
   entiende el índice y los enlaces que da el motor, `PanelIndice.kt` enseña el índice, y los saltos y el volver están en `Lector.kt`.
-  `Mira.kt` es `mira`; los márgenes los mira el motor. `Panel.kt` tiene las miniaturas y los marcadores, `Apuntes.kt` los guarda,
+  `Mira.kt` es `mira`; los márgenes los mira el motor. `Panel.kt` tiene las miniaturas, los marcadores, las notas, las capas y los
+  resultados, `Listas.kt` entiende lo que de eso da el motor, `Apuntes.kt` guarda los marcadores,
   `Edicion.kt` tiene todo lo que cambia el documento (la barra de dibujar, notas, campos, guardar y firmar), `Pluma.kt` lo que se hace con
-  el dedo, `Encima.kt` lo que se puede tocar de cada página, `Mano.kt` la firma a mano y `Firmas.kt` los certificados.
-  `Impresion.kt` imprime y `Prestamos.kt` deja a otras aplicaciones los ficheros que se comparten.
+  el dedo, `Figuras.kt` las flechas y las medidas, `Encima.kt` lo que se puede tocar de cada página, `Mano.kt` la firma a mano y `Firmas.kt` los certificados.
+  `Impresion.kt` imprime y `Prestamos.kt` deja a otras aplicaciones los ficheros que se comparten. `Paginas.kt` organiza páginas y hace un
+  PDF de unas fotos, con `Rejilla.kt`, `Mesa.kt` (que es `mesa`) y `Fotos.kt`. `Recientes.kt` guarda una copia de los PDFs que llegan de
+  otra aplicación, que solo los presta un rato: 150 MB cada uno y 500 entre todos como mucho.
 
 ## Dónde va lo que falta
 
 | Idea | Dónde |
 |---|---|
-| Pestañas en Windows | `app`: una `Vista` por pestaña. Cada una lleva ya su documento y sus teselas |
 | Modo lectura, leer en voz alta, tablas | Encima de `texto`, que ya da letras, líneas y sitio |
 | Buscar en muchos PDFs | `busca`, con varios `Libro` |
-| Unir, separar, reordenar páginas | Encima de `escribe` |
 | Firmar con el DNI electrónico en Android | Leer la tarjeta por NFC (PACE) y que firme ella lo que da `Firmando::resumen`. En Windows debería servir ya, porque el DNIe sale como un certificado más, pero no se ha probado |
 | Sello de tiempo, y saber si un certificado se anuló | Hace falta la red: lo pediría la aplicación, y `firma` lo metería en el sobre |
 | OCR, sincronizar | Aparte del motor, que no tiene dependencias ni usa la red |
@@ -109,5 +123,6 @@ lee antes que los del fichero, así que lo que se dibuja, se busca o se firma es
 - Si no debe cambiar el dibujo: `herramientas/compara.py ANTES DESPUES carpeta`, que compara byte a byte dos compilaciones.
 - Si debe cambiar: `herramientas/mide.py`, las pruebas de PDF Arena con sus criterios.
 - Si toca lo que se guarda: `cargo run --release -p folium-core --example repasa -- SALIDA documentos/*.pdf` anota, rellena, guarda, vuelve a abrir y
-  deshace en cada uno, y mira que los bytes de antes sigan igual. `--example firma` firma con una clave de pruebas y comprueba firmas.
+  deshace en cada uno, y mira que los bytes de antes sigan igual. `--example monta` les da la vuelta a las páginas y
+  une los documentos, y mira que cada una se vea igual. `--example firma` firma con una clave de pruebas y comprueba firmas.
 - El motor no lleva dependencias ni reconoce ficheros concretos: lo que se arregla para uno tiene que valer para todos.

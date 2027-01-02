@@ -1,5 +1,5 @@
 //! Marcar, dibujar, rellenar y guardar, en un documento hecho aquí mismo.
-use folium_core::anota::{self, Clase, Escala, Estilo};
+use folium_core::anota::{self, Clase, Estilo};
 use folium_core::formulario::Valor;
 use folium_visor::guardar::Pega;
 use folium_visor::libro::Libro;
@@ -173,8 +173,8 @@ fn figuras_y_medidas() {
     v.sigue_figura(150.0, 131.0, false);
     let (_, _, q) = v.figura().unwrap();
     assert_eq!(q[0][1], q[1][1]);
-    let e = Escala::de_cota(v.libro.doc(), i, q[0], q[1], "4 m").unwrap();
-    v.libro.pon_escala(i, e.clone());
+    assert!(!v.libro.pon_escala(i, [q[0], q[1]], "4 m", false).unwrap().coma && !v.libro.pon_escala(i, [q[0], q[1]], "4.0 m", true).unwrap().coma);
+    let e = v.libro.pon_escala(i, [q[0], q[1]], "4 m", true).unwrap();
     assert_eq!(v.libro.escala_en(i, p), Some(e.clone()));
     let (i, id) = v.pon_figura(Some(&e)).unwrap();
     assert_eq!(v.nota(i, id).unwrap().texto, "4,00 m");

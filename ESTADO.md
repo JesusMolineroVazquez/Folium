@@ -1,7 +1,8 @@
 # Estado del trabajo
 
-La última versión es la 0.5.2, que solo cambia Android: con el zoom al mínimo, seguir alejando no cambia el dibujo. La 0.5.0, para Android y
-Windows, guarda cambios en los PDFs, anota, rellena formularios y firma. Antes, la 0.4.1
+La última versión es la 0.6.0, para Android y Windows: escribir encima de cualquier PDF, medir planos, capas, flechas y nubes, listas de
+notas y de resultados, organizar páginas, fotos a PDF y, en Windows, pestañas, instalador, compartir e inglés. La 0.5.2 arregló el zoom al
+mínimo en Android. La 0.5.0, para los dos, guarda cambios en los PDFs, anota, rellena formularios y firma. Antes, la 0.4.1
 trajo los arreglos del motor del 1-1-2027 (rayados apretados y los 24 fallos de PDF Arena), y la 0.4.0, miniaturas, marcadores, página a
 página, doble página, girar, recortar los márgenes, compartir e imprimir. Notas para retomarlo si se corta.
 
@@ -100,6 +101,14 @@ página, doble página, girar, recortar los márgenes, compartir e imprimir. Not
     por válidas, y las nuestras y las suyas se ven alteradas en cuanto se toca un byte.
   - Lo que no hace: sello de tiempo, mirar si un certificado se ha anulado (haría falta la red), las cuentas en JavaScript de algunos
     formularios, los formularios XFA, y anotar en páginas que no tienen número de objeto (rarísimas).
+- Lo nuevo de la 0.6.0. Comprobado:
+  - El dibujo no cambia: 2.133 PDFs, byte a byte, contra la 0.5.2. Las pruebas de PDF Arena dan lo mismo, y los tiempos también.
+  - Poner textos, figuras y medidas, guardar y deshacer, con `repasa`. Dar la vuelta a las páginas de 448 PDFs, y juntarlas
+    (`examples/monta.rs`): cada página se ve igual, dice lo mismo, y sus enlaces van a donde iban.
+  - Al probarlo salió que en Android un PDF de una sola página no tenía botón de anotar, y que lo recién guardado en Descargas podía figurar
+    con 0 bytes, porque a quien prestaba el fichero se le avisaba antes de escribirlo (`Ficheros.suelto`).
+  - Lo que no hace: en Android no hay pestañas; una medida no se puede estirar, hay que hacerla otra vez; y al organizar páginas se pierden
+    las firmas.
 - App de Windows, probada en Wine. App de Android, probada con la versión firmada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
@@ -108,13 +117,12 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.5.2 en un teléfono y la 0.5.0 en un Windows de verdad: el lápiz, guardar, y firmar también con una tarjeta o el DNIe en
-   Windows. De
-   las firmas, Acrobat y VALIDe ya dan por válida una hecha con un certificado de la FNMT (PAdES Baseline-B, 2-1-2027).
-3. Instalador de Windows, y compartir con la ventana de Windows: ahora se copia el archivo para pegarlo donde haga falta.
-4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
+2. Probar la 0.6.0 en un teléfono y en un Windows de verdad: en Windows, la ventana de compartir y el instalador (en Wine no hay la una, y
+   del otro no se ve el aviso de SmartScreen, que saldrá porque el programa no va firmado), y firmar con una tarjeta o el DNIe. En Android,
+   el selector de fotos de Android 13 y posteriores. De las firmas, Acrobat y VALIDe ya dan por válida una hecha con un certificado de la FNMT (PAdES Baseline-B, 2-1-2027).
+3. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
-5. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y
+4. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y
    `sistema.rs` solo sabe usar las TrueType.
-6. Con la máquina muy cargada, una de las páginas corrientes, la `p393`, sale a veces con unos 200 píxeles distintos,
+5. Con la máquina muy cargada, una de las páginas corrientes, la `p393`, sale a veces con unos 200 píxeles distintos,
    un 17 % de las veces. Ya pasaba en la 0.4.1: algo depende del reparto entre hilos. Si `compara.py` lo señala, repetirlo suelto.
