@@ -244,8 +244,19 @@ fn direccion(b: &[u8]) -> Option<String> {
     }
 }
 
-/// Un texto del documento: UTF-16, UTF-8 o la codificación propia de PDF. En una sola línea.
+/// Un texto del documento en una sola línea.
 fn cadena(b: &[u8]) -> String {
+    let t = descodifica(b);
+    let limpio: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !matches!(c, '\u{FEFF}' | '\u{200B}')).collect();
+    limpio.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// Lo mismo con sus renglones, que acaban siempre en `\n`.
+pub(crate) fn renglones(b: &[u8]) -> String {
+    let t = descodifica(b).replace("\r\n", "\n").replace('\r', "\n");
+    t.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+/// Las letras de un texto del documento: UTF-16, UTF-8 o la codificación propia de PDF.
+fn descodifica(b: &[u8]) -> String {
     let dos = |f: fn([u8; 2]) -> u16| {
         let v = b[2..].as_chunks::<2>().0.iter().map(|p| f(*p));
         let mut dentro = false;
@@ -253,7 +264,7 @@ fn cadena(b: &[u8]) -> String {
         let v: Vec<u16> = v.filter(|c| if *c == 0x1B { dentro = !dentro; false } else { !dentro }).collect();
         String::from_utf16_lossy(&v)
     };
-    let t = match b {
+    match b {
         [0xFE, 0xFF, ..] => dos(u16::from_be_bytes),
         [0xFF, 0xFE, ..] => dos(u16::from_le_bytes),
         [0xEF, 0xBB, 0xBF, r @ ..] => String::from_utf8_lossy(r).into_owned(),
@@ -262,9 +273,7 @@ fn cadena(b: &[u8]) -> String {
             Ok(t) => t.to_string(),
             Err(_) => b.iter().map(|c| letra(*c)).collect(),
         },
-    };
-    let limpio: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !matches!(c, '\u{FEFF}' | '\u{200B}')).collect();
-    limpio.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 /// PDFDocEncoding: como Latin-1 salvo estas.
 fn letra(c: u8) -> char {

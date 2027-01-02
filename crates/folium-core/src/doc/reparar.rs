@@ -128,7 +128,7 @@ impl Doc {
         self.trailer = trailer;
         // El contenido de los object streams; con cifrado hace falta la clave, que aún no está.
         if self.trailer.has("Encrypt") {
-            let _ = self.preparar_cifrado(b"");
+            let _ = self.preparar_cifrado(b"", None);
         }
         for n in objstms {
             if let Some(s) = self.objstm(n) {

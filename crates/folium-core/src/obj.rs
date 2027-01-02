@@ -16,7 +16,7 @@ pub enum Obj {
     Dict(Arc<Dict>),
     Stream(Arc<Stream>),
     /// Número y generación. La generación no hace falta para leer, pero sí para volver a escribir la referencia.
-    Ref(u32, #[allow(dead_code)] u16),
+    Ref(u32, u16),
 }
 
 #[derive(Clone, Debug, Default)]

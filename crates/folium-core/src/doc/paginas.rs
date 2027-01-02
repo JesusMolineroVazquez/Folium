@@ -129,6 +129,14 @@ impl Doc {
         v
     }
     pub(crate) fn pagina(&self, i: usize) -> Option<Pagina> {
+        let mut p = self.del_arbol(i)?;
+        // puede haber cambiado desde que se hizo la lista
+        if let Some(Obj::Dict(d)) = (p.id != 0).then(|| self.cambios.mira(p.id)).flatten() {
+            p.dict = d;
+        }
+        Some(p)
+    }
+    fn del_arbol(&self, i: usize) -> Option<Pagina> {
         match self.paginas() {
             Paginas::Lista(v) => v.get(i).cloned(),
             Paginas::Arbol(n) => {

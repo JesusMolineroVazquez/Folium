@@ -61,6 +61,8 @@ pub struct Doc {
     nombres: std::sync::OnceLock<crate::indice::Nombres>,
     /// Datos derivados (fuentes, imágenes, forms compilados...) que se guardan con el documento.
     pub(crate) cachés: crate::cache::Caches,
+    /// Lo que se ha cambiado y aún no está en el fichero.
+    pub(crate) cambios: crate::escribe::Cambios,
 }
 
 thread_local! {
@@ -69,6 +71,14 @@ thread_local! {
 
 impl Doc {
     pub fn open(data: Data, pass: &[u8]) -> Result<Doc, Fallo> {
+        Doc::abre_con(data, pass, None)
+    }
+    /// El mismo documento cuando solo tenía sus primeros `n` bytes: lo que había antes de las últimas veces que se guardó.
+    pub(crate) fn recorta(&self, n: usize) -> Option<Doc> {
+        Doc::abre_con(Data::Vec(self.data.get(..n)?.to_vec()), b"", self.crypt.as_ref()).ok()
+    }
+    /// `hecho`: cómo se descifra, si ya se sabe.
+    fn abre_con(data: Data, pass: &[u8], hecho: Option<&Crypt>) -> Result<Doc, Fallo> {
         let base = find(&data[..data.len().min(4096)], b"%PDF-", 0).unwrap_or(0);
         let mut doc = Doc {
             data,
@@ -85,16 +95,17 @@ impl Doc {
             numeros: Default::default(),
             nombres: Default::default(),
             cachés: Default::default(),
+            cambios: Default::default(),
         };
         let mut bien = false;
         if let Some(t) = doc.leer_xref() {
             doc.trailer = t;
-            doc.preparar_cifrado(pass)?;
+            doc.preparar_cifrado(pass, hecho)?;
             bien = doc.raiz_vale();
         }
         if !bien {
             doc.reparar();
-            doc.preparar_cifrado(pass)?;
+            doc.preparar_cifrado(pass, hecho)?;
             if !doc.raiz_vale() {
                 doc.buscar_raiz();
             }
@@ -109,10 +120,16 @@ impl Doc {
         &self.data[self.base..]
     }
 
-    fn preparar_cifrado(&mut self, pass: &[u8]) -> Result<(), Fallo> {
+    fn preparar_cifrado(&mut self, pass: &[u8], hecho: Option<&Crypt>) -> Result<(), Fallo> {
         self.crypt = None;
         let e = self.resolve(self.trailer.get("Encrypt"));
         let Some(enc) = e.as_dict() else { return Ok(()) };
+        if let Some(c) = hecho {
+            self.cache.write().unwrap().clear();
+            self.stms.lock().unwrap().clear();
+            self.crypt = Some(c.clone());
+            return Ok(());
+        }
         // sus valores pueden ser indirectos
         fn hondo(doc: &Doc, d: &Dict, prof: u32) -> Dict {
             let mut o = Dict::new();
@@ -224,6 +241,9 @@ impl Doc {
     }
 
     pub(crate) fn get(&self, n: u32) -> Obj {
+        if let Some(o) = self.cambios.mira(n) {
+            return o;
+        }
         if let Some(o) = self.cache.read().unwrap().get(&n) {
             return o.clone();
         }
@@ -330,6 +350,64 @@ impl Doc {
         let st = Arc::new(ObjStm { d, dir, leidos });
         self.stms.lock().unwrap().insert(n, st.clone());
         Some(st)
+    }
+
+    // ---- lo que hace falta para escribir ----
+
+    /// El fichero tal como se abrió.
+    pub(crate) fn original(&self) -> &[u8] {
+        &self.data
+    }
+    /// Lo que hay antes de `%PDF-`: los sitios se cuentan desde ahí.
+    pub(crate) fn base(&self) -> usize {
+        self.base
+    }
+    pub(crate) fn trailer(&self) -> &Dict {
+        &self.trailer
+    }
+    pub(crate) fn cifrado(&self) -> Option<&Crypt> {
+        self.crypt.as_ref()
+    }
+    pub(crate) fn generacion(&self, n: u32) -> u16 {
+        if let Ent::Off(_, g) = self.xref.read().unwrap().get(n) { g } else { 0 }
+    }
+    /// El primer número que no es de ningún objeto, ni de ninguno al que se llame aunque no esté.
+    pub(crate) fn primer_libre(&self) -> u32 {
+        let n = self.xref.read().unwrap().todos().filter(|e| e.1 != Ent::Nada).map(|e| e.0).max().unwrap_or(0).saturating_add(1);
+        // el tamaño que dice tener puede ser un disparate
+        let dice = self.trailer.get("Size").int().and_then(|s| u32::try_from(s).ok()).filter(|s| *s < n.saturating_add(1 << 20));
+        n.max(dice.unwrap_or(0))
+    }
+    /// Dónde está cada objeto: en qué sitio y con qué generación o, si está dentro de otro, en cuál y qué lugar ocupa.
+    pub(crate) fn cada_sitio(&self, mut f: impl FnMut(u32, Result<(u64, u16), (u32, u32)>)) {
+        for (n, e) in self.xref.read().unwrap().todos() {
+            match e {
+                Ent::Off(p, g) => f(n, Ok((p, g))),
+                Ent::En(s, i) => f(n, Err((s, i))),
+                Ent::Nada | Ent::Libre => {}
+            }
+        }
+    }
+    /// Lo que hay que repetir en el final del fichero y, si sus tablas valen, si la última es un objeto y dónde empieza.
+    pub(crate) fn final_del_fichero(&self) -> (Dict, Option<(bool, u64)>) {
+        let mut t = Dict::new();
+        for k in ["Root", "Info", "ID", "Encrypt"] {
+            if self.trailer.has(k) {
+                t.set(k, self.trailer.get(k).clone());
+            }
+        }
+        if self.reparado.load(std::sync::atomic::Ordering::Relaxed) {
+            return (t, None);
+        }
+        let d = self.d();
+        let sitio = || {
+            let cola = d.len().saturating_sub(4096);
+            let Tok::Int(p) = Lexer::new(d, cola + rfind(&d[cola..], b"startxref")? + 9).next() else { return None };
+            let mut lx = Lexer::new(d, usize::try_from(p).ok()?.min(d.len()));
+            lx.skip_ws();
+            Some((!d[lx.p..].starts_with(b"xref"), p as u64))
+        };
+        (t, sitio())
     }
 
     /// Sigue las referencias hasta llegar a un objeto de verdad.

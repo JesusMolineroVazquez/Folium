@@ -8,7 +8,7 @@ mod resumen;
 
 use cifra::aes_cbc_enc;
 pub use cifra::{aes_cbc_dec, rc4};
-pub use resumen::{md5, sha256, sha512};
+pub use resumen::{md5, sha1, sha256, sha256_de, sha512, sha512_de};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Method {
@@ -19,6 +19,7 @@ pub enum Method {
 }
 
 #[derive(Debug)]
+#[derive(Clone)]
 pub struct Crypt {
     clave: Vec<u8>,
     pub stm: Method,
@@ -206,19 +207,40 @@ impl Crypt {
         if m == Method::AesV3 {
             return aes_cbc_dec(&self.clave, None, d);
         }
+        let k = self.de_objeto(m, id);
+        if m == Method::AesV2 {
+            aes_cbc_dec(&k, None, d)
+        } else {
+            rc4(&k, d)
+        }
+    }
+    /// Lo contrario de `descifra`. Con AES, `azar` es el vector del principio.
+    pub fn cifra(&self, m: Method, id: (u32, u16), d: &[u8], azar: [u8; 16]) -> Vec<u8> {
+        let aes = |clave: &[u8]| {
+            let falta = 16 - d.len() % 16;
+            let mut x = d.to_vec();
+            x.resize(d.len() + falta, falta as u8);
+            let mut o = azar.to_vec();
+            o.extend_from_slice(&aes_cbc_enc(clave, azar, &x));
+            o
+        };
+        match m {
+            Method::AesV3 => aes(&self.clave),
+            Method::AesV2 => aes(&self.de_objeto(m, id)),
+            // vale igual para un lado que para el otro
+            _ => self.descifra(m, id, d),
+        }
+    }
+    /// La clave con que va un objeto.
+    fn de_objeto(&self, m: Method, id: (u32, u16)) -> Vec<u8> {
         let mut k = self.clave.clone();
         k.extend_from_slice(&id.0.to_le_bytes()[..3]);
         k.extend_from_slice(&id.1.to_le_bytes());
         if m == Method::AesV2 {
             k.extend_from_slice(b"sAlT");
         }
-        let h = md5(&k);
-        let n = (self.clave.len() + 5).min(16);
-        if m == Method::AesV2 {
-            aes_cbc_dec(&h[..16], None, d)
-        } else {
-            rc4(&h[..n], d)
-        }
+        let n = if m == Method::AesV2 { 16 } else { (self.clave.len() + 5).min(16) };
+        md5(&k)[..n].to_vec()
     }
     pub fn descifra_obj(&self, id: (u32, u16), o: Obj) -> Obj {
         if self.str_ == Method::None {
@@ -243,7 +265,9 @@ impl Crypt {
         }
     }
     fn rec_dict(&self, id: (u32, u16), d: &Dict, prof: usize) -> Arc<Dict> {
-        Arc::new(Dict::from_vec(d.iter().map(|(k, x)| (k.clone(), self.rec(id, x.clone(), prof + 1))).collect()))
+        // el contenido de una firma va sin cifrar
+        let firma = d.has("ByteRange");
+        Arc::new(Dict::from_vec(d.iter().map(|(k, x)| (k.clone(), if firma && &**k == b"Contents" { x.clone() } else { self.rec(id, x.clone(), prof + 1) })).collect()))
     }
 }
 
@@ -260,6 +284,27 @@ mod tests {
         assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert!(hex(&sha512(b"abc", false)).starts_with("ddaf35a193617abacc417349ae204131"));
         assert!(hex(&sha512(b"abc", true)).starts_with("cb00753f45a35e8bb5a03d699ac65007"));
+    }
+    #[test]
+    fn por_partes() {
+        assert_eq!(hex(&sha1(&[b"ab", b"", b"c"])), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        let d: Vec<u8> = (0..1000).map(|i| (i * 7) as u8).collect();
+        for (a, b) in [(0, 0), (1, 64), (63, 65), (64, 128), (200, 999)] {
+            let p = [&d[..a], &d[a..b], &d[b..]];
+            assert_eq!(sha256_de(&p), sha256(&d));
+            assert_eq!(sha512_de(&p, true), sha512(&d, true));
+        }
+    }
+    #[test]
+    fn cifrar_y_descifrar() {
+        let c = |n| Crypt { clave: (0..n).collect(), stm: Method::None, str_: Method::None, filtros: vec![], cifra_metadatos: true };
+        for (m, n) in [(Method::Rc4, 5), (Method::Rc4, 16), (Method::AesV2, 16), (Method::AesV3, 32), (Method::None, 16)] {
+            for d in [&b""[..], b"hola", &[7; 16], &[9; 100]] {
+                let c = c(n);
+                let x = c.cifra(m, (70000, 3), d, [5; 16]);
+                assert_eq!(c.descifra(m, (70000, 3), &x), d, "{m:?}");
+            }
+        }
     }
     #[test]
     fn aes_ida_y_vuelta() {
