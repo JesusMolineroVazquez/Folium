@@ -85,6 +85,8 @@ const ASPA: f64 = 32.0;
 const BOTON_VENTANA: f64 = 46.0;
 const BOTON: f64 = 42.0;
 const CAMPO: f64 = 380.0;
+/// Lo que separa una herramienta de la de al lado: dos puestas a la vez no se tocan.
+const SEPARA: f64 = 4.0;
 /// Con menos sitio que este, del buscador solo queda la lupa.
 const CAMPO_MINIMO: f64 = 170.0;
 
@@ -194,15 +196,16 @@ impl Ve {
             let (y0, y1) = (y1 + e(7.0), y1 + e(ALTO_HERRAMIENTAS - 7.0));
             let h: Vec<(&Orden, u8)> = catalogo::herramientas(self.tarea).collect();
             let grupos = h.windows(2).filter(|p| p[0].1 != p[1].1).count() as i32;
-            let largo = |aire: f64| h.iter().map(|o| mide(o.0.corto(), e(13.0), 600) + e(28.0 + aire)).sum::<i32>() + grupos * e(13.0) + e(24.0);
+            let largo = |aire: f64| h.iter().map(|o| mide(o.0.corto(), e(13.0), 600) + e(28.0 + aire)).sum::<i32>() + grupos * e(13.0) + (h.len() as i32 - 1 - grupos).max(0) * e(SEPARA) + e(24.0);
             // con letrero, con el letrero más apretado, o solo los iconos
             let aire = [24.0, 14.0].into_iter().find(|a| largo(*a) <= self.w);
             let (mut x, mut antes) = (e(12.0), h.first().map_or(0, |o| o.1));
             let quedan = h.len();
             for (i, (o, g)) in h.into_iter().enumerate() {
                 // si ni así caben, las últimas salen en un menú
-                let falta = if i + 1 < quedan { 2 } else { 1 } * e(40.0) + if g != antes { e(13.0) } else { 0 };
+                let falta = if i + 1 < quedan { 2 } else { 1 } * e(40.0 + SEPARA) + if g != antes { e(13.0) } else { 0 };
                 if aire.is_none() && x + falta > self.w {
+                    x += e(SEPARA);
                     pon(&mut v, Que::Sobran, x, x + e(40.0), y0, y1, false);
                     x += e(40.0);
                     break;
@@ -211,6 +214,8 @@ impl Ve {
                     rayas.push(x + e(6.0));
                     x += e(13.0);
                     antes = g;
+                } else if i > 0 {
+                    x += e(SEPARA);
                 }
                 let an = aire.map_or(e(40.0), |a| mide(o.corto(), e(13.0), 600) + e(28.0 + a));
                 pon(&mut v, Que::Orden(o.id), x, x + an, y0, y1, aire.is_some());

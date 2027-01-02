@@ -1,5 +1,5 @@
 //! El índice del documento, a la izquierda de la ventana: un árbol de los de Windows.
-use super::tema::{gdi, tema, ANCHO_PANEL};
+use super::tema::{gdi, tema};
 use super::{lateral, pintor};
 use crate::api::*;
 use crate::app::{con, va_a_entrada};
@@ -39,9 +39,6 @@ impl Panel {
     }
     pub fn ventana(&self) -> H {
         self.v
-    }
-    pub fn ancho(k: f64, ventana: i32) -> i32 {
-        ((ANCHO_PANEL * k) as i32).min(ventana / 2)
     }
     fn crea(&mut self, padre: H) {
         if !self.v.is_null() {
@@ -173,22 +170,34 @@ impl Panel {
         }
         if let Some(f) = self.filas.get(i) {
             unsafe {
+                SendMessageW(self.v, WM_SETREDRAW, 0, 0);
                 SendMessageW(self.v, TVM_SELECTITEM, 9, *f as isize);
                 SendMessageW(self.v, TVM_ENSUREVISIBLE, 0, *f as isize);
+                a_la_izquierda(self.v);
+                SendMessageW(self.v, WM_SETREDRAW, 1, 0);
+                InvalidateRect(self.v, null(), 1);
             }
         }
     }
 }
 
+/// El árbol, al marcar un título que no cabe, se corre hasta enseñar su final y corta el principio de todos: se vuelve al principio. Con su
+/// barra se sigue pudiendo ver lo demás.
+unsafe fn a_la_izquierda(v: H) {
+    // como si se llevara su barra al principio y se soltara
+    for que in [4, 6, 8] {
+        SendMessageW(v, WM_HSCROLL, que, 0);
+    }
+}
 /// Qué entrada hay en un punto del árbol, sin contar el botón de desplegar.
-unsafe fn en(v: H, x: i32, y: i32) -> Option<usize> {
+unsafe fn en(v: H, x: i32, y: i32) -> Option<(usize, H)> {
     let mut h = TVHITTESTINFO { p: POINT { x, y }, que: 0, fila: null_mut() };
     SendMessageW(v, TVM_HITTEST, 0, &mut h as *mut _ as isize);
     // en el dibujo, en el texto o a su derecha
     if h.fila.is_null() || h.que & (0x2 | 0x4 | 0x20) == 0 {
         return None;
     }
-    dato(v, h.fila)
+    dato(v, h.fila).map(|i| (i, h.fila))
 }
 unsafe fn dato(v: H, fila: H) -> Option<usize> {
     let mut f = TVITEMW { que: 0x4, fila, estado: 0, cuales: 0, texto: null_mut(), max: 0, imagen: 0, marcada: 0, hijos: 0, dato: -1 };
@@ -219,21 +228,28 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         (WM_SYSKEYDOWN, VK_LEFT | VK_RIGHT) | (WM_SYSKEYUP | WM_KEYUP, VK_MENU) => return SendMessageW(padre, m, w, l),
+        // un título se abre al tocarlo y se despliega con dos clics; sin pasar por el árbol, que al marcarlo se correría
+        (WM_LBUTTONDOWN | WM_LBUTTONDBLCLK, _) => {
+            if let Some((i, fila)) = en(v, (l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32) {
+                if m == WM_LBUTTONDOWN {
+                    PostMessageW(padre, VE_A_ENTRADA, i, 0);
+                } else {
+                    SendMessageW(v, TVM_EXPAND, 3, fila as isize);
+                }
+                return 0;
+            }
+        }
+        // con las flechas lo marca él
+        (WM_KEYDOWN, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END) => {
+            let r = CallWindowProcW(DE_ANTES.load(Ordering::Relaxed), v, m, w, l);
+            a_la_izquierda(v);
+            return r;
+        }
         // las letras harían sonar un aviso si no encuentran nada
         (WM_CHAR, 0..=0x1F) => return 0,
         _ => {}
     }
     CallWindowProcW(DE_ANTES.load(Ordering::Relaxed), v, m, w, l)
-}
-
-/// Un clic en el árbol: él se queda con el botón hasta que se suelta y lo cuenta luego con un aviso a la ventana.
-pub unsafe fn tocado(v: H) {
-    let mut p = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut p);
-    ScreenToClient(v, &mut p);
-    if let Some(i) = con(|a| a.panel.ventana() == v).unwrap_or(false).then(|| en(v, p.x, p.y)).flatten() {
-        PostMessageW(GetParent(v), VE_A_ENTRADA, i, 0);
-    }
 }
 
 /// La fila marcada se pinta con color propio: el de Windows no se lee con fondo oscuro en todas las versiones.

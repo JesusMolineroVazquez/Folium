@@ -237,7 +237,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
     let (lx, ly) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
     // el documento empieza donde acaba el panel
     let (dx, dy) = match m {
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_SETCURSOR | WM_GESTURE => con(|a| (a.izq(), a.arr())).unwrap_or((0, 0)),
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_SETCURSOR | WM_GESTURE => con(|a| (a.izq(), a.arr())).unwrap_or((0, 0)),
         _ => (0, 0),
     };
     let (lx, ly) = if matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) { (lx, ly) } else { (lx - dx, ly - dy) };
@@ -338,6 +338,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             orden(v, w & 0xffff);
             return 0;
         }
+        WM_KEYDOWN if con(|a| a.deja_solo()) == Some(true) && w == VK_ESCAPE => return 0,
         WM_KEYDOWN if organiza::tecla_de(v, w) || tecla(v, w) => return 0,
         WM_SYSKEYDOWN if w == VK_F11 => {
             completa(v);
@@ -353,9 +354,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         WM_SYSKEYUP | WM_KEYUP if w == VK_MENU && ALT_GASTADO.swap(false, Ordering::Relaxed) => return 0,
         WM_NOTIFY if l != 0 => {
             let n = &*(l as *const NMHDR);
-            if n.codigo == NM_CLICK {
-                panel::tocado(n.ventana);
-            } else if n.codigo == NM_CUSTOMDRAW {
+            if n.codigo == NM_CUSTOMDRAW {
                 return panel::pinta_fila(l as *mut NMTVCUSTOMDRAW);
             }
         }
@@ -395,6 +394,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            con(|a| a.deja_solo());
             let d = (w >> 16) as u16 as i16 as f64 / 120.0;
             let mut p = POINT { x: lx, y: ly };
             ScreenToClient(v, &mut p);
@@ -436,11 +436,39 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             }
             return 0;
         }
+        // desplazándose con la rueda, cualquier botón lo deja
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MBUTTONDOWN | WM_RBUTTONDOWN if con(|a| a.deja_solo()) == Some(true) => return 0,
+        WM_MBUTTONDOWN => {
+            SetFocus(v);
+            con(|a| a.va_solo(lx, ly));
+            return 0;
+        }
+        WM_MBUTTONUP => {
+            con(|a| a.suelta_rueda(lx, ly));
+            return 0;
+        }
+        WM_TIMER if w == RELOJ_SOLO => {
+            con(|a| a.paso_solo());
+            return 0;
+        }
+        WM_KILLFOCUS => {
+            con(|a| a.deja_solo());
+        }
+        // el borde de un panel: se lleva, y con dos clics vuelve a como venía
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if con(|a| a.coge_borde(lx, ly, m == WM_LBUTTONDBLCLK)) == Some(true) => {
+            SetCapture(v);
+            return 0;
+        }
+        WM_MOUSEMOVE if con(|a| a.lleva_borde(lx + dx)) == Some(true) => return 0,
+        WM_LBUTTONUP if con(|a| a.borde.is_some()) == Some(true) => {
+            ReleaseCapture();
+            return 0;
+        }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if flotante::toca(v, lx, ly) => {
             SetFocus(v);
             return 0;
         }
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+        WM_LBUTTONDOWN => {
             SetFocus(v);
             SetCapture(v);
             // sin documento, las fichas de los últimos
@@ -450,20 +478,18 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             });
             if let Some(Some(r)) = ficha {
                 ReleaseCapture();
-                if m == WM_LBUTTONDOWN {
-                    abre(v, r, String::new());
-                }
+                abre(v, r, String::new());
                 return 0;
             }
-            if m == WM_LBUTTONDOWN && anotar::aprieta(lx, ly) {
+            if anotar::aprieta(lx, ly) {
                 return 0;
             }
             con(|a| {
                 a.falta = 0.0;
                 let (x, y) = (lx as f64, ly as f64);
                 // si se suelta sin haberse movido, se sigue; si no, era para seleccionar o arrastrar
-                a.pulsado = a.vista.as_ref().filter(|_| m == WM_LBUTTONDOWN).and_then(|v| v.enlace(x, y)).map(|d| (d, lx, ly));
-                if m == WM_LBUTTONDOWN && a.vista.as_ref().is_some_and(|v| v.hay_letra(x, y)) {
+                a.pulsado = a.vista.as_ref().and_then(|v| v.enlace(x, y)).map(|d| (d, lx, ly));
+                if a.vista.as_ref().is_some_and(|v| v.hay_letra(x, y)) {
                     let mayus = GetKeyState(VK_SHIFT as i32) < 0;
                     let triple = a.doble.take().is_some_and(|d| d.0.elapsed() < Duration::from_millis(GetDoubleClickTime() as u64) && (d.1 - lx).abs() + (d.2 - ly).abs() < 8);
                     a.coge = true;
@@ -479,9 +505,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     });
                     return;
                 }
-                if m == WM_LBUTTONDOWN {
-                    a.mueve(|v| v.suelta());
-                }
+                a.mueve(|v| v.suelta());
                 a.arrastra = Some(POINT { x: lx, y: ly });
             });
             return 0;
@@ -511,7 +535,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             anotar::suelta(v, lx, ly);
             return 0;
         }
-        WM_LBUTTONUP | WM_MBUTTONUP => {
+        WM_LBUTTONUP => {
             let d = con(|a| {
                 let (d, x, y) = a.pulsado.take()?;
                 let quieto = ((x - lx).abs() + (y - ly).abs()) as f64 <= 4.0 * a.normal * 0.75;
@@ -535,6 +559,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         WM_CAPTURECHANGED => {
             con(|a| {
                 a.suelta_raton();
+                a.suelta_borde();
                 // nos lo han quitado a medias
                 if let (true, Some(v)) = (std::mem::take(&mut a.anotar.gesto) != Gesto::Nada, &mut a.vista) {
                     v.deja_trazo();
@@ -581,6 +606,9 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             ScreenToClient(v, &mut p);
             (p.x, p.y) = (p.x - dx, p.y - dy);
             let c = con(|a| {
+                if a.borde.is_some() || a.borde_en(p.x, p.y).is_some() {
+                    return Some(32644);
+                }
                 if a.inicio.encima.is_some() || a.flota.is_some_and(|q| q != flotante::Que::Nada) {
                     return Some(32649);
                 }

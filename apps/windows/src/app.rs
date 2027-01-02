@@ -54,6 +54,7 @@ pub const RELOJ_ORILLA: usize = 2;
 pub const RELOJ_AVISO: usize = 3;
 /// Ha llegado un documento mientras se preguntaba otra cosa.
 pub const RELOJ_LIBRO: usize = 4;
+pub const RELOJ_SOLO: usize = 5;
 /// El lado mayor de una página copiada como imagen, en píxeles, y los puntos por pulgada si cabe.
 const LADO_IMAGEN: f64 = 5000.0;
 const PPP_IMAGEN: f64 = 200.0;
@@ -87,6 +88,10 @@ pub struct App {
     pasada: Instant,
     /// Por dónde va el ratón al arrastrar la página.
     pub arrastra: Option<POINT>,
+    /// El borde de un panel que se está llevando: de cuál es, dónde se cogió y lo que medía.
+    pub borde: Option<(Lado, i32, i32)>,
+    /// Desde dónde se desplaza solo el documento, tras pulsar la rueda, y cuándo dio el último paso.
+    solo: Option<(POINT, Instant)>,
     /// Se está seleccionando con el ratón.
     pub coge: bool,
     /// Cuándo y dónde fue el último doble clic: otro más coge la línea.
@@ -474,6 +479,8 @@ impl App {
             empuje: 0.0,
             pasada: Instant::now(),
             arrastra: None,
+            borde: None,
+            solo: None,
             coge: false,
             doble: None,
             recientes: Recientes::lee(),
@@ -539,6 +546,103 @@ impl App {
             });
         }
     }
+    /// De qué panel es el borde que hay ahí, en píxeles del documento: un poco a cada lado de la raya.
+    pub fn borde_en(&self, x: i32, y: i32) -> Option<Lado> {
+        let ancho = (lateral::BORDE * self.normal * 0.75) as i32;
+        let derecha = self.hueco().0 + self.corre();
+        if y < 0 {
+            None
+        } else if self.panel.abierto && (-2..ancho).contains(&x) {
+            Some(Lado::Izquierdo)
+        } else {
+            (self.hoja_derecha().is_some() && (derecha - 1..derecha + ancho).contains(&x)).then_some(Lado::Derecho)
+        }
+    }
+    /// Cuál de los anchos que se recuerdan es el de ese panel, tal como está.
+    fn cual_ancho(&self, l: Lado) -> usize {
+        if l == Lado::Derecho { 2 } else { self.en_tira() as usize }
+    }
+    /// Falso si ahí no hay ningún borde. Con `vuelve`, le pone su ancho de siempre.
+    pub fn coge_borde(&mut self, x: i32, y: i32, vuelve: bool) -> bool {
+        let Some(l) = self.borde_en(x, y) else { return false };
+        if vuelve {
+            let i = self.cual_ancho(l);
+            self.ajustes.anchos[i] = tema::ANCHOS[i];
+            self.ajustes.guarda();
+            self.al_dia();
+        } else {
+            self.borde = Some((l, x + self.izq(), if l == Lado::Derecho { self.der() } else { self.izq() }));
+        }
+        true
+    }
+    /// El ratón va por `x`, en píxeles de la ventana.
+    pub fn lleva_borde(&mut self, x: i32) -> bool {
+        let Some((l, x0, ancho)) = self.borde else { return false };
+        let (i, w) = (self.cual_ancho(l), self.cliente().0);
+        let barra = if i == 1 { unsafe { GetSystemMetrics(2) } } else { 0 };
+        let tope = if l == Lado::Derecho { (w - self.izq()) / 2 } else { w / 2 };
+        let quiere = (if l == Lado::Derecho { ancho - x + x0 } else { ancho + x - x0 }).min(tope) - barra;
+        let quiere = (quiere as f64 / (self.normal * 0.75)).max(tema::MINIMOS[i]);
+        if (quiere - self.ajustes.anchos[i]).abs() >= 0.5 {
+            self.ajustes.anchos[i] = quiere;
+            self.al_dia();
+            self.repinta();
+        }
+        true
+    }
+    pub fn suelta_borde(&mut self) {
+        if self.borde.take().is_some() {
+            self.ajustes.guarda();
+        }
+    }
+    /// Se ha pulsado la rueda: el documento se va moviendo solo hacia donde se lleve el ratón, más deprisa cuanto más lejos.
+    pub fn va_solo(&mut self, x: i32, y: i32) {
+        let (w, h) = self.hueco();
+        if self.vista.is_some() && (0..w).contains(&x) && (0..h).contains(&y) {
+            self.falta = 0.0;
+            self.solo = Some((POINT { x, y }, Instant::now()));
+            unsafe { SetTimer(self.v, RELOJ_SOLO, 10, null()) };
+            self.repinta();
+        }
+    }
+    /// Falso si no se estaba en ello.
+    pub fn deja_solo(&mut self) -> bool {
+        if self.solo.take().is_none() {
+            return false;
+        }
+        unsafe { KillTimer(self.v, RELOJ_SOLO) };
+        self.repinta();
+        true
+    }
+    /// Si se ha movido con la rueda apretada, al soltarla se para; si solo se ha pulsado, sigue hasta que se pulse algo.
+    pub fn suelta_rueda(&mut self, x: i32, y: i32) {
+        if self.solo.is_some_and(|(p, _)| self.tiron(x - p.x) != 0.0 || self.tiron(y - p.y) != 0.0) {
+            self.deja_solo();
+        }
+    }
+    /// A cuántos píxeles por segundo se va con el ratón a `d` de donde se pulsó.
+    fn tiron(&self, d: i32) -> f64 {
+        let k = self.normal * 0.75;
+        let lejos = (d.abs() as f64 / k - 10.0).max(0.0);
+        1.5 * lejos.powf(1.45) * k * (d as f64).signum()
+    }
+    pub fn paso_solo(&mut self) {
+        let Some((o, antes)) = self.solo else { return };
+        let mut p = POINT::default();
+        unsafe {
+            GetCursorPos(&mut p);
+            ScreenToClient(self.v, &mut p);
+        }
+        let ahora = Instant::now();
+        self.solo = Some((o, ahora));
+        let t = (ahora - antes).as_secs_f64().min(0.1);
+        let (x, y) = (self.tiron(p.x - self.izq() - o.x) * t, self.tiron(p.y - self.arr() - o.y) * t);
+        if y != 0.0 && self.vista.as_ref().is_some_and(|v| v.al_borde(y > 0.0)) {
+            self.empuja(y);
+        } else if x != 0.0 || y != 0.0 {
+            self.mueve(|v| v.desplaza(x, y));
+        }
+    }
     pub fn repinta(&self) {
         unsafe { InvalidateRect(self.v, null(), 0) };
     }
@@ -549,14 +653,14 @@ impl App {
         }
         let (k, w) = (self.normal * 0.75, self.cliente().0);
         if self.en_tira() {
-            (tema::ANCHO_TIRA * k) as i32 + unsafe { GetSystemMetrics(2) }
+            ((self.ajustes.anchos[1] * k) as i32 + unsafe { GetSystemMetrics(2) }).min(w / 2)
         } else {
-            Panel::ancho(k, w)
+            ((self.ajustes.anchos[0] * k) as i32).min(w / 2)
         }
     }
     fn der(&self) -> i32 {
         if self.hoja_derecha().is_some() {
-            ((tema::ANCHO_DERECHA * self.normal * 0.75) as i32).min(self.cliente().0 / 2)
+            ((self.ajustes.anchos[2] * self.normal * 0.75) as i32).min((self.cliente().0 - self.izq()) / 2)
         } else {
             0
         }
@@ -1196,6 +1300,18 @@ impl App {
         }
         let barra = self.vista.as_ref().map_or((0.0, 0.0, 1.0), |v| v.barra());
         let mut p = Pintor { z: l, k };
+        if let Some((o, _)) = self.solo {
+            // de dónde se tira: un redondel con una flecha para cada lado
+            let (r, g) = (p.e(15.0), p.e(5.0).max(3));
+            p.con_borde(RECT { x0: o.x - r, y0: o.y - r, x1: o.x + r, y1: o.y + r }, 15.0, c.barra, c.floja, 1.0);
+            p.redonda(RECT { x0: o.x - g / 2, y0: o.y - g / 2, x1: o.x - g / 2 + g, y1: o.y - g / 2 + g }, 2.5, c.letra, 255);
+            for i in 0..g {
+                let y = p.e(11.0) - i;
+                for y in [o.y - y, o.y + y] {
+                    p.caja(RECT { x0: o.x - i, y0: y, x1: o.x + i + 1, y1: y + 1 }, c.letra);
+                }
+            }
+        }
         if let Some(f) = &flota {
             f.pinta(&mut p, self.flota);
         }
@@ -1256,6 +1372,7 @@ pub fn nombre_de(c: Clase) -> &'static str {
         Clase::Nube => t("Nube"),
         Clase::Distancia => t("Distancia"),
         Clase::Area => t("Área"),
+        Clase::Recorrido => t("Recorrido"),
         Clase::Otra => "",
     }
 }

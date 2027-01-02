@@ -91,8 +91,8 @@ pub const ALTO_HERRAMIENTAS: f64 = 50.0;
 // ---- y las de los paneles ----
 
 /// El de la izquierda entero, y cuando solo lleva las páginas en pequeño.
-pub const ANCHO_PANEL: f64 = 270.0;
-pub const ANCHO_TIRA: f64 = 138.0;
-pub const ANCHO_DERECHA: f64 = 290.0;
+/// Lo que miden de ancho los paneles mientras no se cambie, en el orden de `Ajustes::anchos`, y lo menos que se les deja.
+pub const ANCHOS: [f64; 3] = [270.0, 138.0, 290.0];
+pub const MINIMOS: [f64; 3] = [180.0, 96.0, 200.0];
 /// Con menos ventana que esta, el de la derecha solo sale si se pide.
 pub const HOLGADA: f64 = 1000.0;

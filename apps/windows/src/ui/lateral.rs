@@ -79,6 +79,10 @@ pub struct Renglon {
 
 /// Medidas sin escalar: las pestañas, lo que se deja entre fichas, el número de debajo y el renglón de un marcador.
 const PESTANAS: f64 = 45.0;
+/// Por dónde se coge el borde de un panel, para hacerlo más ancho o más estrecho.
+pub const BORDE: f64 = 6.0;
+/// Lo que pide de ancho cada columna de páginas en pequeño.
+const COLUMNA: f64 = 135.0;
 const AIRE: f64 = 14.0;
 const PIE: f64 = 22.0;
 const RENGLON: f64 = 96.0;
@@ -146,11 +150,10 @@ impl Lateral {
         (w, (w - self.e(AIRE)) * 13 / 10 + self.e(PIE + AIRE))
     }
     fn columnas(&self) -> usize {
-        // en la tira no caben dos
-        if self.hoja.renglon().is_some() || !self.sitio.con_pestanas {
+        if self.hoja.renglon().is_some() {
             1
         } else {
-            2
+            (self.w as f64 / (COLUMNA * self.k)).round().max(1.0) as usize
         }
     }
     fn todo(&self) -> i64 {
@@ -314,6 +317,7 @@ unsafe extern "system" fn pestanas(v: H, m: u32, w: usize, l: isize) -> isize {
     let de = lado(v);
     let en = |b: &Lateral| (0..b.hojas.len()).find(|i| (b.pestana(*i).x0..b.pestana(*i).x1).contains(&x) && y >= 0);
     match m {
+        WM_NCHITTEST if en_el_borde(v, l) => return -1,
         WM_PAINT => {
             let k = con(de, |b| b.k).unwrap_or(1.0);
             en_pantalla(v, k, |p| {
@@ -559,10 +563,17 @@ pub fn pega(px: &mut [u32], w: usize, h: usize, x: i32, y: i32, t: &Tesela) {
     }
 }
 
+/// ¿Cae en el borde del panel de la derecha? Ahí manda la ventana, que es quien lo lleva.
+unsafe fn en_el_borde(v: H, l: isize) -> bool {
+    let mut p = POINT { x: (l & 0xffff) as i16 as i32, y: 0 };
+    ScreenToClient(v, &mut p);
+    lado(v) == Lado::Derecho && p.x < con(Lado::Derecho, |b| b.e(BORDE)).unwrap_or(0)
+}
 unsafe extern "system" fn tiras(v: H, m: u32, w: usize, l: isize) -> isize {
     let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
     let de = lado(v);
     match m {
+        WM_NCHITTEST if en_el_borde(v, l) => return -1,
         WM_PAINT => {
             let mut p: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(v, &mut p);

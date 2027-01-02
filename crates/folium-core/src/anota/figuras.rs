@@ -23,6 +23,7 @@ pub(super) fn clase(doc: &Doc, d: &Dict, sub: &[u8]) -> Clase {
         b"Square" if nube => Clase::Nube,
         b"Square" => Clase::Recuadro,
         b"Polygon" if medida && !nube => Clase::Area,
+        b"PolyLine" if medida && (puntas.is_empty() || punta(["None", "None"]) || punta(["Butt", "Butt"])) => Clase::Recorrido,
         _ => Clase::Otra,
     }
 }
@@ -32,6 +33,7 @@ pub(super) fn puntos(doc: &Doc, clase: Clase, d: &Dict) -> Option<Vec<(f64, f64)
     match clase {
         Clase::Flecha | Clase::Distancia => pares("L").filter(|v| v.len() == 2),
         Clase::Area => pares("Vertices").filter(|v| v.len() > 2),
+        Clase::Recorrido => pares("Vertices").filter(|v| v.len() > 1),
         Clase::Recuadro | Clase::Nube => {
             let r = doc.caja(d, "Rect")?;
             let q = doc.nums(d.get("RD")).filter(|v| v.len() == 4).unwrap_or(vec![0.0; 4]);
@@ -58,6 +60,16 @@ pub fn lineas(clase: Clase, p: &[Punto], grosor: f32) -> Vec<Vec<Punto>> {
             let k = grosor * 4.0;
             let tope = |p: &Punto| vec![[p[0] - u[1] * k, p[1] + u[0] * k], [p[0] + u[1] * k, p[1] - u[0] * k]];
             vec![vec![*a, *b], tope(a), tope(b)]
+        }
+        // con un tope en cada extremo, a escuadra con su tramo
+        Clase::Recorrido => {
+            let tope = |p: &Punto, q: &Punto| {
+                let l = (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-6);
+                let (x, y) = ((q[0] - p[0]) / l * grosor * 4.0, (q[1] - p[1]) / l * grosor * 4.0);
+                vec![[p[0] - y, p[1] + x], [p[0] + y, p[1] - x]]
+            };
+            let n = p.len();
+            if n < 2 { vec![p.to_vec()] } else { vec![p.to_vec(), tope(a, &p[1]), tope(b, &p[n - 2])] }
         }
         Clase::Area if p.len() > 2 => vec![p.iter().chain([a]).copied().collect()],
         Clase::Recuadro | Clase::Nube => {
@@ -101,6 +113,14 @@ pub(super) fn rehace(obra: &mut Obra, s: &Sobre, d: &Dict) -> Option<Dict> {
     let mut caja = Rect::NADA;
     let mut t = tinta(c, "RG");
     let _ = writeln!(t, "{} w 1 J {} j", n(g), if clase == Clase::Recuadro { 0 } else { 1 });
+    if clase == Clase::Area {
+        // lo de dentro, apenas teñido: así se ve de un vistazo qué está medido
+        let _ = write!(t, "q /S gs {}", tinta(c, "rg"));
+        for (i, p) in v.iter().enumerate() {
+            let _ = write!(t, "{} {} {} ", n(p.0), n(p.1), if i == 0 { "m" } else { "l" });
+        }
+        t.push_str("h f Q\n");
+    }
     for l in lineas(clase, &pantalla, (g * s.escala) as f32) {
         let l: Vec<(f64, f64)> = l.iter().map(|p| s.punto(*p)).collect();
         l.iter().for_each(|p| caja.mas(p.0, p.1));
@@ -123,7 +143,7 @@ pub(super) fn rehace(obra: &mut Obra, s: &Sobre, d: &Dict) -> Option<Dict> {
             let (a, b) = (v[0], v[2]);
             d.set("RD", reales([a.0 - caja.x0, caja.y1 - b.1, caja.x1 - b.0, a.1 - caja.y0]));
         }
-        Clase::Distancia | Clase::Area => {
+        Clase::Distancia | Clase::Area | Clase::Recorrido => {
             let m = medidas(&v, clase, &Escala::de_medida(doc, &doc.at(&d, "Measure"))?);
             let e = Escritura::corriente(doc, obra, "Helvetica");
             rotulo(&mut t, &mut caja, &e, s, clase, &v, &m[0], g, c);
@@ -135,7 +155,7 @@ pub(super) fn rehace(obra: &mut Obra, s: &Sobre, d: &Dict) -> Option<Dict> {
     quita_aspecto(obra, &d);
     let ap = aspecto(obra, &caja, None, false, t);
     if let Some(e) = letra {
-        con_letra(obra, &ap, &e);
+        con_letra(obra, &ap, &e, clase == Clase::Area);
     }
     d.set("Rect", en_papel(&caja));
     Some((**con_aspecto(d, ap).as_dict()?).clone())
@@ -146,7 +166,10 @@ fn rotulo(t: &mut String, caja: &mut Rect, e: &Escritura, s: &Sobre, clase: Clas
     let k = g * LETRA as f64;
     let (w, h) = ((e.ancho(dice) + 0.5) * k, k * 1.3);
     let pie = s.de_pie();
-    let (centro, giro, sube) = if clase == Clase::Distancia {
+    // de un recorrido, en su tramo más largo
+    let largo = |t: &&[(f64, f64)]| (t[0].0 - t[1].0).hypot(t[0].1 - t[1].1);
+    let v = if clase == Clase::Recorrido { v.windows(2).max_by(|a, b| largo(a).total_cmp(&largo(b))).unwrap_or(v) } else { v };
+    let (centro, giro, sube) = if clase != Clase::Area {
         // a lo largo de la línea y sin quedar boca abajo
         let Some(al_reves) = pie.inv() else { return };
         let u = al_reves.vec(v[1].0 - v[0].0, v[1].1 - v[0].1);
@@ -209,9 +232,10 @@ fn nueva(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], escala: Option<&Es
         Clase::Flecha | Clase::Distancia => (v.len() == 2 && lejos(a, b)).then_some("Line"),
         Clase::Recuadro | Clase::Nube => (r.w() > 2.0 * g && r.h() > 2.0 * g).then_some("Square"),
         Clase::Area => (v.len() > 2 && r.w() > 0.0 && r.h() > 0.0).then_some("Polygon"),
+        Clase::Recorrido => (v.len() > 1 && r.w().hypot(r.h()) > 2.0 * g).then_some("PolyLine"),
         _ => None,
     }?;
-    if matches!(clase, Clase::Distancia | Clase::Area) != escala.is_some() {
+    if clase.mide() != escala.is_some() {
         return None;
     }
     let mut d = comun(sub, &s.p, &r, e);
@@ -234,6 +258,11 @@ fn nueva(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], escala: Option<&Es
             d.set("Vertices", reales(v.iter().flat_map(|p| [p.0, p.1])));
             d.set("IT", Obj::name("PolygonDimension"));
         }
+        Clase::Recorrido => {
+            d.set("Vertices", reales(v.iter().flat_map(|p| [p.0, p.1])));
+            d.set("LE", puntas("Butt", "Butt"));
+            d.set("IT", Obj::name("PolyLineDimension"));
+        }
         Clase::Nube => d.set("BE", Obj::Dict(Arc::new(dic! { "S": Obj::name("C"), "I": Obj::Int(1) }))),
         _ => {}
     }
@@ -243,6 +272,24 @@ fn nueva(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], escala: Option<&Es
     let mut obra = Obra::nueva(doc);
     let d = rehace(&mut obra, &s, &d)?;
     pon(obra, pagina, Obj::Dict(Arc::new(d)))
+}
+/// Con uno de sus puntos en otro sitio.
+pub(super) fn mueve_punto(obra: &mut Obra, s: &Sobre, d: &Dict, cual: usize, a: Punto) -> Option<Dict> {
+    let doc = obra.doc;
+    let clase = clase(doc, d, doc.at(d, "Subtype").as_name()?);
+    let k = match clase {
+        Clase::Flecha | Clase::Distancia => "L",
+        Clase::Area | Clase::Recorrido => "Vertices",
+        _ => return None,
+    };
+    let mut v = puntos(doc, clase, d)?;
+    *v.get_mut(cual)? = s.punto(a);
+    if v.iter().all(|p| *p == v[0]) {
+        return None;
+    }
+    let mut d = d.clone();
+    d.set(k, reales(v.iter().flat_map(|p| [p.0, p.1])));
+    rehace(obra, s, &d)
 }
 /// La lleva de un cuadro a otro con todo lo que dice por dónde pasa. Si solo se mueve, su dibujo vale; si cambia de medida, se hace otro.
 pub(super) fn lleva(obra: &mut Obra, s: &Sobre, d: &Dict, antes: &Rect, r: &Rect) -> Option<Dict> {

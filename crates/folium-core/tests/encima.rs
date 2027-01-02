@@ -192,3 +192,69 @@ fn lo_de_otros_no_se_toca() {
         assert!(anota::quita(&d, 0, a.id).is_some());
     }
 }
+#[test]
+fn recorridos_y_puntos() {
+    for (como, mas) in COMO {
+        let d = hoja(&format!("recorrido-{como}"), mas);
+        let e = Escala::de_cota(&d, 0, [20.0, 100.0], [120.0, 100.0], "5,20 m").unwrap();
+        // tres tramos: el total, y cada uno
+        let v = [[20.0, 20.0], [120.0, 20.0], [120.0, 70.0], [70.0, 70.0]];
+        assert_eq!(anota::medida(&d, 0, Clase::Recorrido, &v, &e).as_deref(), Some("10,40 m\n5,20 m + 2,60 m + 2,60 m"), "{como}");
+        let h = anota::mide(&d, 0, Clase::Recorrido, &v, &e, &estilo(1.0)).unwrap();
+        let n = unica(&d);
+        assert_eq!((n.clase, &n.texto[..7], n.trazos[0].len()), (Clase::Recorrido, "10,40 m", 4), "{como}");
+        assert!(n.toca(120.0, 50.0, 1.0) && !n.toca(40.0, 50.0, 1.0));
+        assert!((n.mide.as_ref().unwrap().0 - 10.4).abs() < 1e-3);
+        // se lleva el último punto y los demás se quedan
+        anota::mueve_punto(&d, 0, h.id, 3, [20.0, 70.0]).unwrap();
+        let n = unica(&d);
+        assert!(n.texto.starts_with("13,00 m") && (n.trazos[0][1][0] - 120.0).abs() < 0.01, "{como}: {}", n.texto);
+        assert!(anota::mueve_punto(&d, 0, h.id, 4, [20.0, 70.0]).is_none());
+        anota::quita(&d, 0, h.id).unwrap();
+        // un área se ve teñida por dentro, y al mover una esquina encierra otra cosa
+        let h = anota::mide(&d, 0, Clase::Area, &[[20.0, 20.0], [120.0, 20.0], [120.0, 70.0], [20.0, 70.0]], &e, &estilo(0.5)).unwrap();
+        let [r, g, _] = pinta(&d).en(30, 30);
+        assert!(r > 250 && (215..235).contains(&g), "{como}: {r} {g}");
+        anota::mueve_punto(&d, 0, h.id, 2, [120.0, 120.0]).unwrap();
+        assert!(unica(&d).texto.starts_with("20,28 m²"), "{como}: {}", unica(&d).texto);
+    }
+}
+#[test]
+fn totales_y_escala() {
+    let d = hoja("totales", "");
+    let e = |t: &str| Escala::de_cota(&d, 0, [0.0, 0.0], [100.0, 0.0], t).unwrap();
+    let (m, cm) = (e("5 m"), e("500 cm"));
+    let v = [(Clase::Distancia, (1.5, m.clone())), (Clase::Recorrido, (250.0, cm.clone())), (Clase::Area, (12.0, m.clone())), (Clase::Area, (10_000.0, cm))];
+    let suma = |v: &[(Clase, (f64, Escala))]| anota::totales(v.iter().map(|x| (x.0, &x.1)));
+    assert_eq!(suma(&v), [Some("4,00 m".into()), Some("13,00 m²".into())]);
+    assert_eq!(suma(&v[2..]), [None, Some("13,00 m²".into())]);
+    for t in ["1:100", "1:50", "1:1250"] {
+        assert_eq!(e(t).dice(&d, 0).as_deref(), Some(t));
+    }
+    assert_eq!(e("3,57 m").dice(&d, 0).as_deref(), Some("1:101"));
+}
+/// Un plano de juguete: dos paredes en esquina, una que las cruza y una caja rellena, dentro de un formulario.
+#[test]
+fn se_engancha_al_plano() {
+    use folium_core::enganche::Enganche::*;
+    type Lleva = fn(f32, f32) -> [f32; 2];
+    let lleva: [Lleva; 3] = [|x, y| [x, 200.0 - y], |x, y| [y - 10.0, x - 20.0], |x, y| [2.0 * (200.0 - y), 2.0 * (300.0 - x)]];
+    for ((como, mas), p) in COMO.into_iter().zip(lleva) {
+        let dibujo = "20 180 m 120 180 l 120 80 l S 20 130 m 160 130 l S 0.5 g 30 30 40 20 re f";
+        let formulario = format!("<</Type/XObject/Subtype/Form/BBox[0 0 300 200]/Length {}>>stream\n{dibujo}\nendstream", dibujo.len());
+        let pagina = format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]{mas}/Resources<</XObject<</F 5 0 R>>>>/Contents 4 0 R>>");
+        let d = abre(&format!("iman-{como}"), &["<</Type/Catalog/Pages 2 0 R>>".to_string(), "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(), pagina, "<</Length 5>>stream\n/F Do\nendstream".into(), formulario]);
+        let k = if como == "grande" { 2.0 } else { 1.0 };
+        let h = Hoja::new(&d, 0, None).unwrap();
+        let cerca = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.02;
+        let en = |x: f32, y: f32, desde: Option<[f32; 2]>| h.engancha(p(x, y), 6.0 * k, desde);
+        for (x, y, a, b, que) in [(117.0, 177.0, 120.0, 180.0, Esquina), (122.0, 132.0, 120.0, 130.0, Esquina), (60.0, 183.0, 60.0, 180.0, Linea), (32.0, 48.0, 30.0, 50.0, Esquina)] {
+            let (q, e) = en(x, y, None).unwrap();
+            assert!(cerca(q, p(a, b)) && e == que, "{como}: {x} {y} {q:?} {e:?}");
+        }
+        assert_eq!(en(60.0, 150.0, None), None, "{como}");
+        // viniendo de otro punto, cae a escuadra
+        let (q, e) = en(63.0, 178.0, Some(p(60.0, 130.0))).unwrap();
+        assert!(cerca(q, p(60.0, 180.0)) && e == Linea, "{como}: {q:?}");
+    }
+}

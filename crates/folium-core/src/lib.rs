@@ -40,6 +40,7 @@ mod render;
 pub mod texto;
 
 pub mod hoja;
+pub mod enganche;
 
 // cambiar el documento: lo que se añade al fichero, las anotaciones, los formularios y las firmas
 pub mod anota;

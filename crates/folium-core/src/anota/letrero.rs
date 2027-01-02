@@ -56,7 +56,7 @@ pub(super) fn rehace(obra: &mut Obra, s: &Sobre, d: &Dict) -> Option<Dict> {
     t.push_str("ET\n");
     quita_aspecto(obra, d);
     let ap = aspecto(obra, &Rect::new(0.0, 0.0, w, h), Some(&s.de_pie()), false, t);
-    con_letra(obra, &ap, &e);
+    con_letra(obra, &ap, &e, false);
     // las letras de colores dirían lo de antes
     let mut d = Dict::from_vec(d.iter().filter(|(k, _)| !matches!(&***k, b"RC" | b"DS")).map(|(k, v)| (k.clone(), v.clone())).collect());
     d.set("DA", da(c, k));

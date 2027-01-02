@@ -77,6 +77,12 @@ pub fn texto(doc: &Doc, i: usize) -> Option<crate::texto::Texto> {
 }
 
 impl Hoja {
+    pub(crate) fn lista(&self) -> &Lista {
+        &self.lista
+    }
+    pub(crate) fn base(&self) -> &M {
+        &self.base
+    }
     /// Lo que ocupa en memoria, más o menos.
     pub fn bytes(&self) -> usize {
         self.lista.bytes()
