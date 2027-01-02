@@ -115,6 +115,13 @@
             android:textSize="16sp" />
 
         <ImageButton
+            android:id="@+id/guardar"
+            style="@style/Boton"
+            android:contentDescription="@string/guardar"
+            android:src="@drawable/guardar"
+            android:visibility="gone" />
+
+        <ImageButton
             android:id="@+id/ver_indice"
             style="@style/Boton"
             android:contentDescription="@string/panel"
@@ -222,6 +229,12 @@
             android:splitTrack="false" />
 
         <ImageButton
+            android:id="@+id/anotar"
+            style="@style/Boton"
+            android:contentDescription="@string/anotar"
+            android:src="@drawable/lapiz" />
+
+        <ImageButton
             android:id="@+id/marcar"
             style="@style/Boton"
             android:contentDescription="@string/marcar"
@@ -232,6 +245,77 @@
             style="@style/Boton"
             android:contentDescription="@string/modo_noche"
             android:src="@drawable/luna" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/pinceles"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/rotulo"
+        android:clickable="true"
+        android:elevation="3dp"
+        android:orientation="vertical"
+        android:padding="4dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/tintas"
+            android:layout_width="match_parent"
+            android:layout_height="48dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp">
+
+            <ImageButton
+                android:id="@+id/lapiz"
+                style="@style/Util"
+                android:contentDescription="@string/lapiz"
+                android:src="@drawable/lapiz" />
+
+            <ImageButton
+                android:id="@+id/rotulador"
+                style="@style/Util"
+                android:contentDescription="@string/rotulador"
+                android:src="@drawable/rotulador" />
+
+            <ImageButton
+                android:id="@+id/goma"
+                style="@style/Util"
+                android:contentDescription="@string/goma"
+                android:src="@drawable/goma" />
+
+            <ImageButton
+                android:id="@+id/nota"
+                style="@style/Util"
+                android:contentDescription="@string/poner_nota"
+                android:src="@drawable/nota" />
+
+            <ImageButton
+                android:id="@+id/firmar_mano"
+                style="@style/Util"
+                android:contentDescription="@string/firma_mano"
+                android:src="@drawable/firma" />
+
+            <ImageButton
+                android:id="@+id/deshacer"
+                style="@style/Util"
+                android:contentDescription="@string/deshacer"
+                android:src="@drawable/deshacer" />
+
+            <ImageButton
+                android:id="@+id/rehacer"
+                style="@style/Util"
+                android:contentDescription="@string/rehacer"
+                android:src="@drawable/rehacer" />
+
+            <ImageButton
+                android:id="@+id/listo"
+                style="@style/Util"
+                android:contentDescription="@string/listo"
+                android:src="@drawable/listo" />
+        </LinearLayout>
     </LinearLayout>
 
     <ScrollView

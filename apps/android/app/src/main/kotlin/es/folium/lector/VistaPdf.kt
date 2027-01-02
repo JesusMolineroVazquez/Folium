@@ -92,6 +92,25 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private var enlaces: Enlaces? = null
     var alSeguir: ((Destino) -> Unit)? = null
 
+    /** Lo que se puede tocar de cada página, y con lo que se dibuja. */
+    private var encimas: Encimas? = null
+    var pluma: Pluma? = null
+        private set
+
+    /** El documento ha cambiado. */
+    var alCambiar: (() -> Unit)? = null
+    var alNoPoder: (() -> Unit)? = null
+
+    /** Se ha tocado un campo, una nota, o el sitio donde poner lo que toque: la página y el punto, en puntos. */
+    var alCampo: ((Int, Campo) -> Unit)? = null
+    var alNota: ((Int, Nota) -> Unit)? = null
+    var alPoner: ((Util, Int, FloatArray) -> Unit)? = null
+
+    /** Se elige una anotación o se suelta, se está moviendo o se ha dejado en otro sitio. */
+    var alElegir: ((Boolean) -> Unit)? = null
+    var alMoverElegida: ((Boolean) -> Unit)? = null
+    var alColocar: ((Int, Nota, FloatArray) -> Unit)? = null
+
     /** Se empieza o se acaba de llevar el asa de la derecha. */
     var alRecorrer: ((Boolean) -> Unit)? = null
 
@@ -134,6 +153,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         doc = d
         marcas = Marcas(this, d)
         enlaces = Enlaces(d) { invalidate() }
+        encimas = Encimas(d) { invalidate() }.also { pluma = Pluma(this, d, it) }
         medidas = FloatArray(2 * d.paginas) { d.primera[it % 2] }
         recorta()
         reparte()
@@ -156,6 +176,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         marcas = null
         enlaces?.cierra()
         enlaces = null
+        pluma?.suelta()
+        pluma = null
+        encimas?.cierra()
+        encimas = null
         llevando = false
         asoma.salta(0.0)
         doc = null
@@ -260,7 +284,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val m = Mira(forma.giro)
         val (pw, ph) = m.ancho(w(i), h(i)) to m.alto(w(i), h(i))
         val k = minOf(w / pw, h / ph)
-        return Mini(i, (pw * k).roundToInt().coerceAtLeast(1), (ph * k).roundToInt().coerceAtLeast(1), noche, forma.giro)
+        return Mini(i, (pw * k).roundToInt().coerceAtLeast(1), (ph * k).roundToInt().coerceAtLeast(1), noche, forma.giro, version(i))
     }
 
     /** Pide esas páginas enteras, para que quepan en [w]×[h], por orden de prisa. */
@@ -281,6 +305,99 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Algo que hacer cuando el motor esté libre. */
     fun luego(f: (libro: Long, senal: Long) -> Boolean) {
         teselas?.luego(f)
+    }
+
+    // ---- lo que se pone encima ----
+
+    private fun version(i: Int) = doc?.con { Motor.version(it, i) } ?: 0
+
+    /** La página que hay en un punto de la pantalla, sin contar lo de alrededor. */
+    fun paginaEn(cx: Float, cy: Float): Int? {
+        val q = punto(cx, cy) ?: return null
+        return q.pagina.takeIf { hoja(it).contains(cx, cy) }
+    }
+
+    /** Un punto de la pantalla, en puntos de la página [i] aunque caiga fuera de ella. */
+    fun enPuntos(i: Int, cx: Float, cy: Float): FloatArray {
+        val p = plano ?: return floatArrayOf(0f, 0f)
+        val (m, w, h) = Triple(mira(i), w(i), h(i))
+        val k = m.ancho(w, h)
+        val (px, py) = m.de(w, h, ((x + cx) / ancho - p.izquierda(i)) * k, ((y + cy) / ancho - p.arriba(i)) * k)
+        return floatArrayOf(px.toFloat(), py.toFloat())
+    }
+
+    /** Lo que ocupa en la pantalla la página [i]. */
+    fun hoja(i: Int): RectF {
+        val p = plano ?: return RectF()
+        val (l, t) = (p.izquierda(i) * ancho - x).toFloat() to (p.arriba(i) * ancho - y).toFloat()
+        return RectF(l, t, l + ancho.toFloat(), t + (p.alto(i) * ancho).toFloat())
+    }
+
+    /** Los píxeles que mide un punto de la página [i]. */
+    fun escala(i: Int) = (ancho / mira(i).ancho(w(i), h(i))).toFloat()
+
+    /** Cómo se pasa de puntos de la página [i] a la pantalla. */
+    fun aPantalla(i: Int): Matrix {
+        val p = plano ?: return Matrix()
+        aPantalla(i, mira(i), (p.izquierda(i) * ancho - x).roundToLong(), (p.arriba(i) * ancho - y).roundToLong(), ancho.roundToInt().coerceAtLeast(1))
+        return Matrix(aqui)
+    }
+
+    fun encima(i: Int) = encimas?.ya(i)
+
+    /** Lo que mide de ancho la página [i], en puntos. */
+    fun ancho(i: Int) = w(i)
+
+    /** Un cuadro de [w]×[h] puntos con el centro en un punto de la página; si no cabe, más pequeño o más adentro. */
+    fun cuadroEn(i: Int, p: FloatArray, w: Float, h: Float): FloatArray {
+        val (pw, ph) = w(i) to h(i)
+        val k = minOf(pw * 0.9f / w, ph * 0.9f / h, 1f)
+        val (a, b) = w * k to h * k
+        val (l, t) = (p[0] - a / 2).coerceIn(0f, pw - a) to (p[1] - b / 2).coerceIn(0f, ph - b)
+        return floatArrayOf(l, t, l + a, t + b)
+    }
+
+    /** El documento ha cambiado: lo que se ve se vuelve a dibujar. */
+    fun cambiada() {
+        invalidate()
+        alHaberMini?.invoke()
+        alCambiar?.invoke()
+    }
+
+    /** Para dibujar: los dedos que amplían, y lo que mueven dos a la vez. */
+    fun amplia(e: MotionEvent) {
+        dedos.onTouchEvent(e)
+    }
+
+    fun arrastra(dx: Float, dy: Float) {
+        if (!dedos.isInProgress) mueve(dx.toDouble(), dy.toDouble())
+    }
+
+    fun para() {
+        rueda.abortAnimation()
+        if (!zoom.quieto) {
+            zoom.para()
+            acabaDeAmpliar()
+        }
+    }
+
+    /** ¿Había algo que tocar ahí? [hondo] es para lo que queda por debajo de los enlaces. */
+    private fun toca(cx: Float, cy: Float, hondo: Boolean): Boolean {
+        val i = paginaEn(cx, cy) ?: return false
+        val p = enPuntos(i, cx, cy)
+        val e = encimas?.toma(i) ?: return false
+        if (!hondo) e.campo(p[0], p[1])?.let {
+            playSoundEffect(SoundEffectConstants.CLICK)
+            alCampo?.invoke(i, it)
+            return true
+        }
+        val n = doc?.con { Motor.notaEn(it, i, p[0], p[1], 8 * densidad / escala(i)) }?.takeIf { it >= 0 }?.let { e.nota(it) } ?: return false
+        if (hondo != (n.clase !in Nota.NOTA..Nota.FIRMA)) return false
+        if (n.clase == Nota.NOTA) {
+            playSoundEffect(SoundEffectConstants.CLICK)
+            alNota?.invoke(i, n)
+        } else pluma?.elige(i, n)
+        return true
     }
 
     // ---- seleccionar y buscar ----
@@ -599,6 +716,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         if (BuildConfig.MIDE) crono.pinta(c, t, if (ampliando) null else w / ajuste, nitido, entero, height - margen.bottom - pie)
         pintaAsa(c)
         marcas?.pintaTiradores(c)
+        pluma?.pintaMarco(c)
         bordes(c)
     }
 
@@ -622,8 +740,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             a.set(px.toFloat(), arriba.toFloat(), (px + w).toFloat(), (arriba + h).toFloat())
             if (ampliando) {
                 c.drawRect(a, papel)
-                val v = t.otras(i, 0, noche, mira)
+                val v = t.otras(i, 0, noche, mira, 0)
                 for (q in v) pega(c, q, w, h, px, arriba)
+                trazos(c, i, mira, px, arriba, w, h, false)
                 // si se aleja aparecen páginas nuevas: se dibujan a su tamaño normal, que siempre viene bien
                 if (v.isEmpty()) ventana(i, ajuste.toInt(), h.toLong(), w, px, arriba, 0, pide)
             } else {
@@ -637,8 +756,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 if (falta) {
                     entero = false
                     c.drawRect(a, papel)
-                    for (q in t.otras(i, w, noche, mira)) pega(c, q, w, h, px, arriba)
+                    for (q in t.otras(i, w, noche, mira, version(i))) pega(c, q, w, h, px, arriba)
                 }
+                trazos(c, i, mira, px, arriba, w, h, !falta)
                 for (k in antes until pide.size) t.toma(pide[k])?.let { pega(c, it, w, h, px, arriba) }
             }
             if (m != null && m.hay(i)) {
@@ -650,8 +770,26 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 c.restore()
             }
             if (i in marcadas) pintaCinta(c, px + w, arriba)
+            pluma?.let { l ->
+                aPantalla(i, mira, px, arriba, w)
+                c.save()
+                c.clipRect(px.toFloat(), arriba.toFloat(), (px + w).toFloat(), (arriba + h).toFloat())
+                l.pintaCampos(c, i, aqui)
+                l.pintaVivo(c, i, aqui)
+                c.restore()
+            }
             if (!ampliando) enlaces?.toma(i)
         }
+    }
+
+    /** Lo recién dibujado, hasta que salga en las teselas: va entre las de antes y las de ahora. */
+    private fun trazos(c: Canvas, i: Int, mira: Mira, px: Long, arriba: Long, w: Int, h: Int, todas: Boolean) {
+        val l = pluma?.takeIf { it.hay(i) } ?: return
+        aPantalla(i, mira, px, arriba, w)
+        c.save()
+        c.clipRect(px.toFloat(), arriba.toFloat(), (px + w).toFloat(), (arriba + h).toFloat())
+        l.pintaHechos(c, i, aqui, version(i), todas)
+        c.restore()
     }
 
     private val aqui = Matrix()
@@ -717,8 +855,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val cx = (x + width / 2.0 - plano!!.izquierda(i) * ancho) * f / t.lado - 0.5
         val cy = (y + height / 2.0 - plano!!.arriba(i) * ancho) * f / t.alto - 0.5
         val v = ArrayList<Clave>()
-        val mira = mira(i)
-        for (ty in 0..(altoDe(i, k) - 1) / t.alto) for (tx in 0..(k - 1) / t.lado) v.add(Clave(i, k, tx, ty, noche, mira))
+        val (mira, version) = mira(i) to version(i)
+        for (ty in 0..(altoDe(i, k) - 1) / t.alto) for (tx in 0..(k - 1) / t.lado) v.add(Clave(i, k, tx, ty, noche, mira, version))
         v.sortBy { abs(it.x - cx) * t.lado + abs(it.y - cy) * t.alto }
         pide.addAll(v)
     }
@@ -761,8 +899,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val y0 = ((-arriba - mas).coerceAtLeast(0) / alto).toInt()
         val y1 = ((height + mas - arriba).coerceAtMost(h) - 1) / alto
         if (x1 < 0 || y1 < 0) return
-        val mira = mira(i)
-        for (ty in y0..y1.toInt()) for (tx in x0..x1.toInt()) v.add(Clave(i, k, tx, ty, noche, mira))
+        val (mira, version) = mira(i) to version(i)
+        for (ty in y0..y1.toInt()) for (tx in x0..x1.toInt()) v.add(Clave(i, k, tx, ty, noche, mira, version))
     }
 
     /** Pone una tesela de la página que ocupa [w]×[h] en ([px], [py]), estirada si es de otro tamaño. */
@@ -1198,11 +1336,21 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 suelta()
                 return true
             }
+            if (pluma?.elegida != null) {
+                pluma?.suelta()
+                return true
+            }
+            val u = pluma?.util ?: Util.NADA
+            if (u == Util.NOTA || u == Util.MANO || u == Util.CERTIFICADO) {
+                paginaEn(e.x, e.y)?.let { alPoner?.invoke(u, it, enPuntos(it, e.x, e.y)) }
+                return true
+            }
+            if (toca(e.x, e.y, false)) return true
             val d = enlace(e.x, e.y)
             if (d != null) {
                 playSoundEffect(SoundEffectConstants.CLICK)
                 alSeguir?.invoke(d)
-            } else performClick()
+            } else if (!toca(e.x, e.y, true)) performClick()
             return true
         }
 
@@ -1230,7 +1378,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (plano == null) return false
         tocando = e.actionMasked != MotionEvent.ACTION_UP && e.actionMasked != MotionEvent.ACTION_CANCEL
-        if (marcas?.toca(e) == true || tocaAsa(e)) return true
+        if (marcas?.toca(e) == true || tocaAsa(e) || pluma?.toca(e) == true) return true
         dedos.onTouchEvent(e)
         gestos.onTouchEvent(e)
         if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {

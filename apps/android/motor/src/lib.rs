@@ -2,6 +2,7 @@
 //! directamente en la memoria del bitmap, sin copias.
 #![cfg(target_os = "android")]
 #![allow(clippy::missing_safety_doc)]
+mod encima;
 mod jni;
 
 use folium_core::freno::{self, Contador};

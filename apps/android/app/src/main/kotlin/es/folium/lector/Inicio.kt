@@ -99,12 +99,20 @@ class Inicio : Activity() {
     override fun onActivityResult(cual: Int, como: Int, i: Intent?) {
         val u = i?.data
         if (cual == 1 && como == RESULT_OK && u != null) {
-            try {
-                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-                // se abre igual, pero no saldrá en la lista
+            // para escribir también, si la aplicación que lo tiene deja: así se pueden guardar los cambios ahí mismo
+            for (m in intArrayOf(ESCRIBIR or Intent.FLAG_GRANT_READ_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+                try {
+                    contentResolver.takePersistableUriPermission(u, m)
+                    break
+                } catch (_: SecurityException) {
+                    // se abre igual, pero no saldrá en la lista
+                }
             }
-            startActivity(Intent(Intent.ACTION_VIEW, u, this, Lector::class.java).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            startActivity(Intent(Intent.ACTION_VIEW, u, this, Lector::class.java).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or (i.flags and ESCRIBIR)))
         }
+    }
+
+    private companion object {
+        const val ESCRIBIR = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     }
 }
