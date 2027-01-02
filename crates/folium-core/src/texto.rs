@@ -529,6 +529,61 @@ impl Texto {
         let t = &self.tramos[l.tramo as usize];
         Some(t.punto(if es_rtl(l.c) == fin { l.x0 } else { l.x1 } as f64, t.baja))
     }
+    /// Lo que hay escrito dentro de esos cuadriláteros, como los que da `cajas`.
+    pub fn bajo(&self, trozos: &[[f32; 8]]) -> String {
+        let dentro = |q: &[f32; 8], p: [f32; 2]| {
+            let v = q.as_chunks::<2>().0;
+            let lado = |i: usize| (v[(i + 1) % 4][0] - v[i][0]) * (p[1] - v[i][1]) - (v[(i + 1) % 4][1] - v[i][1]) * (p[0] - v[i][0]);
+            (0..4).all(|i| lado(i) >= 0.0) || (0..4).all(|i| lado(i) <= 0.0)
+        };
+        let mut r = String::new();
+        let mut antes = None;
+        for (i, l) in self.letras.iter().enumerate().filter(|l| l.1.c != '\n') {
+            let t = &self.tramos[l.tramo as usize];
+            let p = t.punto((l.x0 + l.x1) as f64 / 2.0, (t.sube + t.baja) / 2.0);
+            if trozos.iter().any(|q| dentro(q, p)) {
+                // lo que no iba seguido se separa
+                if antes.is_some_and(|a| a + 1 != i) && !r.ends_with(' ') {
+                    r.push(' ');
+                }
+                r.push(l.c);
+                antes = Some(i);
+            }
+        }
+        r
+    }
+    /// La frase en la que están las letras de `a` a `b`, en un renglón: lo de antes, ellas y lo de después.
+    pub fn frase(&self, a: usize, b: usize) -> [String; 3] {
+        /// Lo que se lee de más a cada lado.
+        const ANTES: usize = 40;
+        const DESPUES: usize = 80;
+        let n = self.letras.len();
+        let (a, b) = (a.min(n), b.clamp(a.min(n), n));
+        let corte = |k: &usize| self.letras[*k].c.is_whitespace();
+        let (mut de, mut hasta) = (a.saturating_sub(ANTES), (b + DESPUES).min(n));
+        // sin partir palabras
+        if de > 0 {
+            de = (de..a).find(corte).map_or(de, |k| k + 1);
+        }
+        if hasta < n {
+            hasta = (b..hasta).rev().find(corte).unwrap_or(hasta);
+        }
+        // con el punto de la de antes empieza otra
+        let punto = |k: &usize| matches!(self.letras[*k].c, '.' | '?' | '!') && self.letras.get(k + 1).is_some_and(|l| l.c.is_whitespace());
+        de = (de..a).rev().find(punto).map_or(de, |k| k + 1);
+        let seguido = |de: usize, a: usize| {
+            let mut r = String::new();
+            for l in &self.letras[de..a.max(de)] {
+                if !l.c.is_whitespace() {
+                    r.push(l.c);
+                } else if !r.ends_with(' ') {
+                    r.push(' ');
+                }
+            }
+            r
+        };
+        [seguido(de, a).trim_start().into(), seguido(a, b), seguido(b, hasta).trim_end().into()]
+    }
     /// Dónde está `aguja`: desde y hasta qué letra, cada vez.
     pub fn busca(&self, aguja: &Aguja) -> Vec<(u32, u32)> {
         let mut r = vec![];

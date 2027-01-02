@@ -10,6 +10,7 @@ use folium_core::indice::Entrada;
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod encima;
+mod figuras;
 mod letras;
 mod pinta;
 mod saltos;
@@ -73,6 +74,7 @@ pub struct Vista {
     adelante: Vec<(usize, f64)>,
     trazos: Vec<encima::Trazo>,
     dibujo: Option<encima::Dibujo>,
+    figura: Option<encima::Figura>,
     /// Lo elegido para moverlo: en qué página y qué ocupa.
     pub marco: Option<(usize, [f32; 4])>,
     /// Si se señalan los campos que se pueden rellenar.
@@ -108,7 +110,7 @@ impl Vista {
         let a = avisa.clone();
         let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || a()));
         let lector = Lector::nuevo(libro.clone(), avisa.clone());
-        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false, trazos: vec![], dibujo: None, marco: None, campos: true }
+        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false, trazos: vec![], dibujo: None, figura: None, marco: None, campos: true }
     }
 
     /// ¿Queda algo por dibujar?
@@ -294,6 +296,26 @@ impl Vista {
     pub fn marca(&self) -> (usize, f64) {
         let c = self.ancla(HUECO * self.escala);
         (c.0, self.sin_recorte(c.0, c.1.clamp(0.0, 1.0)))
+    }
+    /// Si se ha ampliado a mano, cuánto, y qué parte de lo ancho de la página queda en medio: con `marca`, para volver al mismo sitio.
+    pub fn zoom(&self) -> Option<(f64, f64)> {
+        let i = self.marca().0;
+        let medio = (self.x + self.w as f64 / 2.0) / self.escala - self.plano.esquina(i).0;
+        (self.ajuste == Ajuste::Libre).then(|| (self.escala / self.normal, medio / self.plano.medidas(i).0))
+    }
+    /// Vuelve a donde dijeron `marca` y `zoom`.
+    pub fn vuelve_a(&mut self, i: usize, f: f64, zoom: Option<(f64, f64)>) {
+        let i = i.min(self.paginas() - 1);
+        if let Some((z, _)) = zoom.filter(|z| z.0.is_finite() && z.1.is_finite()) {
+            let l = self.tope_escala();
+            self.ajuste = Ajuste::Libre;
+            self.escala = (z * self.normal).clamp(l.0, l.1);
+        }
+        self.ve_a_punto(i, f);
+        if let Some((_, lado)) = zoom.filter(|z| z.1.is_finite()) {
+            self.x = (self.plano.esquina(i).0 + lado * self.plano.medidas(i).0) * self.escala - self.w as f64 / 2.0;
+            self.acota();
+        }
     }
     /// De la parte de lo que se ve de una página, a la de la página con sus márgenes.
     fn sin_recorte(&self, i: usize, f: f64) -> f64 {

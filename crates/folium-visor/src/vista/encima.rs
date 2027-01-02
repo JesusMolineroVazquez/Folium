@@ -19,13 +19,20 @@ pub(super) struct Dibujo {
     estilo: Estilo,
     version: u32,
 }
+/// La figura que se está haciendo. El último punto es el que se lleva con el ratón.
+pub(super) struct Figura {
+    pub pagina: usize,
+    pub clase: Clase,
+    pub puntos: Vec<Punto>,
+    pub estilo: Estilo,
+}
 fn iguales(a: &Estilo, b: &Estilo) -> bool {
     (a.color, a.rotulador) == (b.color, b.rotulador) && a.grosor == b.grosor
 }
 
 impl Vista {
     /// Un punto de la ventana, en los de una página que puede no ser la que hay debajo.
-    fn punto_en(&self, i: usize, x: f64, y: f64) -> Punto {
+    pub(super) fn punto_en(&self, i: usize, x: f64, y: f64) -> Punto {
         let e = self.plano.esquina(i);
         let m = self.libro.medidas(i);
         let (x, y) = self.mira(i).de(m, (self.x + x) / self.escala - e.0, (self.y + y) / self.escala - e.1);
@@ -52,7 +59,7 @@ impl Vista {
         self.visibles().iter().find(|(_, px, py, w, h)| x >= *px as f64 && y >= *py as f64 && x < (*px + *w as i64) as f64 && y < (*py + *h as i64) as f64).map(|q| q.0)
     }
     /// Lo que mide un píxel de la ventana del 100 %, en puntos de página.
-    fn holgura(&self, pixeles: f64) -> f32 {
+    pub(super) fn holgura(&self, pixeles: f64) -> f32 {
         (pixeles * self.normal / self.escala) as f32
     }
 
@@ -162,7 +169,7 @@ impl Vista {
     pub fn deja_trazo(&mut self) {
         self.trazos.retain(|t| t.desde.is_some());
     }
-    /// Borra el trazo o el subrayado que pasa por ahí.
+    /// Borra el trazo, el subrayado o la figura que pasa por ahí.
     pub fn borra_en(&mut self, x: f64, y: f64) -> bool {
         let Some(i) = self.pagina_en(x, y) else { return false };
         let (p, k) = (self.punto_en(i, x, y), self.holgura(6.0));
@@ -172,7 +179,9 @@ impl Vista {
         let trazo = self.libro.cambia(|d| anota::borra_trazo(d, i, p[0], p[1], k)).is_some();
         trazo || {
             let e = self.libro.encima(i);
-            let a = e.notas.iter().rev().find(|a| !a.fija && matches!(a.clase, Clase::Resaltado | Clase::Subrayado | Clase::Tachado) && a.toca(p[0], p[1], 0.0));
+            // las notas y las firmas se quitan una a una, que cuestan más de hacer
+            let fina = |c: Clase| matches!(c, Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area);
+            let a = e.notas.iter().rev().find(|a| !a.fija && !matches!(a.clase, Clase::Nota | Clase::Firma | Clase::Dibujo | Clase::Otra) && a.toca(p[0], p[1], if fina(a.clase) { k } else { 0.0 }));
             a.is_some_and(|a| self.libro.cambia(|d| anota::quita(d, i, a.id)).is_some())
         }
     }
@@ -197,6 +206,7 @@ impl Vista {
         let v = if atras { self.libro.deshace() } else { self.libro.rehace() };
         let Some(v) = v else { return false };
         self.trazos.clear();
+        self.figura = None;
         self.marco = None;
         if let Some(i) = v.first().filter(|i| **i < self.paginas()) {
             if self.visibles().iter().all(|q| q.0 != *i) {
@@ -225,6 +235,11 @@ impl Vista {
         self.trazos.retain(|t| t.desde.is_none_or(|d| ven_el(t.pagina) && faltan.contains(&t.pagina) && libro.version(t.pagina) >= d));
         for t in &self.trazos {
             self.traza(sal, t);
+        }
+        if let Some(f) = self.figura.as_ref().filter(|f| ven_el(f.pagina)) {
+            for puntos in anota::lineas(f.clase, &f.puntos, f.estilo.grosor) {
+                self.traza(sal, &Trazo { pagina: f.pagina, puntos, estilo: f.estilo.clone(), desde: None });
+            }
         }
         if let Some((i, c)) = self.marco {
             let c = self.en_ventana(i, c);

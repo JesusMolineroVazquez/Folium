@@ -1,11 +1,12 @@
 //! Un documento abierto, para usarlo desde varios hilos.
+use folium_core::anota::Escala;
 use folium_core::doc::Doc;
 pub use folium_core::doc::Fallo;
 use folium_core::indice::{self, Enlace, Entrada};
 use crate::mira::Mira;
 use folium_core::hoja::{con_pila, medidas, medidas_todas, Formato, Hoja, M};
 use folium_core::texto::Texto;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +25,8 @@ pub struct Libro {
     pub(crate) encima: Mutex<VecDeque<(usize, Arc<crate::encima::Encima>)>>,
     pub(crate) versiones: Mutex<crate::encima::Versiones>,
     pub(crate) disco: Mutex<crate::guardar::Disco>,
+    /// La escala que se ha dicho para medir en cada página.
+    pub(crate) escalas: Mutex<HashMap<usize, Escala>>,
 }
 
 /// Un sitio entre dos letras del documento: la página y cuántas letras quedan antes.
@@ -53,7 +56,7 @@ impl Libro {
         if paginas == 0 {
             return Err(Fallo::Otro("el documento no tiene páginas".into()));
         }
-        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default(), enlaces: Default::default(), encima: Default::default(), versiones: Default::default(), disco: Default::default() })
+        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default(), enlaces: Default::default(), encima: Default::default(), versiones: Default::default(), disco: Default::default(), escalas: Default::default() })
     }
     pub fn paginas(&self) -> usize {
         self.paginas
@@ -102,7 +105,8 @@ impl Libro {
         }
         h
     }
-    /// Olvida cómo se ve una página que ha cambiado; sin decir cuál, todas. Ni sus letras ni sus enlaces cambian nunca.
+    /// Olvida cómo se ve una página que ha cambiado; sin decir cuál, todas. Los enlaces no cambian nunca, y las
+    /// letras solo con las capas.
     pub(crate) fn olvida(&self, i: Option<usize>) {
         let otra = |j: usize| i.is_some_and(|i| i != j);
         self.hojas.lock().unwrap().retain(|h| otra(h.0));

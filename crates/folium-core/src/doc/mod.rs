@@ -63,6 +63,8 @@ pub struct Doc {
     pub(crate) cachés: crate::cache::Caches,
     /// Lo que se ha cambiado y aún no está en el fichero.
     pub(crate) cambios: crate::escribe::Cambios,
+    /// Las capas que se han encendido o apagado, y cómo están.
+    pub(crate) a_mano: RwLock<HashMap<u32, bool>>,
 }
 
 thread_local! {
@@ -96,6 +98,7 @@ impl Doc {
             nombres: Default::default(),
             cachés: Default::default(),
             cambios: Default::default(),
+            a_mano: Default::default(),
         };
         let mut bien = false;
         if let Some(t) = doc.leer_xref() {

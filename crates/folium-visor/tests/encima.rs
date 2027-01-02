@@ -1,8 +1,9 @@
 //! Marcar, dibujar, rellenar y guardar, en un documento hecho aquí mismo.
-use folium_core::anota::{Clase, Estilo};
+use folium_core::anota::{self, Clase, Escala, Estilo};
 use folium_core::formulario::Valor;
 use folium_visor::guardar::Pega;
 use folium_visor::libro::Libro;
+use folium_visor::notas::Notas;
 use folium_visor::vista::Vista;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -145,4 +146,69 @@ fn guardar() {
     for f in [f, g] {
         let _ = std::fs::remove_file(f);
     }
+}
+
+/// Una figura se ve mientras se hace, igual cuando ya está puesta, y la goma se la lleva.
+#[test]
+fn figuras_y_medidas() {
+    let f = fichero("figuras");
+    let mut v = vista(&f);
+    let antes = pinta(&mut v);
+    let en = |b: &[u32], x: usize, y: usize| b[y * 318 + x];
+    assert!(v.empieza_figura(50.0, 130.0, Clase::Recuadro, &lapiz()));
+    v.sigue_figura(150.0, 200.0, false);
+    let mut b = vec![0; 318 * 300];
+    v.pinta(&mut b);
+    assert_eq!((en(&b, 100, 130), en(&b, 50, 160)), (0xFFFF0000, 0xFFFF0000));
+    assert!(v.pon_figura(None).is_some() && v.figura().is_none());
+    v.pinta(&mut b);
+    assert_eq!(en(&b, 100, 130), 0xFFFF0000);
+    assert_eq!(en(&pinta(&mut v), 100, 130), 0xFFFF0000);
+    assert!(!v.borra_en(100.0, 160.0) && v.borra_en(100.0, 131.0));
+    assert!(pinta(&mut v) == antes);
+    // sin escala no se mide; con ella, lo casi derecho se pone derecho
+    let (i, p) = (0, [41.0, 130.0]);
+    assert!(v.libro.escala_en(i, p).is_none());
+    assert!(v.empieza_figura(50.0, 130.0, Clase::Distancia, &lapiz()));
+    v.sigue_figura(150.0, 131.0, false);
+    let (_, _, q) = v.figura().unwrap();
+    assert_eq!(q[0][1], q[1][1]);
+    let e = Escala::de_cota(v.libro.doc(), i, q[0], q[1], "4 m").unwrap();
+    v.libro.pon_escala(i, e.clone());
+    assert_eq!(v.libro.escala_en(i, p), Some(e.clone()));
+    let (i, id) = v.pon_figura(Some(&e)).unwrap();
+    assert_eq!(v.nota(i, id).unwrap().texto, "4,00 m");
+    // un área se cierra volviendo al primer punto
+    assert!(v.empieza_figura(50.0, 50.0, Clase::Area, &lapiz()));
+    for (x, y, sigue) in [(150.0, 50.0, true), (150.0, 100.0, true), (52.0, 51.0, false)] {
+        v.sigue_figura(x, y, false);
+        assert_eq!(v.fija_punto(), sigue);
+    }
+    assert_eq!(v.figura().unwrap().2.len(), 3);
+    let (i, id) = v.pon_figura(Some(&e)).unwrap();
+    assert!(v.nota(i, id).unwrap().texto.starts_with("4,0"), "{:?}", v.nota(i, id));
+    let _ = std::fs::remove_file(&f);
+}
+#[test]
+fn lista_de_notas() {
+    let f = fichero("lista");
+    let v = vista(&f);
+    let l = v.libro.clone();
+    let q = l.texto(0).cajas(0, 4);
+    l.cambia(|d| anota::sobre_texto(d, 0, Clase::Resaltado, &q, "", &lapiz())).unwrap();
+    l.cambia(|d| anota::pon_nota(d, 1, 50.0, 50.0, "mira esto", &lapiz())).unwrap();
+    let n = Notas::nuevas(l.clone(), Arc::new(|| {}));
+    while !n.fin() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let dice = |n: &Notas| n.filas().iter().map(|f| (f.pagina, f.clase, f.texto.clone())).collect::<Vec<_>>();
+    assert_eq!(dice(&n), [(0, Clase::Resaltado, "Hola".to_string()), (1, Clase::Nota, "mira esto".into())]);
+    assert!(!n.al_dia());
+    l.cambia(|d| anota::pon_texto(d, 1, 50.0, 20.0, "Ana", &lapiz())).unwrap();
+    assert!(n.al_dia());
+    assert_eq!(dice(&n)[1..], [(1, Clase::Letrero, "Ana".to_string()), (1, Clase::Nota, "mira esto".into())]);
+    l.deshace();
+    l.deshace();
+    assert!(n.al_dia() && n.filas().len() == 1);
+    let _ = std::fs::remove_file(&f);
 }

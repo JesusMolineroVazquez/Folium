@@ -22,7 +22,7 @@ mod obj;
 
 // lo que se usa para pintar
 mod cache;
-mod capas;
+pub mod capas;
 mod color;
 mod font;
 mod function;

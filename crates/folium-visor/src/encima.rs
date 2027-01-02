@@ -1,6 +1,7 @@
 //! Lo que se pone encima de las páginas: se cambia el documento y se olvida lo que se hubiera leído de lo que cambia.
 use crate::libro::{a_salvo, Libro};
-use folium_core::anota::{anotaciones, Anotacion, Hecho};
+use folium_core::anota::{anotaciones, Anotacion, Escala, Hecho, Punto};
+use folium_core::capas::{self, Capa};
 use folium_core::doc::Doc;
 use folium_core::escribe::TODAS;
 use folium_core::firma;
@@ -77,6 +78,33 @@ impl Libro {
     }
     pub fn rehace(&self) -> Option<Vec<usize>> {
         self.pasa(|d| d.rehace())
+    }
+    /// A qué escala está lo que hay en ese punto: la que se haya dicho, la que traiga la página o la de lo último que se midió en ella.
+    pub fn escala_en(&self, i: usize, p: Punto) -> Option<Escala> {
+        let dicha = self.escalas.lock().unwrap().get(&i).cloned();
+        dicha.or_else(|| a_salvo(|| Escala::de_pagina(&self.doc, i, Some(p))).flatten())
+    }
+    pub fn pon_escala(&self, i: usize, e: Escala) {
+        self.escalas.lock().unwrap().insert(i, e);
+    }
+    /// Las capas que se pueden encender y apagar.
+    pub fn capas(&self) -> Vec<Capa> {
+        a_salvo(|| capas::capas(&self.doc)).unwrap_or_default()
+    }
+    /// Enciende o apaga una. Falso si no se puede.
+    pub fn pon_capa(&self, id: u32, puesta: bool) -> bool {
+        let si = a_salvo(|| capas::pon_capa(&self.doc, id, puesta)).unwrap_or(false);
+        if si {
+            // lo escrito en una capa apagada ni se busca ni se copia
+            self.cambian(&[TODAS]);
+            self.aligera();
+        }
+        si
+    }
+    /// Las páginas que han cambiado una a una desde que se abrió, y cuántas veces lo han hecho todas.
+    pub(crate) fn cambiadas(&self) -> (HashMap<usize, u32>, u32) {
+        let v = self.versiones.lock().unwrap();
+        (v.una.clone(), v.todas)
     }
     /// Recupera los cambios que no se llegaron a guardar.
     pub fn aplica(&self, borrador: &[u8]) -> bool {
