@@ -51,6 +51,11 @@ impl Libro {
     pub fn sin_guardar(&self) -> bool {
         self.doc.sin_guardar()
     }
+    /// Un resumen del fichero como está ahora en el disco: el que se abrió, o con lo que ya se le ha guardado. Sirve para saber, al abrir
+    /// otro, si unos cambios a medias son suyos.
+    pub fn huella(&self) -> String {
+        self.doc.huella(&self.disco.lock().unwrap_or_else(|e| e.into_inner()).cola)
+    }
     /// Lo que hay que escribir detrás del fichero que se abrió, para hacer una copia con los cambios.
     fn cola(&self, al_menos: usize) -> Result<Vec<u8>, Pega> {
         a_salvo(|| con_pila(|| self.doc.cola(al_menos))).ok_or(Pega::Motor)

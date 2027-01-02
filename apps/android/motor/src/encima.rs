@@ -202,7 +202,7 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_guardado(_: Env, _: Ob
 /// Qué documento es, para saber de cuál son unos cambios a medias.
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_huella(e: Env, _: Obj, libro: i64) -> Obj {
-    texto(e, &el(libro).doc().huella())
+    texto(e, &el(libro).huella())
 }
 /// Los cambios, para no perderlos si Android cierra la aplicación.
 #[no_mangle]

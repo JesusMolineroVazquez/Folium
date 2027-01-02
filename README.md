@@ -1,6 +1,7 @@
 # Folium
 
-Lector de PDF para Windows y Android con motor propio, escrito en Rust y sin dependencias.
+Lector de PDF para Windows y Android con motor propio, escrito en Rust y sin dependencias. También subraya, dibuja, pone notas, rellena
+formularios, firma con certificado y comprueba firmas, sin tocar lo que el documento ya traía.
 
 - **`crates/folium-core`**: el motor. Lee el documento y dibuja cualquier trozo de una página a cualquier tamaño.
 - **`crates/folium-visor`**: lo común a los lectores: dónde cae cada página, las teselas que se dibujan en segundo plano,

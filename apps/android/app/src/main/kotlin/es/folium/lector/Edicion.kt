@@ -470,6 +470,9 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         }) { r ->
             if (r == Pega.NO) {
                 aparta()
+                // el fichero ya es otro, y lo que se cambie desde ahora es de este
+                suyo = borrador(d)
+                a.portada(u, d, true)
                 di(R.string.guardado)
                 alDia()
                 luego?.invoke()
@@ -591,6 +594,8 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     private var suyo: File? = null
     private val borradores get() = File(a.filesDir, "borradores")
 
+    private fun borrador(d: Documento) = d.con { String(Motor.huella(it)) }?.let { File(borradores.apply { mkdirs() }, it) }
+
     private fun aparta() {
         suyo?.delete()
     }
@@ -620,8 +625,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         alDia()
         thread {
             val firmado = (d.con { Motor.permiso(it) } ?: -1) >= 0
-            val h = d.con { String(Motor.huella(it)) } ?: return@thread
-            val f = File(borradores.apply { mkdirs() }, h)
+            val f = borrador(d) ?: return@thread
             borradores.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > GUARDA) it.delete() }
             val b = try {
                 f.readBytes()

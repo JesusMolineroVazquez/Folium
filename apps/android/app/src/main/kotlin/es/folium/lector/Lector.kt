@@ -395,10 +395,15 @@ class Lector : Activity() {
                 }
             }
         }
+        portada(u, d, false)
+    }
+
+    /** La que se ve en la lista. Tras guardar hay que hacerla [otra] vez. */
+    fun portada(u: Uri, d: Documento, otra: Boolean) {
         val donde = recientes.portada(u)
         // lo que se guarda con contraseña no se deja a la vista
         if (conClave) donde.delete()
-        else if (!donde.exists()) vista.luego { l, s -> portada(l, s, d.primera, donde) }
+        else if (otra || !donde.exists()) vista.luego { l, s -> portada(l, s, d.primera, donde) }
     }
 
     /** Falso si no ha dado tiempo a dibujarla. */

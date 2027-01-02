@@ -97,11 +97,13 @@ impl Doc {
     pub fn bytes(&self) -> &[u8] {
         self.original()
     }
-    /// Un resumen del fichero abierto, para saber si otro es el mismo.
-    pub fn huella(&self) -> String {
+    /// Un resumen del fichero abierto, con esa cola si ya se ha escrito detrás, para saber si otro es el mismo.
+    pub fn huella(&self, cola: &[u8]) -> String {
+        const M: usize = 4096;
         let d = self.original();
-        let n = d.len();
-        let m = [&n.to_le_bytes()[..], &d[..n.min(4096)], &d[n - n.min(4096)..]].concat();
+        let fin = [&d[d.len().saturating_sub(M)..], cola].concat();
+        let ini: Vec<u8> = d.iter().chain(cola).take(M).copied().collect();
+        let m = [&(d.len() + cola.len()).to_le_bytes()[..], &ini, &fin[fin.len().saturating_sub(M)..]].concat();
         md5(&m).iter().map(|b| format!("{b:02x}")).collect()
     }
     /// Lo que hay que escribir detrás de los `largo` bytes del fichero original para guardar los cambios. Si antes ya se había escrito

@@ -109,6 +109,15 @@ fn guardar() {
     assert!(uno.starts_with(&original));
     assert_eq!(Libro::abrir(&f, "").unwrap().encima(0).campos[0].valor, "Ana");
 
+    // lo que se cambia después de guardar se recupera sobre el fichero ya guardado
+    l.rellena(c.id, &Valor::Texto("Ana María"));
+    let (huella, borrador) = (l.huella(), l.doc().borrador());
+    let otro = Libro::abrir(&f, "").unwrap();
+    assert_eq!(otro.huella(), huella);
+    assert!(otro.aplica(&borrador) && otro.sin_guardar());
+    assert_eq!(otro.encima(0).campos[0].valor, "Ana María");
+    l.deshace().unwrap();
+
     // se puede deshacer después de guardar, y volver a guardar: no quedan restos
     l.deshace().unwrap();
     assert!(l.sin_guardar());
