@@ -74,17 +74,6 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     /** Se está ampliando: hasta que acabe se estira lo que haya. */
     private var ampliando = false
-
-    /** Los anchos de página que se estaban viendo al empezar a ampliar, el último el de ahora, y por qué fotograma se iba. */
-    private val antes = ArrayList<Int>()
-    private var desde = 0L
-
-    /** En el último fotograma sin ampliar estaba todo dibujado a su tamaño. */
-    private var acabado = false
-
-    /** Se acaba de ampliar y aún no se ha enseñado nada a este tamaño: si lo que hay debajo se ve bien, sale todo a la vez. */
-    private var aguarda = false
-    private var guardado = false
     private var ajustado = true
     private var pendiente: Marca? = null
 
@@ -193,9 +182,6 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         encimas = null
         llevando = false
         asoma.salta(0.0)
-        antes.clear()
-        acabado = false
-        aguarda = false
         doc = null
         plano = null
         marcadas = emptySet()
@@ -696,7 +682,6 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         marcas?.empieza()
         entero = true
         nitido = true
-        guardado = false
         val primera = if (forma.deUna) fila else p.filaEn(y / ancho)
         var f = primera
         if (forma.deUna) {
@@ -724,10 +709,6 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             if (recortes != 0L) miraMargenes(p.deFila(primera).first, p.deFila(f - 1).last)
         }
         t.pide(pide, vistas, w, base) { altoDe(it.pagina, it.ancho) }
-        if (!ampliando) {
-            acabado = entero
-            if (entero) aguarda = false
-        }
         if (trabajando == nitido) {
             trabajando = !nitido
             alTrabajar?.invoke(trabajando)
@@ -759,35 +740,26 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             a.set(px.toFloat(), arriba.toFloat(), (px + w).toFloat(), (arriba + h).toFloat())
             if (ampliando) {
                 c.drawRect(a, papel)
-                // lo que se acabe mientras tanto no se enseña hasta soltar, que si no cambia a saltos; salvo si falta algo
-                val v = t.de(i, mira)
-                var capas = capas(i, v.filter { it.hecha <= desde }, w, h, px, arriba)
-                if (capas.none { it.entera }) capas = capas(i, v, w, h, px, arriba)
-                debajo(c, capas, w, h, px, arriba)
+                val v = t.otras(i, 0, noche, mira, 0)
+                for (q in v) pega(c, q, w, h, px, arriba)
                 trazos(c, i, mira, px, arriba, w, h, false)
-                // si se aleja aparecen páginas nuevas, o trozos: se dibujan a su tamaño normal, que siempre viene bien
-                if (capas.none { it.entera }) ventana(i, ajuste.toInt(), h.toLong(), w, px, arriba, 0, pide)
+                // si se aleja aparecen páginas nuevas: se dibujan a su tamaño normal, que siempre viene bien
+                if (v.isEmpty()) ventana(i, ajuste.toInt(), h.toLong(), w, px, arriba, 0, pide)
             } else {
-                val primera = pide.size
+                val antes = pide.size
                 ventana(i, w, h.toLong(), w, px, arriba, 0, pide)
                 var falta = false
-                var guarda = false
-                for (k in primera until pide.size) if (t.toma(pide[k]) == null) {
+                for (k in antes until pide.size) if (t.toma(pide[k]) == null) {
                     falta = true
                     if (nitido && !cubierta(t, pide[k])) nitido = false
                 }
                 if (falta) {
                     entero = false
                     c.drawRect(a, papel)
-                    val version = version(i)
-                    val v = t.de(i, mira).filter { it.clave.ancho != w || it.clave.noche != noche || it.clave.version != version }
-                    val capas = capas(i, v, w, h, px, arriba)
-                    debajo(c, capas, w, h, px, arriba)
-                    guarda = aguarda && capas.any { it.entera && it.ancho >= w * BASTA }
-                    if (guarda) guardado = true
+                    for (q in t.otras(i, w, noche, mira, version(i))) pega(c, q, w, h, px, arriba)
                 }
                 trazos(c, i, mira, px, arriba, w, h, !falta)
-                if (!guarda) for (k in primera until pide.size) t.toma(pide[k])?.let { pega(c, it, w, h, px, arriba) }
+                for (k in antes until pide.size) t.toma(pide[k])?.let { pega(c, it, w, h, px, arriba) }
             }
             if (m != null && m.hay(i)) {
                 aPantalla(i, mira, px, arriba, w)
@@ -808,22 +780,6 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             }
             if (!ampliando) enlaces?.toma(i)
         }
-    }
-
-    /** Reparte por tamaños esas teselas de la página [i], y mira cuáles tapan todo lo que se ve de ella. */
-    private fun capas(i: Int, v: List<Tesela>, w: Int, h: Int, px: Long, arriba: Long): List<Capa> =
-        v.groupBy { it.clave.ancho to 2 * it.clave.version + if (it.clave.noche == noche) 1 else 0 }.map { (k, q) ->
-            val (ancho, rango) = k
-            val hay = q.mapTo(HashSet()) { it.clave.x to it.clave.y }
-            val hacen = ArrayList<Clave>()
-            ventana(i, ancho, h.toLong(), w, px, arriba, 0, hacen)
-            Capa(ancho, rango, hacen.all { (it.x to it.y) in hay }, antes.indexOf(ancho), q)
-        }
-
-    /** Pone lo mejor que haya de otros tamaños. */
-    private fun debajo(c: Canvas, v: List<Capa>, w: Int, h: Int, px: Long, arriba: Long) {
-        val t = teselas ?: return
-        for ((capa, opaca) in Capas.elige(v, w)) for (q in t.usa(capa.teselas)) pega(c, q, w, h, px, arriba, opaca)
     }
 
     /** Lo recién dibujado, hasta que salga en las teselas: va entre las de antes y las de ahora. */
@@ -944,17 +900,15 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val y1 = ((height + mas - arriba).coerceAtMost(h) - 1) / alto
         if (x1 < 0 || y1 < 0) return
         val (mira, version) = mira(i) to version(i)
-        // a otro tamaño el redondeo puede pasarse de la última
-        val ux = minOf(x1.toInt(), (k - 1) / t.lado)
-        val uy = minOf(y1.toInt(), (altoDe(i, k) - 1) / t.alto)
-        for (ty in y0..uy) for (tx in x0..ux) v.add(Clave(i, k, tx, ty, noche, mira, version))
+        for (ty in y0..y1.toInt()) for (tx in x0..x1.toInt()) v.add(Clave(i, k, tx, ty, noche, mira, version))
     }
 
     /** Pone una tesela de la página que ocupa [w]×[h] en ([px], [py]), estirada si es de otro tamaño. */
     @Suppress("DEPRECATION")
-    private fun pega(c: Canvas, q: Tesela, w: Int, h: Int, px: Long, py: Long, opaca: Float = 1f) {
+    private fun pega(c: Canvas, q: Tesela, w: Int, h: Int, px: Long, py: Long) {
         val t = teselas ?: return
         val k = q.clave
+        de.set(0, 0, q.w, q.h)
         val x0 = k.x.toLong() * t.lado
         val y0 = k.y.toLong() * t.alto
         if (k.ancho == w) {
@@ -970,19 +924,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         if (c.quickReject(a, Canvas.EdgeType.BW)) return
         // recién cambiado el papel, mientras no está la buena se le cambia a la que hay
         pincel.colorFilter = if (k.noche == noche) null else if (noche) NOCHE else DIA
-        val menores = q.menores
-        val (n, debajo, encima) = Capas.niveles(k.ancho.toDouble() / w, menores.size, opaca)
-        nivel(c, q, menores, n, debajo)
-        if (encima > 0f) nivel(c, q, menores, n - 1, encima)
-        pincel.alpha = 255
-    }
-
-    /** La tesela, o una de sus reducidas, donde diga [a]. */
-    private fun nivel(c: Canvas, q: Tesela, menores: List<Bitmap>, n: Int, opaca: Float) {
-        val m = if (n == 0) q.mapa else menores[n - 1]
-        if (n == 0) de.set(0, 0, q.w, q.h) else de.set(0, 0, m.width, m.height)
-        pincel.alpha = (opaca * 255).roundToInt()
-        c.drawBitmap(m, de, a, pincel)
+        c.drawBitmap(q.mapa, de, a, pincel)
     }
 
     // ---- moverse ----
@@ -1294,23 +1236,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         postInvalidateOnAnimation()
     }
 
-    private fun empiezaAAmpliar() {
-        if (ampliando) return
-        ampliando = true
-        // si lo de antes no llegó a acabarse, también se estaba viendo; y si no se ha enseñado, no
-        if (acabado) antes.clear()
-        if (!guardado) {
-            val w = ancho.roundToInt()
-            antes.remove(w)
-            antes.add(w)
-        }
-        acabado = false
-        desde = teselas?.ahora ?: 0
-    }
-
     private fun acabaDeAmpliar() {
         ampliando = false
-        aguarda = true
         if (BuildConfig.MIDE) teselas?.let { crono.empieza(it) }
         // el tamaño de las teselas es entero; con el mismo redondeo casan las páginas
         val (min, _) = limites()
@@ -1328,7 +1255,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         zoomX = cx
         zoomY = cy
         zoom.salta(ln(ancho))
-        empiezaAAmpliar()
+        ampliando = true
         zoom.ve(ln(w)) { acabaDeAmpliar() }
     }
 
@@ -1339,7 +1266,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             zoom.para()
             quieto()
             gesto = Gesto.MUEVE
-            empiezaAAmpliar()
+            ampliando = true
             fx = d.focusX
             fy = d.focusY
             parent?.requestDisallowInterceptTouchEvent(true)
@@ -1529,9 +1456,6 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         private const val PAPEL = 0xFFFFFFFF.toInt()
         private const val PAPEL_NOCHE = 0xFF141414.toInt()
         private const val CINTA = 0xFFC8322B.toInt()
-
-        /** Con la mitad de detalle se ve bastante bien como para esperar a que esté todo. */
-        private const val BASTA = 0.5
 
         /** Lo que se ve del asa, sin escalar. */
         private const val ANCHO_ASA = 28f

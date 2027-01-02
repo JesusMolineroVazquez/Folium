@@ -1,9 +1,6 @@
 package es.folium.lector
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Rect
 import android.os.Process
 import android.os.SystemClock
 import kotlin.concurrent.thread
@@ -19,20 +16,13 @@ data class Mini(val pagina: Int, val ancho: Int, val alto: Int, val noche: Boole
 class Tesela(val clave: Clave, val mapa: Bitmap, val w: Int, val h: Int) {
     /** El último fotograma en que se ha visto. */
     var visto = 0L
-
-    /** El fotograma en que se acabó. */
-    var hecha = 0L
-
-    /** Lo mismo a la mitad y a la cuarta parte, para encogerla sin que se pierdan líneas. Están un poco después que la tesela. */
-    @Volatile
-    var menores: List<Bitmap> = emptyList()
 }
 
 /**
  * Dibuja teselas en su propio hilo, primero las que se ven, y las guarda. El motor escribe en la memoria de cada bitmap y la tarjeta
  * gráfica la lee de ahí; los bitmaps que ya no hacen falta se vuelven a usar.
  *
- * [tope] son los bytes que pueden ocupar, sin contar las reducidas, que añaden como mucho un tercio; [avisa] se llama desde el hilo de trabajo cada vez que acaba una, y [hayMini], cada vez que
+ * [tope] son los bytes que pueden ocupar; [avisa] se llama desde el hilo de trabajo cada vez que acaba una, y [hayMini], cada vez que
  * acaba una página en pequeño.
  */
 class Teselas(
@@ -150,14 +140,14 @@ class Teselas(
 
     fun hay(k: Clave) = synchronized(cerrojo) { hechas.containsKey(k) }
 
-    /** Por qué fotograma va. */
-    val ahora get() = synchronized(cerrojo) { fotograma }
-
-    /** Todas las teselas que hay de una página mirada así, a cualquier tamaño. Antes de pintarlas hay que pasarlas por [usa]. */
-    fun de(pagina: Int, mira: Mira): List<Tesela> = synchronized(cerrojo) { hechas.values.filter { it.clave.pagina == pagina && it.clave.mira == mira } }
-
-    /** Las que siguen estando, que ya no se tocan mientras se pintan. */
-    fun usa(v: List<Tesela>) = synchronized(cerrojo) { v.filter { hechas[it.clave] === it }.onEach { it.visto = fotograma } }
+    /**
+     * Las teselas de una página que no son de ese ancho, de ese papel o de como está ahora, para enseñar algo mientras se dibuja la
+     * buena: las de antes de cambiarla debajo, luego de menor a mayor, y a igual tamaño encima las del papel que toca. Solo las que se miran igual.
+     */
+    fun otras(pagina: Int, ancho: Int, noche: Boolean, mira: Mira, version: Int): List<Tesela> = synchronized(cerrojo) {
+        hechas.values.filter { it.clave.pagina == pagina && (it.clave.ancho != ancho || it.clave.noche != noche || it.clave.version != version) && it.clave.mira == mira }
+            .onEach { it.visto = fotograma }.sortedWith(compareBy({ it.clave.version }, { it.clave.ancho }, { it.clave.noche == noche }))
+    }
 
     /** Ya no se ve: se para lo que se esté haciendo y solo se guarda lo último que se ha visto. */
     fun descansa() = synchronized(cerrojo) {
@@ -273,7 +263,6 @@ class Teselas(
             if (m == null) Thread.sleep(200)
             // que la tarjeta gráfica la vaya cogiendo ya, y no al pintar
             if (bien) m!!.prepareToDraw()
-            var nueva: Tesela? = null
             synchronized(cerrojo) {
                 haciendo = null
                 if (bien) {
@@ -283,43 +272,13 @@ class Teselas(
                     cuenta++
                     suma += ms
                     peor = maxOf(peor, ms)
-                    nueva = Tesela(c, m!!, w, h).also {
-                        it.visto = fotograma - 4
-                        it.hecha = fotograma
-                    }
-                    hechas[c] = nueva
+                    hechas[c] = Tesela(c, m!!, w, h).also { it.visto = fotograma - 4 }
                 } else if (m != null) {
                     if (m.width == lado && m.height == alto) libres.add(m) else bytes -= m.allocationByteCount
                 }
             }
             avisa()
-            // su bitmap solo se vuelve a usar desde este hilo
-            nueva?.let { it.menores = reduce(it) }
         }
-    }
-
-    private val suave = Paint(Paint.FILTER_BITMAP_FLAG)
-
-    private fun reduce(t: Tesela): List<Bitmap> {
-        val v = ArrayList<Bitmap>()
-        var (b, w, h) = Triple(t.mapa, t.w, t.h)
-        try {
-            while (v.size < 2 && w > 1 && h > 1) {
-                val (mw, mh) = (w + 1) / 2 to (h + 1) / 2
-                val m = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888)
-                // justo a la mitad, cada píxel es la media de cuatro
-                Canvas(m).drawBitmap(b, Rect(0, 0, w, h), Rect(0, 0, mw, mh), suave)
-                m.setHasAlpha(false)
-                m.prepareToDraw()
-                v.add(m)
-                b = m
-                w = mw
-                h = mh
-            }
-        } catch (e: OutOfMemoryError) {
-            // se encoge la que haya
-        }
-        return v
     }
 
     private fun hazMini(k: Mini) {
