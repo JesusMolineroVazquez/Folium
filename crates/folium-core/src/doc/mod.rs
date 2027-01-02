@@ -454,6 +454,10 @@ impl Doc {
     pub fn aligera(&self) {
         self.cachés.imagenes.lock().unwrap().clear();
     }
+    /// ¿Está cifrado? Con contraseña o sin ella.
+    pub fn esta_cifrado(&self) -> bool {
+        self.crypt.is_some()
+    }
     /// El sitio que tiene ese nombre, o nada.
     pub(crate) fn nombre(&self, n: &[u8]) -> Obj {
         self.nombres.get_or_init(|| crate::indice::nombres(self)).get(n).map(|o| self.resolve(o)).unwrap_or_default()

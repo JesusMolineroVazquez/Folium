@@ -5,7 +5,7 @@ use super::*;
 type Cifra<'a> = Option<(&'a Crypt, (u32, u16))>;
 
 /// Escribe un objeto. Con cifrado, los textos van cifrados con la clave del objeto en que están.
-pub(super) fn escribe(s: &mut Vec<u8>, o: &Obj, c: Cifra) {
+pub(crate) fn escribe(s: &mut Vec<u8>, o: &Obj, c: Cifra) {
     match o {
         Obj::Null => s.extend_from_slice(b"null"),
         Obj::Bool(b) => s.extend_from_slice(if *b { b"true" } else { b"false" }),

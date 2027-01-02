@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 mod cola;
+pub(crate) use cola::escribe as en_bytes;
 
 /// Cuando no se sabe qué páginas cambian, todas.
 pub const TODAS: usize = usize::MAX;

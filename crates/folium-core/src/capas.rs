@@ -24,11 +24,11 @@ pub struct Capa {
     pub fija: bool,
 }
 
-fn refs(o: &Obj) -> Vec<u32> {
+pub(crate) fn refs(o: &Obj) -> Vec<u32> {
     o.as_array().map(|a| a.iter().filter_map(|x| if let Obj::Ref(n, _) = x { Some(*n) } else { None }).collect()).unwrap_or_default()
 }
 /// Las que apaga el documento, sin contar lo que se haya tocado luego.
-fn apagadas(doc: &Doc, p: &Dict) -> HashSet<u32> {
+pub(crate) fn apagadas(doc: &Doc, p: &Dict) -> HashSet<u32> {
     let mut off = HashSet::new();
     let d = doc.at(p, "D");
     let vacio = Arc::new(Dict::new());

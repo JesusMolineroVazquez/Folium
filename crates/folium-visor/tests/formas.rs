@@ -169,7 +169,7 @@ fn volver_ampliado() {
     let mut v = vista();
     assert!(v.zoom().is_none());
     v.ve_a_punto(3, 0.3);
-    v.amplia(5.0, 300.0, 200.0);
+    v.amplia(5.0, 150.0, 200.0);
     let (m, z) = (v.marca(), v.zoom());
     let b = pinta(&mut v);
     let mut o = vista();
