@@ -1,25 +1,8 @@
 //! Hacer flechas, recuadros, nubes y medidas con el ratón.
 use super::encima::{Figura, Trazo};
 use super::*;
+use crate::encima::endereza;
 use folium_core::anota::{self, Clase, Escala, Estilo, Punto};
-
-/// Lo que se puede torcer un lado, en grados, para que se ponga derecho solo al medir.
-const TORCIDO: f32 = 1.5;
-
-/// Lleva `b` a la horizontal, la vertical o la diagonal de `a` que tenga más cerca; si no se pide, solo a las dos primeras y si ya casi
-/// está en ellas.
-fn endereza(a: Punto, b: Punto, pedido: bool) -> Punto {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let g = dy.atan2(dx).to_degrees();
-    let paso = if pedido { 45.0 } else { 90.0 };
-    let r = (g / paso).round() * paso;
-    if !pedido && (g - r).abs() > TORCIDO {
-        return b;
-    }
-    let (s, c) = r.to_radians().sin_cos();
-    let l = dx * c + dy * s;
-    [a[0] + l * c, a[1] + l * s]
-}
 
 impl Vista {
     /// Empieza una figura ahí. Falso si no es en una página.
@@ -51,7 +34,7 @@ impl Vista {
         let Some(f) = &mut self.figura else { return false };
         let n = f.puntos.len();
         let (p, junto) = (f.puntos[n - 1], |a: Punto, b: Punto| (a[0] - b[0]).hypot(a[1] - b[1]) < cerca);
-        if n > 2 && (junto(p, f.puntos[0]) || junto(p, f.puntos[n - 2])) {
+        if n > 3 && (junto(p, f.puntos[0]) || junto(p, f.puntos[n - 2])) {
             f.puntos.pop();
             return false;
         }

@@ -18,6 +18,9 @@ object Motor {
     external fun abre(fd: Int, clave: ByteArray?): Long
     external fun cierra(libro: Long)
 
+    /** El mismo documento otra vez: hay que cerrarlo tantas veces como se haya abierto o pedido así. */
+    external fun comparte(libro: Long): Long
+
     /** Suelta lo que solo se guarda para ir más deprisa. */
     external fun aligera(libro: Long)
     external fun paginas(libro: Long): Int
@@ -103,6 +106,9 @@ object Motor {
     /** Las de una página: desde y hasta qué letra va cada una. */
     external fun halladas(busqueda: Long, pagina: Int): IntArray
 
+    /** Las que caben en una lista, con su frase; las entiende [Hallazgo.lee]. */
+    external fun resultados(busqueda: Long): ByteArray
+
     // ---- cambiar el documento: lo que no dice que tarda se puede llamar desde la interfaz ----
 
     /** Cuántas veces ha cambiado una página desde que se abrió. */
@@ -128,6 +134,34 @@ object Motor {
     /** Pone la firma a mano: los puntos van de 0 a 1, todos seguidos, y [largos] dice cuántos tiene cada trazo. */
     external fun ponMano(libro: Long, pagina: Int, puntos: FloatArray, largos: IntArray, caja: FloatArray, tinta: Int, grosor: Float): Long
 
+    /** Le cambia el color a algo ya puesto. */
+    external fun pinta(libro: Long, pagina: Int, id: Long, tinta: Int): Long
+
+    /** La primera letra de un texto que no se puede escribir en la página, o cero. */
+    external fun sinLetra(que: ByteArray): Int
+
+    /** Escribe algo que empieza en ese punto. [letra] es lo que mide, en puntos. */
+    external fun ponTexto(libro: Long, pagina: Int, x: Float, y: Float, que: ByteArray, tinta: Int, letra: Float): Long
+
+    /**
+     * Las líneas de una figura a medio hacer, de la clase [que] de [Nota]: de cada una, cuántos puntos tiene, y luego los puntos. Aquí y en
+     * lo que sigue, [puntos] son las dos puntas o las esquinas.
+     */
+    external fun lineas(que: Int, puntos: FloatArray, grosor: Float): FloatArray
+
+    /** El segundo punto, en horizontal o en vertical con el primero si ya casi lo estaba. */
+    external fun endereza(ax: Float, ay: Float, bx: Float, by: Float): FloatArray
+
+    /** Deja puesta una figura o una medida, que necesita una escala. */
+    external fun figura(libro: Long, pagina: Int, que: Int, puntos: FloatArray, tinta: Int, grosor: Float): Long
+
+    /** Lo que mide, para decirlo mientras se hace; vacío si faltan puntos o no hay escala. */
+    external fun medido(libro: Long, pagina: Int, que: Int, puntos: FloatArray): ByteArray
+    external fun hayEscala(libro: Long, pagina: Int, x: Float, y: Float): Boolean
+
+    /** Pone la escala de una página con lo que de verdad mide una línea: «5,20 m», «340 cm» o «1:100». Falso si no se entiende. */
+    external fun ponEscala(libro: Long, pagina: Int, linea: FloatArray, dice: ByteArray): Boolean
+
     /** Rellena un campo con una de las tres cosas; las otras, nulas o -1. */
     external fun rellena(libro: Long, campo: Int, que: ByteArray?, puesto: Int, elegidas: IntArray?): Boolean
     external fun deshace(libro: Long, atras: Boolean): Boolean
@@ -149,6 +183,37 @@ object Motor {
     external fun huella(libro: Long): ByteArray
     external fun borrador(libro: Long): ByteArray
     external fun aplica(libro: Long, borrador: ByteArray): Boolean
+
+    // ---- listas ----
+
+    /** Las capas del documento; las entiende [Capa.lee]. */
+    external fun capas(libro: Long): ByteArray
+    external fun ponCapa(libro: Long, capa: Int, puesta: Boolean): Boolean
+
+    /** Empieza a leer en segundo plano todo lo que hay puesto en el documento, así que no tarda; se devuelve con [sueltaNotas]. */
+    external fun notas(libro: Long): Long
+    external fun sueltaNotas(notas: Long)
+    external fun estanNotas(notas: Long): Boolean
+
+    /** Lo leído hasta ahora; lo entiende [Puesta.lee]. Puede tardar si ha cambiado mucho. */
+    external fun filasNotas(notas: Long): ByteArray
+
+    // ---- documentos nuevos ----
+
+    /** Un documento de una página que es esa foto en JPEG, o [NO_VALE]. Se cierra como los demás. */
+    external fun deFoto(jpeg: ByteArray): Long
+
+    /**
+     * Escribe en [fd], que está vacío, un documento con esas páginas: de qué documento es cada una, cuál es y cuántos cuartos de vuelta se
+     * le dan. Da lo mismo que [guarda]. Puede tardar; [senal] lo deja a medias.
+     */
+    external fun monta(libros: LongArray, paginas: IntArray, giros: IntArray, fd: Int, senal: Long): Int
+
+    /** Cuántas páginas lleva escritas [monta]. */
+    external fun vanPaginas(): Int
+
+    /** Lo que no pasa al documento nuevo: 1 si son las firmas digitales, más 2 si es la contraseña. */
+    external fun sePierde(libros: LongArray): Int
 
     // ---- firmas con certificado ----
 

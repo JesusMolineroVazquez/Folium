@@ -35,6 +35,9 @@ class Documento private constructor(private val libro: Long, val paginas: Int, v
         thread { suelta() }
     }
 
+    /** El mismo, que sigue abierto aunque este se cierre. Nulo si ya lo está. */
+    fun otro(): Documento? = con { Documento(Motor.comparte(it), paginas, primera) }
+
     class PideClave : Exception()
     class NoVale : Exception()
 
@@ -45,5 +48,8 @@ class Documento private constructor(private val libro: Long, val paginas: Int, v
             if (l == Motor.NO_VALE) throw NoVale()
             return Documento(l, Motor.paginas(l), Motor.medida(l, 0))
         }
+
+        /** Una foto en JPEG, que es un documento de una página. Nulo si no se entiende. */
+        fun deFoto(jpeg: ByteArray): Documento? = Motor.deFoto(jpeg).takeIf { it != Motor.NO_VALE }?.let { Documento(it, 1, Motor.medida(it, 0)) }
     }
 }

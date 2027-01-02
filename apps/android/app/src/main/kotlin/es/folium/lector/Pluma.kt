@@ -14,17 +14,38 @@ import android.view.ViewConfiguration
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/** Lo que se hace al tocar el documento. */
-enum class Util { NADA, LAPIZ, ROTULADOR, GOMA, NOTA, MANO, CERTIFICADO }
+/** Lo que se hace al tocar el documento. De las figuras y las medidas, [figura] es la clase de [Nota] que sale. */
+enum class Util(val figura: Int = -1) {
+    NADA, LAPIZ, ROTULADOR, GOMA, NOTA, MANO, CERTIFICADO, TEXTO, FLECHA(Nota.FLECHA), RECUADRO(Nota.RECUADRO), NUBE(Nota.NUBE),
+    DISTANCIA(Nota.DISTANCIA), AREA(Nota.AREA),
+
+    /** Una línea sobre una cota que se conoce, para saber a qué escala está el plano. */
+    ESCALA(Nota.DISTANCIA);
+
+    val mide get() = this == DISTANCIA || this == AREA || this == ESCALA
+
+    /** Se hace tocando un sitio, y no dibujando. */
+    val pone get() = this == NOTA || this == MANO || this == CERTIFICADO || this == TEXTO
+    val conTinta get() = this == LAPIZ || this == ROTULADOR || this == TEXTO || figura >= 0
+}
 
 /** De qué color y cómo de grueso va cada cosa. Se recuerda de un documento a otro. */
 class Tintas(c: Context) {
     private val ajustes = c.getSharedPreferences("folium", Context.MODE_PRIVATE)
-    private val v = ajustes.getString("tintas", "")!!.split(' ').mapNotNull { it.toIntOrNull() }.takeIf { it.size == 4 } ?: listOf(1, 0, 1, 1)
-    private val color = intArrayOf(v[0].coerceIn(0, 4), v[1].coerceIn(0, 4))
-    private val grueso = intArrayOf(v[2].coerceIn(0, 2), v[3].coerceIn(0, 2))
+    private val color = intArrayOf(1, 0, 0, 2)
+    private val grueso = intArrayOf(1, 1, 1, 1)
 
-    fun cual(u: Util) = if (u == Util.LAPIZ) 0 else 1
+    init {
+        // cuando solo había lápiz y rotulador eran cuatro números
+        val v = ajustes.getString("tintas", "")!!.split(' ').mapNotNull { it.toIntOrNull() }
+        val n = v.size / 2
+        if (n == 2 || n == color.size) for (i in 0 until n) {
+            color[i] = v[i].coerceIn(0, 4)
+            grueso[i] = v[n + i].coerceIn(0, 2)
+        }
+    }
+
+    fun cual(u: Util) = if (u == Util.LAPIZ) 0 else if (u == Util.TEXTO) 2 else if (u.figura >= 0) 3 else 1
     fun puesto(u: Util) = color[cual(u)] to grueso[cual(u)]
     fun tinta(u: Util) = COLORES[cual(u)][color[cual(u)]]
     fun grosor(u: Util) = GRUESOS[cual(u)][grueso[cual(u)]]
@@ -35,27 +56,33 @@ class Tintas(c: Context) {
     }
 
     companion object {
-        /** Los del lápiz y los del rotulador, que también son los de resaltar. */
-        val COLORES = arrayOf(
-            intArrayOf(0x202020, 0x1F4FC8, 0xD02020, 0x12803C, 0xE07000),
-            intArrayOf(0xFFE03D, 0x9BE87A, 0x8FD3FF, 0xFFA8D2, 0xFFBE66),
-        )
-        val GRUESOS = arrayOf(floatArrayOf(1.2f, 2.4f, 5f), floatArrayOf(8f, 14f, 22f))
+        private val TINTAS = intArrayOf(0x202020, 0x1F4FC8, 0xD02020, 0x12803C, 0xE07000)
+
+        /** Los del lápiz, los del rotulador, que también son los de resaltar, los de escribir y los de las figuras. */
+        val COLORES = arrayOf(TINTAS, intArrayOf(0xFFE03D, 0x9BE87A, 0x8FD3FF, 0xFFA8D2, 0xFFBE66), TINTAS, TINTAS)
+
+        /** Lo que mide la línea o, al escribir, la letra en un folio. */
+        val GRUESOS = arrayOf(floatArrayOf(1.2f, 2.4f, 5f), floatArrayOf(8f, 14f, 22f), floatArrayOf(9f, 12f, 18f), floatArrayOf(1.2f, 2.4f, 5f))
+
+        /** La letra de una medida, en la pantalla y sin escalar. */
+        val MEDIDAS = floatArrayOf(11f, 14f, 20f)
     }
 }
 
 /** Dibujar con el dedo o con un lápiz, borrar, y coger lo que ya está puesto para moverlo. Solo para el hilo de la interfaz. */
 class Pluma(private val vista: VistaPdf, private val doc: Documento, private val encimas: Encimas) {
     val tintas = Tintas(vista.context)
+    val figuras = Figuras(vista, doc, tintas)
     private val densidad = vista.resources.displayMetrics.density
 
     var util = Util.NADA
         set(v) {
             field = v
             deja()
+            figuras.deja()
             suelta()
         }
-    private val dibuja get() = util == Util.LAPIZ || util == Util.ROTULADOR || util == Util.GOMA
+    private val dibuja get() = util == Util.LAPIZ || util == Util.ROTULADOR || util == Util.GOMA || util.figura >= 0
 
     /** Un trazo que aún no sale en las teselas: el que se está haciendo, o uno hecho en la versión [desde] de su página. */
     private class Trazo(val pagina: Int, val tinta: Int, val grosor: Float, val rotulador: Boolean) {
@@ -109,7 +136,10 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
         if (e.pointerCount > 1) {
             val (x, y) = centro(e)
             if (dosDedos && e.actionMasked == MotionEvent.ACTION_MOVE) vista.arrastra(fx - x, fy - y)
-            if (!dosDedos) deja()
+            if (!dosDedos) {
+                deja()
+                figuras.deshazToque()
+            }
             dosDedos = true
             // al levantar uno el centro salta: se empieza a contar otra vez
             fx = x
@@ -128,7 +158,10 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
                 sigue(e.x, e.y)
             }
             MotionEvent.ACTION_UP -> acaba()
-            MotionEvent.ACTION_CANCEL -> deja()
+            MotionEvent.ACTION_CANCEL -> {
+                deja()
+                figuras.deshazToque()
+            }
         }
         return true
     }
@@ -140,6 +173,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
     }
 
     private fun empieza(x: Float, y: Float) {
+        if (util.figura >= 0) return figuras.empieza(util, x, y)
         val i = vista.paginaEn(x, y) ?: return
         vivo = Trazo(i, tintas.tinta(util), tintas.grosor(util), util == Util.ROTULADOR).also { it.pon(vista.enPuntos(i, x, y)) }
         vista.invalidate()
@@ -147,12 +181,24 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     private fun sigue(x: Float, y: Float) {
         if (borrando) return borra(x, y)
+        figuras.sigue(x, y)
         val t = vivo ?: return
         t.pon(vista.enPuntos(t.pagina, x, y))
         vista.invalidate()
     }
 
+    /** Una figura ya está en el documento: se sigue viendo mientras sale en las teselas. */
+    fun puesta(f: Figuras.Hecha) {
+        val desde = version(f.pagina)
+        for (l in f.lineas()) trazos.add(Trazo(f.pagina, f.tinta, f.grosor, false).also { t ->
+            for (k in l.indices step 2) t.pon(floatArrayOf(l[k], l[k + 1]))
+            t.desde = desde
+        })
+        figuras.deja()
+    }
+
     private fun acaba() {
+        figuras.acaba()?.let { vista.alHacer?.invoke(it) }
         val t = vivo ?: return
         vivo = null
         val i = t.pagina
@@ -230,7 +276,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
                 if (!n.suelta) return false
                 val m = marco() ?: return false
                 val k = 22 * densidad
-                esquina = hypot(e.x - m.right, e.y - m.bottom) < k
+                esquina = n.elastica && hypot(e.x - m.right, e.y - m.bottom) < k
                 if (!esquina && !(e.x > m.left - k / 2 && e.x < m.right + k / 2 && e.y > m.top - k / 2 && e.y < m.bottom + k / 2)) return false
                 llevando = true
                 movido = false
@@ -296,15 +342,17 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     fun hay(i: Int) = vivo?.pagina == i || trazos.any { it.pagina == i }
 
-    private fun pinta(c: Canvas, t: Trazo, m: Matrix) {
+    private fun pinta(c: Canvas, t: Trazo, m: Matrix) = pinta(c, t.senda, m, t.tinta, t.grosor, t.rotulador)
+
+    private fun pinta(c: Canvas, senda: Path, m: Matrix, tinta: Int, grosor: Float, rotulador: Boolean) {
         c.save()
         c.concat(m)
         // de noche el motor le da la vuelta a la claridad; aquí basta con que se vea
-        pincel.color = 0xFF000000.toInt() or if (vista.noche && !t.rotulador) deNoche(t.tinta) else t.tinta
-        pincel.strokeWidth = t.grosor
-        pincel.xfermode = if (t.rotulador) PorterDuffXfermode(if (vista.noche) PorterDuff.Mode.LIGHTEN else PorterDuff.Mode.MULTIPLY) else null
-        if (t.rotulador && vista.noche) pincel.alpha = 90
-        c.drawPath(t.senda, pincel)
+        pincel.color = 0xFF000000.toInt() or if (vista.noche && !rotulador) deNoche(tinta) else tinta
+        pincel.strokeWidth = grosor
+        pincel.xfermode = if (rotulador) PorterDuffXfermode(if (vista.noche) PorterDuff.Mode.LIGHTEN else PorterDuff.Mode.MULTIPLY) else null
+        if (rotulador && vista.noche) pincel.alpha = 90
+        c.drawPath(senda, pincel)
         c.restore()
     }
 
@@ -322,6 +370,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     fun pintaVivo(c: Canvas, i: Int, m: Matrix) {
         vivo?.takeIf { it.pagina == i }?.let { pinta(c, it, m) }
+        figuras.senda(i)?.let { pinta(c, it, m, figuras.viva!!.tinta, figuras.viva!!.grosor, false) }
     }
 
     /** Señala lo que se puede rellenar. */
@@ -338,6 +387,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
     }
 
     fun pintaMarco(c: Canvas) {
+        figuras.pinta(c)
         val (_, n) = elegida ?: return
         r.set(marco() ?: return)
         r.inset(-3 * densidad, -3 * densidad)
@@ -345,7 +395,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
         pincel.color = vista.context.getColor(if (vista.noche) R.color.tirador_noche else R.color.tirador)
         pincel.strokeWidth = 2 * densidad
         c.drawRoundRect(r, 3 * densidad, 3 * densidad, pincel)
-        if (!n.suelta) return
+        if (!n.elastica) return
         relleno.style = Paint.Style.FILL
         relleno.color = pincel.color
         c.drawCircle(r.right, r.bottom, 8 * densidad, relleno)
@@ -355,6 +405,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
     fun olvida() {
         trazos.clear()
         dibujo = null
+        figuras.deja()
         suelta()
     }
 }

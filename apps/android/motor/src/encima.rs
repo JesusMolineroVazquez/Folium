@@ -12,21 +12,26 @@ use std::os::fd::FromRawFd;
 use std::sync::Mutex;
 
 /// Un texto que puede llevar tabuladores y saltos de renglón, para que quepa en una columna de un renglón.
-fn plano(t: &str) -> String {
+pub fn plano(t: &str) -> String {
     t.replace('\\', "\\\\").replace('\t', "\\t").replace('\r', "").replace('\n', "\\n")
 }
-unsafe fn escrito(e: Env, t: Obj) -> String {
+pub unsafe fn escrito(e: Env, t: Obj) -> String {
     String::from_utf8_lossy(&bytes(e, t)).into_owned()
 }
-fn color(c: i32) -> [u8; 3] {
+pub fn color(c: i32) -> [u8; 3] {
     let [_, r, g, b] = c.to_be_bytes();
     [r, g, b]
 }
-fn clase(c: i32) -> Clase {
-    [Clase::Resaltado, Clase::Subrayado, Clase::Tachado, Clase::Nota, Clase::Dibujo, Clase::Firma].get(c.max(0) as usize).copied().unwrap_or(Clase::Otra)
+/// Las clases por el número que les da `Nota` en Kotlin.
+const CLASES: [Clase; 13] = {
+    use Clase::*;
+    [Resaltado, Subrayado, Tachado, Nota, Dibujo, Firma, Letrero, Flecha, Recuadro, Nube, Distancia, Area, Otra]
+};
+pub fn clase(c: i32) -> Clase {
+    CLASES.get(c.max(0) as usize).copied().unwrap_or(Clase::Otra)
 }
-fn numero(c: Clase) -> i32 {
-    (0..6).find(|i| clase(*i) == c).unwrap_or(6)
+pub fn numero(c: Clase) -> usize {
+    CLASES.iter().position(|x| *x == c).unwrap_or(CLASES.len() - 1)
 }
 /// De las coordenadas de todos los puntos, seguidas, y cuántos tiene cada trazo.
 fn trazos(puntos: &[f32], largos: &[i32]) -> Vec<Vec<Punto>> {
@@ -34,7 +39,7 @@ fn trazos(puntos: &[f32], largos: &[i32]) -> Vec<Vec<Punto>> {
     largos.iter().map(|n| v.by_ref().take((*n).max(0) as usize).collect::<Vec<_>>()).filter(|t| !t.is_empty()).collect()
 }
 /// Cambia algo y dice cuál es, o -1.
-unsafe fn cambia(libro: i64, f: impl FnOnce(&Doc) -> Option<Hecho> + Send) -> i64 {
+pub unsafe fn cambia(libro: i64, f: impl FnOnce(&Doc) -> Option<Hecho> + Send) -> i64 {
     el(libro).cambia(f).map_or(-1, |id| id as i64)
 }
 
@@ -101,19 +106,10 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_traza(e: Env, _: Obj, 
     let s = Estilo { color: color(tinta), grosor, rotulador: rotulador != 0, autor: String::new() };
     cambia(libro, |d| anota::dibuja(d, pagina as usize, &v, &s, (sigue >= 0).then_some(sigue as u64)))
 }
-/// Borra lo dibujado o lo marcado que haya en un punto.
+/// Borra el trazo, lo marcado, lo escrito o la figura que haya en un punto.
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_borra(_: Env, _: Obj, libro: i64, pagina: i32, x: f32, y: f32, holgura: f32) -> u8 {
-    let (l, i) = (el(libro), pagina.max(0) as usize);
-    if !l.encima(i).notas.iter().any(|a| !a.fija && a.toca(x, y, holgura)) {
-        return 0;
-    }
-    let bien = l.cambia(|d| anota::borra_trazo(d, i, x, y, holgura)).is_some() || {
-        let v = l.encima(i);
-        let a = v.notas.iter().rev().find(|a| !a.fija && matches!(a.clase, Clase::Resaltado | Clase::Subrayado | Clase::Tachado) && a.toca(x, y, 0.0));
-        a.is_some_and(|a| l.cambia(|d| anota::quita(d, i, a.id)).is_some())
-    };
-    bien as u8
+    el(libro).borra(pagina.max(0) as usize, [x, y], holgura) as u8
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_ponNota(e: Env, _: Obj, libro: i64, pagina: i32, x: f32, y: f32, que: Obj, tinta: i32) -> i64 {
@@ -173,7 +169,7 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_estado(_: Env, _: Obj,
 // ---- guardar ----
 
 /// 0 si ha ido bien, 1 si el fichero ya no es el mismo, 2 si no se puede escribir, 3 si el motor no ha sabido.
-fn como(r: Result<(), Pega>) -> i32 {
+pub fn como(r: Result<(), Pega>) -> i32 {
     match r {
         Ok(()) => 0,
         Err(Pega::Otro) => 1,

@@ -77,6 +77,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private var ampliando = false
     private var ajustado = true
     private var pendiente: Marca? = null
+    private var conLupa: Lupa? = null
 
     /** La página que se está viendo ha cambiado, o se está moviendo. */
     var alMover: ((pagina: Int, moviendose: Boolean) -> Unit)? = null
@@ -106,6 +107,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     var alCampo: ((Int, Campo) -> Unit)? = null
     var alNota: ((Int, Nota) -> Unit)? = null
     var alPoner: ((Util, Int, FloatArray) -> Unit)? = null
+
+    /** Se ha acabado de dibujar una figura o una medida, o hace falta saber antes la escala. */
+    var alHacer: ((Figuras.Hecha) -> Unit)? = null
+    var alFaltarEscala: (() -> Unit)? = null
 
     /** Se elige una anotación o se suelta, se está moviendo o se ha dejado en otro sitio. */
     var alElegir: ((Boolean) -> Unit)? = null
@@ -146,9 +151,12 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Por dónde va la lectura: la página y qué parte de ella hay arriba. */
     data class Marca(val pagina: Int, val parte: Float)
 
+    /** Lo que se ha ampliado, y qué parte de lo ancho de la página queda en medio. */
+    data class Lupa(val veces: Float, val medio: Float)
+
     // ---- el documento ----
 
-    fun pon(d: Documento, marca: Marca?, f: Forma) {
+    fun pon(d: Documento, marca: Marca?, lupa: Lupa?, f: Forma) {
         quita()
         forma = f
         doc = d
@@ -159,6 +167,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         recorta()
         reparte()
         pendiente = marca ?: Marca(0, 0f)
+        conLupa = lupa
         ajustado = true
         if (width > 0) coloca()
         requestFocus()
@@ -346,8 +355,12 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     fun encima(i: Int) = encimas?.ya(i)
 
-    /** Lo que mide de ancho la página [i], en puntos. */
+    /** Lo que mide de ancho la página [i], en puntos, y su lado más corto. */
     fun ancho(i: Int) = w(i)
+    fun lado(i: Int) = minOf(w(i), h(i))
+
+    /** Dónde acaban los mandos de arriba. */
+    val cima get() = margen.top + cabecera
 
     /** Un cuadro de [w]×[h] puntos con el centro en un punto de la página; si no cabe, más pequeño o más adentro. */
     fun cuadroEn(i: Int, p: FloatArray, w: Float, h: Float): FloatArray {
@@ -393,7 +406,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             return true
         }
         val n = doc?.con { Motor.notaEn(it, i, p[0], p[1], 8 * densidad / escala(i)) }?.takeIf { it >= 0 }?.let { e.nota(it) } ?: return false
-        if (hondo != (n.clase !in Nota.NOTA..Nota.FIRMA)) return false
+        if (hondo != (n.clase !in Nota.NOTA..Nota.AREA)) return false
         if (n.clase == Nota.NOTA) {
             playSoundEffect(SoundEffectConstants.CLICK)
             alNota?.invoke(i, n)
@@ -450,6 +463,23 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     /** Busca en todo el documento, empezando por la página [desde]. */
     fun busca(que: String, desde: Int) = marcas?.busca(que, desde)
     fun salta(adelante: Boolean) = marcas?.salta(adelante)
+    fun hallazgos() = marcas?.hallazgos().orEmpty()
+    fun ve(h: Hallazgo) = marcas?.ve(h)
+
+    /** Lo escrito ya no es lo mismo, porque se ha encendido o apagado una capa. */
+    fun relee() {
+        val d = doc ?: return
+        marcas?.cierra()
+        marcas = Marcas(this, d)
+        cambiada()
+    }
+
+    /** Lleva a algo que hay puesto en la página [i], y lo señala. */
+    fun ensena(i: Int, caja: FloatArray, id: Long) {
+        val w = w(i)
+        ensena(i, RectF(caja[0] / w, caja[1] / w, caja[2] / w, caja[3] / w))
+        encima(i)?.nota(id)?.let { pluma?.elige(i, it) }
+    }
 
     /** Mueve la página si hace falta para que se vea [r], que va en anchos de página. */
     fun ensena(i: Int, r: RectF) {
@@ -529,6 +559,14 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         if (forma.deUna && cabe(fila, ancho)) return Marca(i, 0f)
         val f = ((v - p.arriba(i)) / p.alto(i)).coerceIn(0.0, 1.0).toFloat()
         return Marca(i, mira(i).pasa(Mira(forma.giro), w(i), h(i), f))
+    }
+
+    /** Nada si se ve al tamaño de siempre. */
+    fun lupa(): Lupa? {
+        conLupa?.let { return it }
+        val p = plano ?: return null
+        if (ajustado || width == 0) return null
+        return Lupa((ancho / ajuste).toFloat(), ((x + width / 2.0) / ancho - p.izquierda(marca().pagina)).toFloat())
     }
 
     private fun ve(m: Marca) {
@@ -635,6 +673,12 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val m = pendiente ?: marca()
         pendiente = null
         ajusta(plano!!.fila(m.pagina.coerceIn(0, paginas - 1)))
+        val l = conLupa
+        conLupa = null
+        if (l != null) {
+            ajustado = false
+            ancho = (ajuste * l.veces.coerceIn(0.2f, 60f)).roundToInt().toDouble()
+        }
         // cada tesela, tan ancha como la página: así una pantalla son pocas y no hay costuras a los lados
         val lado = aLoAncho.toInt().coerceIn(256, 2560)
         val d = doc
@@ -645,6 +689,10 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             teselas = Teselas(d, lado, alto, tope, { post { alHaberMini?.invoke() } }) { postInvalidateOnAnimation() }
         }
         ve(m)
+        if (l != null) {
+            x = (plano!!.izquierda(m.pagina.coerceIn(0, paginas - 1)) + l.medio) * ancho - width / 2.0
+            acota()
+        }
         cambia(false)
     }
 
@@ -1356,12 +1404,13 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
                 suelta()
                 return true
             }
+            val u = pluma?.util ?: Util.NADA
             if (pluma?.elegida != null) {
                 pluma?.suelta()
-                return true
+                // escribiendo, el toque que suelta un texto es el que pone el siguiente
+                if (u != Util.TEXTO) return true
             }
-            val u = pluma?.util ?: Util.NADA
-            if (u == Util.NOTA || u == Util.MANO || u == Util.CERTIFICADO) {
+            if (u.pone) {
                 paginaEn(e.x, e.y)?.let { alPoner?.invoke(u, it, enPuntos(it, e.x, e.y)) }
                 return true
             }

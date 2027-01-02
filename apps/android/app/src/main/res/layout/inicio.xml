@@ -17,7 +17,7 @@
             android:orientation="vertical"
             android:paddingHorizontal="16dp"
             android:paddingTop="24dp"
-            android:paddingBottom="104dp"
+            android:paddingBottom="164dp"
             tools:ignore="UselessParent">
 
             <TextView
@@ -148,21 +148,48 @@
         </LinearLayout>
     </ScrollView>
 
-    <TextView
-        android:id="@+id/abrir"
+    <LinearLayout
+        android:id="@+id/botones"
         android:layout_width="wrap_content"
-        android:layout_height="64dp"
+        android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_margin="16dp"
-        android:background="@drawable/boton_abrir"
-        android:drawableStart="@drawable/documento"
-        android:drawablePadding="12dp"
-        android:drawableTint="@color/sobre_primario"
-        android:elevation="3dp"
-        android:fontFamily="sans-serif-medium"
-        android:gravity="center_vertical"
-        android:paddingHorizontal="24dp"
-        android:text="@string/abrir_pdf"
-        android:textColor="@color/sobre_primario"
-        android:textSize="16sp" />
+        android:clipToPadding="false"
+        android:gravity="end"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/crear"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/boton_crear"
+            android:drawableStart="@drawable/fotos"
+            android:drawablePadding="10dp"
+            android:drawableTint="@color/sobre_contenedor"
+            android:elevation="3dp"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="20dp"
+            android:text="@string/crear_pdf"
+            android:textColor="@color/sobre_contenedor"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/abrir"
+            android:layout_width="wrap_content"
+            android:layout_height="64dp"
+            android:background="@drawable/boton_abrir"
+            android:drawableStart="@drawable/documento"
+            android:drawablePadding="12dp"
+            android:drawableTint="@color/sobre_primario"
+            android:elevation="3dp"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="24dp"
+            android:text="@string/abrir_pdf"
+            android:textColor="@color/sobre_primario"
+            android:textSize="16sp" />
+    </LinearLayout>
 </FrameLayout>

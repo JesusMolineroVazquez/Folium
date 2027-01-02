@@ -12,6 +12,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -30,17 +31,27 @@ class Inicio : Activity() {
         setContentView(R.layout.inicio)
         Barras.claras(window, !resources.getBoolean(R.bool.oscuro))
         val lista = findViewById<View>(R.id.lista)
-        val abrir = findViewById<View>(R.id.abrir)
+        val botones = findViewById<View>(R.id.botones)
         val (l, r, t, b) = intArrayOf(lista.paddingLeft, lista.paddingRight, lista.paddingTop, lista.paddingBottom)
-        val m = (abrir.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
+        val m = (botones.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
         Barras.alCambiar(findViewById(R.id.raiz)) { q, _ ->
             lista.setPadding(l + q.left, t + q.top, r + q.right, b + q.bottom)
-            abrir.layoutParams = (abrir.layoutParams as ViewGroup.MarginLayoutParams).apply {
+            botones.layoutParams = (botones.layoutParams as ViewGroup.MarginLayoutParams).apply {
                 bottomMargin = m + q.bottom
                 rightMargin = m + q.right
             }
         }
-        abrir.setOnClickListener { elige() }
+        findViewById<View>(R.id.abrir).setOnClickListener { elige() }
+        findViewById<View>(R.id.crear).setOnClickListener {
+            PopupMenu(this, it).apply {
+                menu.add(0, 1, 0, R.string.con_fotos)
+                menu.add(0, 2, 0, R.string.con_pdf)
+                setOnMenuItemClickListener { q ->
+                    Paginas.nuevo(this@Inicio, q.itemId == 1)
+                    true
+                }
+            }.show()
+        }
     }
 
     override fun onResume() {
@@ -77,7 +88,7 @@ class Inicio : Activity() {
             q.setOnLongClickListener {
                 recientes.olvida(u.uri)
                 rellena()
-                Toast.makeText(this, R.string.quitado, Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, if (u.origen != null) R.string.quitado_copia else R.string.quitado, Toast.LENGTH_SHORT).show()
                 true
             }
         }
@@ -100,14 +111,7 @@ class Inicio : Activity() {
         val u = i?.data
         if (cual == 1 && como == RESULT_OK && u != null) {
             // para escribir también, si la aplicación que lo tiene deja: así se pueden guardar los cambios ahí mismo
-            for (m in intArrayOf(ESCRIBIR or Intent.FLAG_GRANT_READ_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
-                try {
-                    contentResolver.takePersistableUriPermission(u, m)
-                    break
-                } catch (_: SecurityException) {
-                    // se abre igual, pero no saldrá en la lista
-                }
-            }
+            Ficheros.recuerda(this, u)
             startActivity(Intent(Intent.ACTION_VIEW, u, this, Lector::class.java).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or (i.flags and ESCRIBIR)))
         }
     }

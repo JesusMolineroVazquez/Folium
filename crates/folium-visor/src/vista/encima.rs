@@ -173,17 +173,7 @@ impl Vista {
     pub fn borra_en(&mut self, x: f64, y: f64) -> bool {
         let Some(i) = self.pagina_en(x, y) else { return false };
         let (p, k) = (self.punto_en(i, x, y), self.holgura(6.0));
-        if !self.libro.encima(i).notas.iter().any(|a| !a.fija && a.toca(p[0], p[1], k)) {
-            return false;
-        }
-        let trazo = self.libro.cambia(|d| anota::borra_trazo(d, i, p[0], p[1], k)).is_some();
-        trazo || {
-            let e = self.libro.encima(i);
-            // las notas y las firmas se quitan una a una, que cuestan más de hacer
-            let fina = |c: Clase| matches!(c, Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area);
-            let a = e.notas.iter().rev().find(|a| !a.fija && !matches!(a.clase, Clase::Nota | Clase::Firma | Clase::Dibujo | Clase::Otra) && a.toca(p[0], p[1], if fina(a.clase) { k } else { 0.0 }));
-            a.is_some_and(|a| self.libro.cambia(|d| anota::quita(d, i, a.id)).is_some())
-        }
+        self.libro.borra(i, p, k)
     }
     /// Pone una nota ahí, y dice en qué página y cuál es.
     pub fn pon_nota(&mut self, x: f64, y: f64, texto: &str, e: &Estilo) -> Option<(usize, u64)> {
