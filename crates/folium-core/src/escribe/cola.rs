@@ -93,6 +93,10 @@ impl Doc {
     pub fn largo(&self) -> usize {
         self.original().len()
     }
+    /// El fichero tal como se abrió, sin los cambios.
+    pub fn bytes(&self) -> &[u8] {
+        self.original()
+    }
     /// Un resumen del fichero abierto, para saber si otro es el mismo.
     pub fn huella(&self) -> String {
         let d = self.original();

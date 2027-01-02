@@ -9,6 +9,7 @@ use crate::taller::Taller;
 use folium_core::indice::Entrada;
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod encima;
 mod letras;
 mod pinta;
 mod saltos;
@@ -70,6 +71,12 @@ pub struct Vista {
     /// Por dónde se iba antes de cada salto, y lo que se ha deshecho.
     atras: Vec<(usize, f64)>,
     adelante: Vec<(usize, f64)>,
+    trazos: Vec<encima::Trazo>,
+    dibujo: Option<encima::Dibujo>,
+    /// Lo elegido para moverlo: en qué página y qué ocupa.
+    pub marco: Option<(usize, [f32; 4])>,
+    /// Si se señalan los campos que se pueden rellenar.
+    pub campos: bool,
 }
 
 impl Vista {
@@ -101,7 +108,7 @@ impl Vista {
         let a = avisa.clone();
         let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || a()));
         let lector = Lector::nuevo(libro.clone(), avisa.clone());
-        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false }
+        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false, trazos: vec![], dibujo: None, marco: None, campos: true }
     }
 
     /// ¿Queda algo por dibujar?

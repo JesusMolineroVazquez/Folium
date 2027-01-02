@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct Libro {
-    doc: Doc,
+    pub(crate) doc: Doc,
     paginas: usize,
     /// Las últimas páginas leídas, la más reciente al final.
     hojas: Mutex<VecDeque<(usize, Option<Arc<Hoja>>, usize)>>,
@@ -20,6 +20,10 @@ pub struct Libro {
     textos: Mutex<VecDeque<(usize, Arc<Texto>)>>,
     /// Y los enlaces de las últimas.
     enlaces: Mutex<VecDeque<(usize, Arc<Vec<Enlace>>)>>,
+    /// Lo que se puede tocar de las últimas: notas, dibujos y campos.
+    pub(crate) encima: Mutex<VecDeque<(usize, Arc<crate::encima::Encima>)>>,
+    pub(crate) versiones: Mutex<crate::encima::Versiones>,
+    pub(crate) disco: Mutex<crate::guardar::Disco>,
 }
 
 /// Un sitio entre dos letras del documento: la página y cuántas letras quedan antes.
@@ -33,7 +37,7 @@ const TEXTOS: usize = 32 << 20;
 /// De cuántas páginas se recuerdan los enlaces.
 const ENLACES: usize = 64;
 
-fn a_salvo<T>(f: impl FnOnce() -> T) -> Option<T> {
+pub(crate) fn a_salvo<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }
 
@@ -49,7 +53,7 @@ impl Libro {
         if paginas == 0 {
             return Err(Fallo::Otro("el documento no tiene páginas".into()));
         }
-        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default(), enlaces: Default::default() })
+        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default(), enlaces: Default::default(), encima: Default::default(), versiones: Default::default(), disco: Default::default() })
     }
     pub fn paginas(&self) -> usize {
         self.paginas
@@ -82,11 +86,12 @@ impl Libro {
         if folium_core::freno::mediada() {
             self.aligera();
         }
+        let version = self.version(i);
         let h = a_salvo(|| Hoja::new(&self.doc, i, cancela)).flatten().map(Arc::new);
         if cancela.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return None;
         }
-        if !guarda {
+        if !guarda || version != self.version(i) {
             return h;
         }
         let bytes = h.as_ref().map_or(0, |h| h.bytes());
@@ -96,6 +101,14 @@ impl Libro {
             v.pop_front();
         }
         h
+    }
+    /// Olvida lo leído de una página que ha cambiado; sin decir cuál, de todas.
+    pub(crate) fn olvida(&self, i: Option<usize>) {
+        let otra = |j: usize| i.is_some_and(|i| i != j);
+        self.hojas.lock().unwrap().retain(|h| otra(h.0));
+        self.textos.lock().unwrap().retain(|t| otra(t.0));
+        self.enlaces.lock().unwrap().retain(|e| otra(e.0));
+        self.encima.lock().unwrap().retain(|e| otra(e.0));
     }
     /// Suelta lo que solo se guarda para ir más deprisa.
     pub fn aligera(&self) {
@@ -139,9 +152,10 @@ impl Libro {
         if let Some(t) = self.texto_hecho(i) {
             return t;
         }
+        let version = self.version(i);
         let t = self.texto_de_paso(i);
         let mut v = self.textos.lock().unwrap();
-        if v.iter().all(|t| t.0 != i) {
+        if version == self.version(i) && v.iter().all(|t| t.0 != i) {
             v.push_back((i, t.clone()));
         }
         while v.len() > 1 && v.iter().map(|t| t.1.bytes()).sum::<usize>() > TEXTOS {

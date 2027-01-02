@@ -1,4 +1,4 @@
-//! Lee en segundo plano las letras y los enlaces de las páginas que se ven, para que el ratón no tenga que esperar.
+//! Lee en segundo plano las letras, los enlaces y lo que hay encima de las páginas que se ven, para que el ratón no tenga que esperar.
 use crate::libro::Libro;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 struct Estado {
     pedidos: Vec<usize>,
     /// Lo ya leído de lo que se pidió, aunque no haya cabido en la memoria.
-    leidos: Vec<usize>,
+    leidos: Vec<(usize, u32)>,
     fin: bool,
 }
 pub struct Lector {
@@ -25,9 +25,11 @@ impl Lector {
                 }
                 e.pedidos.remove(0)
             };
+            let version = l.version(i);
             l.enlaces(i);
+            l.encima(i);
             l.texto(i);
-            f.0.lock().unwrap().leidos.push(i);
+            f.0.lock().unwrap().leidos.push((i, version));
             avisa();
         });
         Lector { e, libro }
@@ -36,8 +38,11 @@ impl Lector {
     pub fn pide(&self, v: impl Iterator<Item = usize>) {
         let v: Vec<usize> = v.collect();
         let mut e = self.e.0.lock().unwrap();
+        // si ha cambiado, hay que leerla otra vez
+        let v: Vec<(usize, u32)> = v.into_iter().map(|i| (i, self.libro.version(i))).collect();
         e.leidos.retain(|i| v.contains(i));
-        let faltan = v.into_iter().filter(|i| !e.leidos.contains(i) && (self.libro.enlaces_hechos(*i).is_none() || self.libro.texto_hecho(*i).is_none())).collect();
+        let l = &self.libro;
+        let faltan = v.into_iter().filter(|x| !e.leidos.contains(x) && (l.enlaces_hechos(x.0).is_none() || l.texto_hecho(x.0).is_none() || l.encima_hecho(x.0).is_none())).map(|x| x.0).collect();
         e.pedidos = faltan;
         self.e.1.notify_one();
     }
