@@ -1,8 +1,11 @@
 //! La ventana principal: crearla y repartir lo que avisa Windows.
+use crate::anotar::{self, se_deja, sin_guardar, Gesto, Util};
 use crate::api::*;
 use crate::app::*;
 use crate::ordenes::{menu_de_boton, menus, orden, tecla, ADELANTE, ATRAS};
-use crate::{barra, imprime, lateral, panel, portapapeles};
+use crate::{barra, campos, imprime, lateral, panel, portapapeles};
+use folium_core::anota::Clase;
+use folium_core::formulario::Tipo;
 use folium_core::indice::Destino;
 use folium_visor::vista::{Ajuste, Vista};
 use std::path::PathBuf;
@@ -125,6 +128,10 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             });
             return 0;
         }
+        COLOCA => {
+            coloca();
+            return 0;
+        }
         HAY_LIBRO => {
             llega(v);
             return 0;
@@ -150,6 +157,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             va_imprimiendo(v);
             return 0;
         }
+        WM_CLOSE if !se_deja(v) => return 0,
         WM_CLOSE if imprime::en_marcha() => {
             // a medias no se puede dejar: o se acaba o se cancela
             if MessageBoxW(v, ancho("Todavía se está imprimiendo. ¿Quieres cerrar y dejarlo a medias?").as_ptr(), ancho("Folium").as_ptr(), 0x134) != 6 {
@@ -189,6 +197,11 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         WM_XBUTTONUP => {
             orden(v, if w >> 16 & 0xffff == 1 { ATRAS } else { ADELANTE });
             return 1;
+        }
+        // si se apaga, Windows dirá que falta algo por guardar
+        WM_QUERYENDSESSION => {
+            campos::acaba(true);
+            return !sin_guardar() as isize;
         }
         WM_ENDSESSION if w != 0 => {
             con(|a| a.guarda());
@@ -269,6 +282,9 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                 }
                 return 0;
             }
+            if m == WM_LBUTTONDOWN && anotar::aprieta(lx, ly) {
+                return 0;
+            }
             con(|a| {
                 a.falta = 0.0;
                 let (x, y) = (lx as f64, ly as f64);
@@ -297,6 +313,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             });
             return 0;
         }
+        WM_MOUSEMOVE if anotar::arrastra(lx, ly) => return 0,
         WM_MOUSEMOVE => {
             con(|a| {
                 if a.coge {
@@ -311,6 +328,14 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         WM_MOUSELEAVE => {
             con(|a| a.apunta_a(None));
+            return 0;
+        }
+        WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Mano | Util::Certificado)) == Some(true) => {
+            // se suelta ya: lo que venga puede sacar otra ventana
+            let g = con(|a| a.anotar.gesto);
+            ReleaseCapture();
+            con(|a| a.anotar.gesto = g.unwrap_or_default());
+            anotar::suelta(v, lx, ly);
             return 0;
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
@@ -331,7 +356,19 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_CAPTURECHANGED => {
-            con(|a| a.suelta_raton());
+            con(|a| {
+                a.suelta_raton();
+                a.anotar.gesto = Gesto::Nada;
+                if let Some(v) = &mut a.vista {
+                    v.deja_trazo();
+                }
+            });
+            return 0;
+        }
+        // dibujando, dos clics seguidos son dos trazos
+        WM_LBUTTONDBLCLK if con(|a| a.anotar.util != Util::Nada) == Some(true) || con(|a| a.vista.as_ref().is_some_and(|v| v.campo_en(lx as f64, ly as f64).is_some())) == Some(true) => {
+            SetCapture(v);
+            anotar::aprieta(lx, ly);
             return 0;
         }
         WM_LBUTTONDBLCLK => {
@@ -367,6 +404,24 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             let c = con(|a| {
                 if a.inicio.encima.is_some() {
                     return Some(32649);
+                }
+                let (x, y) = (p.x as f64, p.y as f64);
+                match (&a.vista, a.anotar.util) {
+                    (Some(v), Util::Nada) => match v.marco_en(x, y) {
+                        Some(true) => return Some(32642),
+                        Some(false) => return Some(32646),
+                        None if a.anotar.gesto == Gesto::Nada && !a.coge => {
+                            if v.nota_en(x, y).is_some_and(|n| matches!(n.1.clase, Clase::Nota | Clase::Dibujo | Clase::Firma)) {
+                                return Some(32649);
+                            }
+                            if let Some((_, c)) = v.campo_en(x, y) {
+                                return Some(if matches!(c.tipo, Tipo::Texto { .. }) { 32513 } else { 32649 });
+                            }
+                        }
+                        None => {}
+                    },
+                    (Some(_), _) => return Some(32515),
+                    _ => {}
                 }
                 let enlace = |v: &Vista| !a.coge && v.enlace(p.x as f64, p.y as f64).is_some();
                 a.vista.as_ref().map(|v| if a.arrastra.is_some() { 32646 } else if enlace(v) { 32649 } else if a.coge || v.hay_letra(p.x as f64, p.y as f64) { 32513 } else { 32512 })
@@ -416,7 +471,9 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             let mut b = vec![0u16; 32768];
             DragQueryFileW(w as H, 0, b.as_mut_ptr(), b.len() as u32);
             DragFinish(w as H);
-            abre(v, ruta_de(&b), String::new());
+            if se_deja(v) {
+                abre(v, ruta_de(&b), String::new());
+            }
             return 0;
         }
         WM_DPICHANGED => {

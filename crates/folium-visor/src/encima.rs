@@ -3,6 +3,7 @@ use crate::libro::{a_salvo, Libro};
 use folium_core::anota::{anotaciones, Anotacion, Hecho};
 use folium_core::doc::Doc;
 use folium_core::escribe::TODAS;
+use folium_core::firma;
 use folium_core::formulario::{self, campos, Campo, Valor};
 use folium_core::hoja::con_pila;
 use std::collections::HashMap;
@@ -80,6 +81,18 @@ impl Libro {
     /// Recupera los cambios que no se llegaron a guardar.
     pub fn aplica(&self, borrador: &[u8]) -> bool {
         self.pasa(|d| d.aplica(borrador)).is_some()
+    }
+    /// Las firmas que trae el fichero, comprobadas. Con uno muy grande tarda.
+    pub fn firmas(&self) -> Vec<firma::Firma> {
+        a_salvo(|| con_pila(|| firma::firmas(&self.doc))).unwrap_or_default()
+    }
+    /// ¿Trae alguna?
+    pub fn firmado(&self) -> bool {
+        a_salvo(|| firma::hay(&self.doc)).unwrap_or(false)
+    }
+    /// Lo que deja hacer quien lo certificó: 1, nada; 2, rellenar y firmar; 3, también poner notas.
+    pub fn permiso(&self) -> Option<u8> {
+        a_salvo(|| firma::permiso(&self.doc)).flatten()
     }
     fn pasa(&self, f: impl FnOnce(&Doc) -> Option<Vec<usize>> + Send) -> Option<Vec<usize>> {
         let v = a_salvo(|| con_pila(|| f(&self.doc))).flatten()?;

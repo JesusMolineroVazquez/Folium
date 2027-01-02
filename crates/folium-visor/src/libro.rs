@@ -102,12 +102,10 @@ impl Libro {
         }
         h
     }
-    /// Olvida lo leído de una página que ha cambiado; sin decir cuál, de todas.
+    /// Olvida cómo se ve una página que ha cambiado; sin decir cuál, todas. Ni sus letras ni sus enlaces cambian nunca.
     pub(crate) fn olvida(&self, i: Option<usize>) {
         let otra = |j: usize| i.is_some_and(|i| i != j);
         self.hojas.lock().unwrap().retain(|h| otra(h.0));
-        self.textos.lock().unwrap().retain(|t| otra(t.0));
-        self.enlaces.lock().unwrap().retain(|e| otra(e.0));
         self.encima.lock().unwrap().retain(|e| otra(e.0));
     }
     /// Suelta lo que solo se guarda para ir más deprisa.
@@ -152,10 +150,9 @@ impl Libro {
         if let Some(t) = self.texto_hecho(i) {
             return t;
         }
-        let version = self.version(i);
         let t = self.texto_de_paso(i);
         let mut v = self.textos.lock().unwrap();
-        if version == self.version(i) && v.iter().all(|t| t.0 != i) {
+        if v.iter().all(|t| t.0 != i) {
             v.push_back((i, t.clone()));
         }
         while v.len() > 1 && v.iter().map(|t| t.1.bytes()).sum::<usize>() > TEXTOS {

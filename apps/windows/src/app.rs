@@ -1,7 +1,8 @@
 //! Lo que hay abierto y cómo se está viendo, y lo que se hace con ello.
+use crate::anotar::{Anotar, Gesto, Util};
 use crate::api::*;
 use crate::apuntes::{Apuntes, Marca};
-use crate::barra;
+use crate::{barra, campos, tinta};
 use crate::imprime;
 use crate::inicio::{self, Inicio};
 use crate::lateral::{self, Ficha, Hoja};
@@ -32,6 +33,8 @@ pub const HAY_LIBRO: u32 = 0x8002;
 pub const HAY_COPIA: u32 = 0x8003;
 pub const HAY_IMPRESO: u32 = 0x8005;
 pub const HAY_IMAGEN: u32 = 0x8006;
+/// Hay que volver a colocar lo que va encima del documento.
+pub const COLOCA: u32 = 0x8007;
 pub const RELOJ_RUEDA: usize = 1;
 pub const RELOJ_ORILLA: usize = 2;
 pub const RELOJ_AVISO: usize = 3;
@@ -44,7 +47,9 @@ pub struct App {
     pub menu: H,
     menu_rec: H,
     pub vista: Option<Vista>,
-    ruta: PathBuf,
+    pub ruta: PathBuf,
+    /// Su contraseña, para volver a abrirlo cuando se guarde en otro sitio.
+    clave: String,
     lienzo: Option<Lienzo>,
     /// Píxeles por punto al 100 %.
     pub normal: f64,
@@ -82,6 +87,11 @@ pub struct App {
     con_portada: bool,
     pub antes: Option<(isize, WINDOWPLACEMENT)>,
     abriendo: bool,
+    pub anotar: Anotar,
+    /// La nota que tiene el ratón encima.
+    nota: Option<String>,
+    /// Lo que hay que decir cuando se abra lo que se está abriendo.
+    pub al_abrir: Option<String>,
     /// La distancia entre los dedos en el último aviso.
     pub pellizco: f64,
 }
@@ -124,7 +134,8 @@ pub fn llega(v: H) {
     match l {
         Ok(l) => {
             cierra_barra();
-            con(|a| a.pon(ruta, l, !clave.is_empty()));
+            tinta::esconde();
+            con(|a| a.pon(ruta, l, clave));
         }
         Err(Fallo::Clave) => {
             let k = con(|a| a.normal * 0.75).unwrap_or(1.0);
@@ -145,7 +156,7 @@ pub fn llega(v: H) {
 pub fn avisa(v: H, t: &str, tipo: u32) {
     unsafe { MessageBoxW(v, ancho(t).as_ptr(), ancho("Folium").as_ptr(), tipo) };
 }
-fn nombre(r: &Path) -> String {
+pub fn nombre(r: &Path) -> String {
     r.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
 }
 
@@ -292,6 +303,11 @@ pub fn va_a_entrada(v: H, i: usize) {
         sigue(v, &d);
     }
 }
+/// Ha llegado un `COLOCA`.
+pub fn coloca() {
+    campos::coloca();
+    tinta::coloca();
+}
 pub fn salta(adelante: bool) {
     con(|a| a.mueve(|v| v.salta(adelante)));
 }
@@ -304,6 +320,7 @@ impl App {
             menu_rec,
             vista: None,
             ruta: PathBuf::new(),
+            clave: String::new(),
             lienzo: None,
             normal,
             falta: 0.0,
@@ -328,7 +345,11 @@ impl App {
             antes: None,
             abriendo: false,
             pellizco: 0.0,
+            anotar: Anotar::default(),
+            nota: None,
+            al_abrir: None,
         };
+        app.lee_pinceles();
         app.pon_recientes();
         APP.with(|a| *a.borrow_mut() = Some(app));
     }
@@ -516,11 +537,18 @@ impl App {
             (Some(v), Some((x, y))) if !self.coge && self.arrastra.is_none() => v.enlace(x as f64, y as f64),
             _ => None,
         };
+        // lo que dice la nota, sin tener que abrirla
+        let nota = match (&self.vista, p) {
+            (Some(v), Some((x, y))) if !self.coge && self.arrastra.is_none() && self.anotar.gesto == Gesto::Nada => v.nota_en(x as f64, y as f64).map(|n| n.1),
+            _ => None,
+        };
+        let nota = nota.map(|n| [n.autor.trim(), n.texto.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ").replace('\n', " ")).filter(|t| !t.is_empty());
         let f = match p {
             Some((x, y)) if self.vista.is_none() && !self.abriendo => self.inicio.en(&self.recientes, self.normal * 0.75, self.hueco().0, x, y),
             _ => None,
         };
-        if e != self.encima || f != self.inicio.encima {
+        if e != self.encima || f != self.inicio.encima || nota != self.nota {
+            self.nota = nota;
             self.encima = e;
             self.inicio.encima = f;
             let mut t = TRACKMOUSEEVENT { tam: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, que: 2, v: self.v, ms: 0 };
@@ -542,12 +570,16 @@ impl App {
         if let Some((i, n)) = *imprime::VA.lock().unwrap() {
             return Some((format!("Imprimiendo la página {} de {n}. Esc para cancelar", i.max(1)), false));
         }
+        if let Some(n) = &self.nota {
+            return Some((n.clone(), false));
+        }
         match self.encima.as_ref()? {
             Destino::Fuera(u) => Some((u.clone(), false)),
             Destino::Aqui(s) => Some((format!("Ir a la página {}", s.pagina + 1), false)),
         }
     }
-    fn pon(&mut self, ruta: PathBuf, l: Libro, con_clave: bool) {
+    fn pon(&mut self, ruta: PathBuf, l: Libro, clave: String) {
+        let con_clave = !clave.is_empty();
         self.cierra();
         let v = self.v as usize;
         let mut vista = Vista::nueva(Arc::new(l), self.normal, TOPE, Arc::new(move || unsafe {
@@ -565,6 +597,7 @@ impl App {
         vista.ve_a_punto(p.min(vista.paginas() - 1), f);
         self.vista = Some(vista);
         self.ruta = ruta;
+        self.clave = clave;
         self.lee_marcas();
         // lo que se guarda con contraseña no se deja a la vista
         self.con_portada = con_clave;
@@ -574,10 +607,27 @@ impl App {
         self.guarda();
         self.pon_recientes();
         self.al_dia();
+        if let Some(t) = self.al_abrir.take().or_else(|| self.vista.as_ref().filter(|v| v.libro.firmado()).map(|_| "Este documento está firmado: mira sus firmas en el menú Firmar".into())) {
+            self.dice(&t);
+        }
+    }
+    /// Prepara otro fichero para abrirlo por donde se va en este, con sus marcas. Da la contraseña.
+    pub fn hereda(&mut self, otra: &Path) -> String {
+        self.guarda();
+        if let Some((p, f)) = self.recientes.donde(&self.ruta) {
+            let v = self.vista.as_ref().map_or((0, 0), |v| (v.pagina(), v.paginas()));
+            self.recientes.apunta(Uno { ruta: otra.into(), pagina: p, parte: f, leyendo: v.0, paginas: v.1 });
+        }
+        let a = self.apuntes.mira(&self.ruta);
+        self.apuntes.cambia(otra, |b| *b = a);
+        self.clave.clone()
     }
     pub fn cierra(&mut self) {
         self.guarda();
         self.vista = None;
+        self.clave.clear();
+        self.anotar.otro();
+        self.nota = None;
         self.marcas.clear();
         self.encima = None;
         self.pulsado = None;
@@ -618,7 +668,7 @@ impl App {
             s.pos = (y * k) as i32;
             let j = v.juntas();
             let p = if j.len() > 1 { format!("{}-{}", j.start + 1, j.end) } else { (v.pagina() + 1).to_string() };
-            t = format!("{} — {p} / {} — {:.0} % — Folium", nombre(&self.ruta), v.paginas(), 100.0 * v.escala() / v.normal);
+            t = format!("{}{} — {p} / {} — {:.0} % — Folium", if v.libro.sin_guardar() { "● " } else { "" }, nombre(&self.ruta), v.paginas(), 100.0 * v.escala() / v.normal);
             marca = match v.ajuste() {
                 Ajuste::Ancho => ANCHO,
                 Ajuste::Pagina => PAGINA,
@@ -656,17 +706,24 @@ impl App {
                 (PORTADA, a.portada),
                 (RECORTAR, recorta),
                 (MARCAR, marcada),
+                (LAPIZ, self.anotar.util == Util::Lapiz),
+                (ROTULADOR, self.anotar.util == Util::Rotulador),
+                (GOMA, self.anotar.util == Util::Goma),
             ] {
                 CheckMenuItem(self.menu, id as u32, if si { 8 } else { 0 });
             }
             let hay = self.vista.is_some();
-            let solo = [IMPRIMIR, COPIAR_FICHERO, ENSENAR, COPIAR_PAGINA, MINIATURAS, MARCADORES, GIRAR, GIRAR_ATRAS, RECORTAR, MARCAR].map(|i| (i, hay));
+            let cambios = self.vista.as_ref().map(|v| (v.libro.sin_guardar(), v.libro.doc().puede_deshacer(), v.libro.doc().puede_rehacer(), v.seleccion().is_some())).unwrap_or_default();
+            let solo = [IMPRIMIR, COPIAR_FICHERO, ENSENAR, COPIAR_PAGINA, MINIATURAS, MARCADORES, GIRAR, GIRAR_ATRAS, RECORTAR, MARCAR, GUARDAR_COMO, ANOTAR, NOTA, LAPIZ, ROTULADOR, GOMA, FIRMA_MANO, FIRMAR, VER_FIRMAS].map(|i| (i, hay));
+            let solo = solo.into_iter().chain([(GUARDAR, cambios.0), (DESHACER, cambios.1), (REHACER, cambios.2), (RESALTAR, cambios.3), (SUBRAYAR, cambios.3), (TACHAR, cambios.3)]);
             for (id, si) in [(ATRAS, atras), (ADELANTE, adelante), (INDICE, indice), (PORTADA, a.doble)].into_iter().chain(solo) {
                 EnableMenuItem(self.menu, id as u32, if si { 0 } else { 1 });
             }
         }
         self.cuenta();
         self.repinta();
+        // después de salir de aquí: los recuadros preguntan dónde van
+        unsafe { PostMessageW(self.v, COLOCA, 0, 0) };
     }
     pub fn mueve(&mut self, f: impl FnOnce(&mut Vista)) {
         if let Some(v) = &mut self.vista {

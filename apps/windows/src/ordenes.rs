@@ -1,11 +1,14 @@
 //! Lo que se puede pedir: los menús, las teclas y lo que hace cada orden.
+use crate::anotar::{self, se_deja, Util};
 use crate::api::*;
 use crate::app::*;
 use crate::barra;
+use crate::{certificado, tinta};
 use crate::imprime;
 use crate::lateral::Hoja;
 use crate::pregunta::pregunta;
 use crate::portapapeles;
+use folium_core::anota::Clase;
 use folium_core::indice::Destino;
 use folium_visor::vista::Ajuste;
 use std::path::PathBuf;
@@ -55,6 +58,25 @@ const COPIA_ENLACE: usize = 602;
 const NOMBRA_MARCA: usize = 603;
 const QUITA_MARCA: usize = 604;
 
+pub const GUARDAR: usize = 106;
+pub const GUARDAR_COMO: usize = 107;
+pub const DESHACER: usize = 700;
+pub const REHACER: usize = 701;
+pub const ANOTAR: usize = 702;
+pub const RESALTAR: usize = 703;
+pub const SUBRAYAR: usize = 704;
+pub const TACHAR: usize = 705;
+pub const NOTA: usize = 706;
+pub const LAPIZ: usize = 707;
+pub const ROTULADOR: usize = 708;
+pub const GOMA: usize = 709;
+pub const FIRMA_MANO: usize = 710;
+const NUEVA_MANO: usize = 711;
+pub const FIRMAR: usize = 712;
+pub const VER_FIRMAS: usize = 713;
+const ABRE_NOTA: usize = 720;
+const QUITA_NOTA: usize = 721;
+
 /// La barra de menús y, dentro, el de los recientes.
 pub unsafe fn menus() -> (H, H) {
     let barra = CreateMenu();
@@ -70,14 +92,19 @@ pub unsafe fn menus() -> (H, H) {
     pon(a, ABRIR, "&Abrir…\tCtrl+O");
     let rec = CreatePopupMenu();
     AppendMenuW(a, 0x10, rec as usize, ancho("Abrir &reciente").as_ptr());
+    pon(a, GUARDAR, "&Guardar\tCtrl+S");
+    pon(a, GUARDAR_COMO, "Guardar co&mo…\tCtrl+Mayús+S");
     pon(a, CERRAR, "&Cerrar documento\tCtrl+W");
     pon(a, 0, "");
     pon(a, IMPRIMIR, "&Imprimir…\tCtrl+P");
     pon(a, COPIAR_FICHERO, "Copiar el arc&hivo, para enviarlo");
-    pon(a, ENSENAR, "&Mostrar en la carpeta");
+    pon(a, ENSENAR, "Mostrar en la car&peta");
     pon(a, 0, "");
     pon(a, SALIR, "&Salir\tAlt+F4");
     let m = sub("&Edición");
+    pon(m, DESHACER, "&Deshacer\tCtrl+Z");
+    pon(m, REHACER, "&Rehacer\tCtrl+Y");
+    pon(m, 0, "");
     pon(m, COPIAR, "&Copiar\tCtrl+C");
     pon(m, TODO, "Seleccionar &todo\tCtrl+A");
     pon(m, COPIAR_PAGINA, "Copiar la &página como imagen");
@@ -85,6 +112,23 @@ pub unsafe fn menus() -> (H, H) {
     pon(m, BUSCAR, "&Buscar…\tCtrl+F");
     pon(m, OTRA, "Buscar &siguiente\tF3");
     pon(m, LA_DE_ANTES, "Buscar &anterior\tMayús+F3");
+    let m = sub("A&notar");
+    pon(m, RESALTAR, "&Resaltar lo seleccionado\tCtrl+H");
+    pon(m, SUBRAYAR, "&Subrayar lo seleccionado\tCtrl+U");
+    pon(m, TACHAR, "&Tachar lo seleccionado\tCtrl+T");
+    pon(m, 0, "");
+    pon(m, NOTA, "Poner una &nota");
+    pon(m, 0, "");
+    pon(m, ANOTAR, "Barra de &dibujo\tCtrl+E");
+    pon(m, LAPIZ, "&Lápiz");
+    pon(m, ROTULADOR, "R&otulador");
+    pon(m, GOMA, "&Goma");
+    let m = sub("&Firmar");
+    pon(m, FIRMA_MANO, "Poner mi firma a &mano");
+    pon(m, NUEVA_MANO, "Cam&biar mi firma a mano…");
+    pon(m, 0, "");
+    pon(m, FIRMAR, "Firmar con &certificado digital…");
+    pon(m, VER_FIRMAS, "&Ver las firmas del documento");
     let m = sub("&Ver");
     pon(m, ACERCAR, "&Acercar\tCtrl++");
     pon(m, ALEJAR, "A&lejar\tCtrl+-");
@@ -127,7 +171,7 @@ pub unsafe fn menus() -> (H, H) {
 pub fn menu_de_boton(v: H, x: i32, y: i32) {
     // sin documento, el de la ficha que hay debajo
     if let Some(Some(r)) = con(|a| a.inicio.encima.and_then(|i| a.recientes.v.get(i)).map(|u| u.ruta.clone())) {
-        match elige_de(v, x, y, &[(ABRE_FICHA, "&Abrir"), (QUITA_FICHA, "&Quitar de la lista")]) {
+        match elige_de(v, x, y, &[(ABRE_FICHA, "&Abrir", false), (QUITA_FICHA, "&Quitar de la lista", false)]) {
             ABRE_FICHA => abre(v, r, String::new()),
             QUITA_FICHA => {
                 con(|a| a.olvida(&r));
@@ -144,8 +188,23 @@ pub fn menu_de_boton(v: H, x: i32, y: i32) {
         }
     });
     if let Some(Some(u)) = fuera {
-        if elige_de(v, x, y, &[(COPIA_ENLACE, "Copiar la &dirección")]) == COPIA_ENLACE {
+        if elige_de(v, x, y, &[(COPIA_ENLACE, "Copiar la &dirección", false)]) == COPIA_ENLACE {
             portapapeles::pon(v, u.strip_prefix("mailto:").unwrap_or(&u));
+        }
+        return;
+    }
+    let nota = con(|a| {
+        let x = (x - a.izq()) as f64;
+        let v = a.vista.as_ref()?;
+        // con algo seleccionado, manda la selección
+        v.nota_en(x, y as f64).filter(|n| !n.1.fija && (v.seleccion().is_none() || n.1.clase == Clase::Nota))
+    });
+    if let Some(Some((i, n))) = nota {
+        let t = if n.clase == Clase::Nota || !n.texto.is_empty() { "&Abrir la nota…" } else { "&Añadir un comentario…" };
+        match elige_de(v, x, y, &[(ABRE_NOTA, t, false), (QUITA_NOTA, "&Quitar", false)]) {
+            ABRE_NOTA => anotar::abre_nota(v, i, n.id),
+            QUITA_NOTA => anotar::quita(v, i, n.id),
+            _ => {}
         }
         return;
     }
@@ -153,6 +212,12 @@ pub fn menu_de_boton(v: H, x: i32, y: i32) {
     unsafe {
         let m = CreatePopupMenu();
         AppendMenuW(m, if hay { 0 } else { 1 }, COPIAR, ancho("&Copiar\tCtrl+C").as_ptr());
+        if hay {
+            for (id, t) in [(RESALTAR, "&Resaltar\tCtrl+H"), (SUBRAYAR, "&Subrayar\tCtrl+U"), (TACHAR, "Tac&har\tCtrl+T")] {
+                AppendMenuW(m, 0, id, ancho(t).as_ptr());
+            }
+            AppendMenuW(m, 0x800, 0, null());
+        }
         AppendMenuW(m, 0, TODO, ancho("Seleccionar &todo\tCtrl+A").as_ptr());
         AppendMenuW(m, 0, BUSCAR, ancho("&Buscar…\tCtrl+F").as_ptr());
         AppendMenuW(m, 0x800, 0, null());
@@ -167,19 +232,19 @@ pub fn menu_de_boton(v: H, x: i32, y: i32) {
 
 /// El de un marcador de los del panel `hijo`, que es una ventana dentro de la nuestra.
 pub fn menu_de_marca(v: H, hijo: H, x: i32, y: i32, i: usize) {
-    match elige_de(hijo, x, y, &[(NOMBRA_MARCA, "&Cambiar el nombre…"), (QUITA_MARCA, "&Quitar")]) {
+    match elige_de(hijo, x, y, &[(NOMBRA_MARCA, "&Cambiar el nombre…", false), (QUITA_MARCA, "&Quitar", false)]) {
         NOMBRA_MARCA => nombra_marca(v, i),
         QUITA_MARCA => quita_marca(i),
         _ => {}
     }
 }
 
-/// Saca un menú y dice qué se ha elegido; cero, nada.
-fn elige_de(v: H, x: i32, y: i32, que: &[(usize, &str)]) -> usize {
+/// Saca un menú, con una señal en lo que esté puesto, y dice qué se ha elegido; cero, nada.
+pub fn elige_de<T: AsRef<str>>(v: H, x: i32, y: i32, que: &[(usize, T, bool)]) -> usize {
     unsafe {
         let m = CreatePopupMenu();
-        for (id, t) in que {
-            AppendMenuW(m, 0, *id, ancho(t).as_ptr());
+        for (id, t, puesta) in que {
+            AppendMenuW(m, if *puesta { 8 } else { 0 }, *id, ancho(t.as_ref()).as_ptr());
         }
         let mut p = POINT { x, y };
         ClientToScreen(v, &mut p);
@@ -211,20 +276,46 @@ fn elige(v: H) -> Option<PathBuf> {
 pub fn orden(v: H, id: usize) {
     match id {
         ABRIR => {
-            if let Some(r) = elige(v) {
+            if let Some(r) = elige(v).filter(|_| se_deja(v)) {
                 abre(v, r, String::new());
             }
         }
         CERRAR => {
-            cierra_barra();
-            con(|a| a.cierra());
+            if se_deja(v) {
+                cierra_barra();
+                tinta::esconde();
+                con(|a| a.cierra());
+            }
         }
+        GUARDAR => {
+            anotar::guarda(v);
+        }
+        GUARDAR_COMO => {
+            anotar::guarda_como(v);
+        }
+        DESHACER | REHACER => anotar::deshace(v, id == DESHACER),
+        RESALTAR => anotar::marca(v, Clase::Resaltado),
+        SUBRAYAR => anotar::marca(v, Clase::Subrayado),
+        TACHAR => anotar::marca(v, Clase::Tachado),
+        NOTA => anotar::usa(v, Util::Nota),
+        ANOTAR => anotar::alterna_barra(v),
+        LAPIZ => anotar::usa(v, Util::Lapiz),
+        ROTULADOR => anotar::usa(v, Util::Rotulador),
+        GOMA => anotar::usa(v, Util::Goma),
+        FIRMA_MANO => anotar::usa(v, Util::Mano),
+        NUEVA_MANO => {
+            anotar::nueva_mano(v);
+        }
+        FIRMAR => certificado::empieza(v),
+        VER_FIRMAS => certificado::ensena(v),
         SALIR => unsafe {
             PostMessageW(v, WM_CLOSE, 0, 0);
         },
         RECIENTE..=119 => {
             if let Some(Some(r)) = con(|a| a.recientes.v.get(id - RECIENTE).map(|x| x.ruta.clone())) {
-                abre(v, r, String::new());
+                if se_deja(v) {
+                    abre(v, r, String::new());
+                }
             }
         }
         ACERCAR => {
@@ -354,6 +445,19 @@ pub fn tecla(v: H, k: usize) -> bool {
     let id = match (ctrl, k) {
         (true, VK_O) => ABRIR,
         (true, VK_W) => CERRAR,
+        (true, VK_S) if mayus => GUARDAR_COMO,
+        (true, VK_S) => GUARDAR,
+        (true, VK_Z) if mayus => REHACER,
+        (true, VK_Z) => DESHACER,
+        (true, VK_Y) => REHACER,
+        (true, VK_H) => RESALTAR,
+        (true, VK_U) => SUBRAYAR,
+        (true, VK_T) => TACHAR,
+        (true, VK_E) => ANOTAR,
+        (false, VK_DELETE) => {
+            anotar::quita_elegida(v);
+            return true;
+        }
         (true, VK_G) => IR,
         (true, VK_N) => NOCHE,
         (true, VK_C | VK_INSERT) => COPIAR,
@@ -391,7 +495,22 @@ pub fn tecla(v: H, k: usize) -> bool {
         (false, VK_F4) => INDICE,
         (false, VK_BACK) => ATRAS,
         (false, VK_ESCAPE) => {
-            if barra::abierta() {
+            if con(|a| a.anotar.util != Util::Nada) == Some(true) {
+                // primero se deja lo que se estuviera haciendo, y luego la barra
+                con(|a| {
+                    a.anotar.util = Util::Nada;
+                    a.calla();
+                    a.mueve(|v| v.deja_trazo());
+                });
+                tinta::al_dia();
+            } else if tinta::abierta() {
+                anotar::deja(v);
+            } else if con(|a| a.anotar.elegida.is_some()) == Some(true) {
+                con(|a| {
+                    a.anotar.elegida = None;
+                    a.mueve(|v| v.marco = None);
+                });
+            } else if barra::abierta() {
                 cierra_barra();
             } else if con(|a| a.vista.as_ref().is_some_and(|v| v.seleccion().is_some())) == Some(true) {
                 con(|a| a.mueve(|v| v.suelta()));

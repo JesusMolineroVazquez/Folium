@@ -313,9 +313,20 @@ pub struct Firmando {
 /// Lo que cabe además de los certificados.
 const SITIO: usize = 4096;
 
-/// El nombre de quien tiene un certificado, para enseñarlo.
-pub fn titular(cert: &[u8]) -> Option<String> {
-    Cert::lee(cert).map(|c| c.nombre())
+/// Lo que se enseña de un certificado.
+#[derive(Clone, Debug)]
+pub struct Certificado {
+    pub quien: String,
+    pub emisor: String,
+    /// Entre qué momentos vale, en segundos desde 1970.
+    pub vale: (i64, i64),
+}
+pub fn certificado(der: &[u8]) -> Option<Certificado> {
+    Cert::lee(der).map(|c| Certificado { quien: c.nombre(), emisor: c.de(), vale: (c.desde, c.hasta) })
+}
+/// El año, el mes, el día, la hora, el minuto y el segundo de un momento, a `huso` minutos por delante de la hora universal.
+pub fn fecha(s: i64, huso: i32) -> [i64; 6] {
+    fecha_de(s + huso as i64 * 60)
 }
 /// Prepara la firma de todo el documento, con los cambios que tenga sin guardar. El documento se queda como estaba.
 pub fn prepara(doc: &Doc, p: &Pedido) -> Result<Firmando, String> {

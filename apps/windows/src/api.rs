@@ -250,6 +250,7 @@ extern "system" {
     pub fn GetClientRect(v: H, r: *mut RECT) -> i32;
     pub fn GetWindowRect(v: H, r: *mut RECT) -> i32;
     pub fn SetWindowTextW(v: H, t: *const u16) -> i32;
+    pub fn GetWindowTextLengthW(v: H) -> i32;
     pub fn GetWindowTextW(v: H, t: *mut u16, n: i32) -> i32;
     pub fn SetScrollInfo(v: H, b: i32, s: *const SCROLLINFO, r: i32) -> i32;
     pub fn GetScrollInfo(v: H, b: i32, s: *mut SCROLLINFO) -> i32;
@@ -305,6 +306,8 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     pub fn CreateCompatibleDC(d: H) -> H;
+    pub fn CreateCompatibleBitmap(d: H, w: i32, h: i32) -> H;
+    pub fn Ellipse(d: H, x0: i32, y0: i32, x1: i32, y1: i32) -> i32;
     pub fn DeleteDC(d: H) -> i32;
     pub fn CreateDIBSection(d: H, b: *const BITMAPINFO, u: u32, p: *mut *mut c_void, s: H, o: u32) -> H;
     pub fn SelectObject(d: H, o: H) -> H;
@@ -329,6 +332,7 @@ extern "system" {
 #[link(name = "comdlg32")]
 extern "system" {
     pub fn GetOpenFileNameW(o: *mut OPENFILENAMEW) -> i32;
+    pub fn GetSaveFileNameW(o: *mut OPENFILENAMEW) -> i32;
     pub fn PrintDlgW(d: *mut PRINTDLGW) -> i32;
 }
 #[link(name = "shell32")]
@@ -341,6 +345,7 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetModuleHandleW(n: *const u16) -> H;
+    pub fn GetLocalTime(t: *mut u16);
     pub fn GlobalAlloc(f: u32, n: usize) -> H;
     pub fn GlobalLock(h: H) -> *mut c_void;
     pub fn GlobalUnlock(h: H) -> i32;
@@ -367,6 +372,9 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_QUIT: u32 = 0x0012;
 /// Windows se apaga o se cierra la sesión.
 pub const WM_ENDSESSION: u32 = 0x0016;
+pub const WM_KILLFOCUS: u32 = 0x0008;
+/// Windows pregunta si se puede apagar.
+pub const WM_QUERYENDSESSION: u32 = 0x0011;
 pub const WM_SETREDRAW: u32 = 0x000B;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_SETCURSOR: u32 = 0x0020;
@@ -425,6 +433,8 @@ pub const TVM_GETITEMW: u32 = 0x113E;
 pub const VK_BACK: usize = 0x08;
 pub const VK_MENU: usize = 0x12;
 
+pub const VK_TAB: usize = 0x09;
+pub const VK_DELETE: usize = 0x2E;
 pub const VK_RETURN: usize = 0x0D;
 pub const VK_SHIFT: usize = 0x10;
 pub const VK_CONTROL: usize = 0x11;
@@ -466,7 +476,14 @@ pub const VK_N: usize = b'N' as usize;
 pub const VK_O: usize = b'O' as usize;
 pub const VK_P: usize = b'P' as usize;
 pub const VK_R: usize = b'R' as usize;
+pub const VK_E: usize = b'E' as usize;
+pub const VK_H: usize = b'H' as usize;
+pub const VK_S: usize = b'S' as usize;
+pub const VK_T: usize = b'T' as usize;
+pub const VK_U: usize = b'U' as usize;
 pub const VK_W: usize = b'W' as usize;
+pub const VK_Y: usize = b'Y' as usize;
+pub const VK_Z: usize = b'Z' as usize;
 pub const VK_NUMPAD1: usize = 0x61;
 pub const VK_NUMPAD2: usize = 0x62;
 pub const VK_NUMPAD4: usize = 0x64;
