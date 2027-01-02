@@ -1,7 +1,8 @@
 # Estado del trabajo
 
-La última versión es la 0.4.0, la misma para Android y Windows: miniaturas de las páginas, marcadores, página a página, doble página, girar,
-recortar los márgenes, compartir e imprimir. El motor dibuja lo mismo que en la 0.3.3. Notas para retomarlo si se corta.
+La última versión es la 0.4.1, la misma para Android y Windows. Lleva los arreglos del motor del 1-1-2027 (rayados apretados y los 24
+fallos de PDF Arena). De la 0.4.0: miniaturas de las páginas, marcadores, página a página, doble página, girar,
+recortar los márgenes, compartir e imprimir. Notas para retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
 - Páginas corrientes 408 de 408. Texto 177 de 177.
@@ -93,7 +94,7 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.4.0 en un teléfono de verdad, y en un Windows de verdad con una impresora.
+2. Probar la 0.4.1 en un teléfono de verdad, y en un Windows de verdad con una impresora.
 3. Instalador de Windows, y compartir con la ventana de Windows: ahora se copia el archivo para pegarlo donde haga falta.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
