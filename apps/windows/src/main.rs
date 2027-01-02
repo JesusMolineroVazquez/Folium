@@ -2,6 +2,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod anotar;
+#[cfg(windows)]
 mod api;
 #[cfg(windows)]
 mod app;
@@ -11,6 +13,10 @@ mod apuntes;
 #[cfg(windows)]
 mod barra;
 #[cfg(windows)]
+mod campos;
+#[cfg(windows)]
+mod certificado;
+#[cfg(windows)]
 mod imprime;
 #[cfg(windows)]
 mod inicio;
@@ -18,6 +24,8 @@ mod inicio;
 mod lateral;
 #[cfg(windows)]
 mod lienzo;
+#[cfg(windows)]
+mod mano;
 #[cfg(windows)]
 mod ordenes;
 #[cfg(windows)]
@@ -29,6 +37,8 @@ mod pregunta;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod recientes;
+#[cfg(windows)]
+mod tinta;
 #[cfg(windows)]
 mod ventana;
 

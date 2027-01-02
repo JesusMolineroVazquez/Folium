@@ -19,6 +19,8 @@ pub struct Clave {
     pub y: u16,
     pub noche: bool,
     pub mira: Mira,
+    /// Cuántas veces había cambiado la página.
+    pub version: u32,
 }
 
 pub struct Tesela {
@@ -105,13 +107,13 @@ impl Taller {
             x.0.clone()
         })
     }
-    /// Las teselas de una página a otra escala, o del día si es de noche, para enseñar algo mientras se dibuja la buena. Las últimas son
+    /// Las teselas de una página a otra escala, del día si es de noche, o de antes de cambiarla, para enseñar algo mientras se dibuja la buena. Las últimas son
     /// las que más se le parecen.
-    pub fn otras(&self, pagina: u32, mira: Mira, escala: u64, noche: bool) -> Vec<(Clave, Arc<Tesela>)> {
+    pub fn otras(&self, pagina: u32, mira: Mira, escala: u64, noche: bool, version: u32) -> Vec<(Clave, Arc<Tesela>)> {
         let e = self.c.e.lock().unwrap();
-        let mut v: Vec<_> = e.hechas.iter().filter(|(k, _)| (k.pagina, k.mira) == (pagina, mira) && (k.escala, k.noche) != (escala, noche)).map(|(k, t)| (*k, t.0.clone())).collect();
+        let mut v: Vec<_> = e.hechas.iter().filter(|(k, _)| (k.pagina, k.mira) == (pagina, mira) && (k.escala, k.noche, k.version) != (escala, noche, version)).map(|(k, t)| (*k, t.0.clone())).collect();
         let igual = |k: &Clave| k.escala == escala;
-        v.sort_by(|a, b| igual(&a.0).cmp(&igual(&b.0)).then(f64::from_bits(a.0.escala).total_cmp(&f64::from_bits(b.0.escala))));
+        v.sort_by(|a, b| igual(&a.0).cmp(&igual(&b.0)).then(f64::from_bits(a.0.escala).total_cmp(&f64::from_bits(b.0.escala))).then(a.0.version.cmp(&b.0.version)));
         v
     }
     /// ¿Queda algo por dibujar?
@@ -162,6 +164,12 @@ fn trabaja(c: &Comun) {
         let turno = e.turno;
         if let Some(v) = e.hechas.insert(k, (Arc::new(t), turno)) {
             e.bytes -= v.0.px.len();
+        }
+        // las de este trozo de antes de cambiar la página ya no hacen falta
+        let viejas: Vec<Clave> = e.hechas.keys().filter(|x| x.version < k.version && Clave { version: k.version, ..**x } == k).copied().collect();
+        for v in viejas {
+            let t = e.hechas.remove(&v).unwrap();
+            e.bytes -= t.0.px.len();
         }
         // fuera las que hace más que no se usan
         while e.bytes > c.tope && e.hechas.len() > 1 {

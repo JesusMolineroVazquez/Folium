@@ -1,8 +1,8 @@
 # Estado del trabajo
 
-La última versión es la 0.4.1, la misma para Android y Windows. Lleva los arreglos del motor del 1-1-2027 (rayados apretados y los 24
-fallos de PDF Arena). De la 0.4.0: miniaturas de las páginas, marcadores, página a página, doble página, girar,
-recortar los márgenes, compartir e imprimir. Notas para retomarlo si se corta.
+La última versión es la 0.5.0, la misma para Android y Windows: guarda cambios en los PDFs, anota, rellena formularios y firma. Antes, la 0.4.1
+trajo los arreglos del motor del 1-1-2027 (rayados apretados y los 24 fallos de PDF Arena), y la 0.4.0, miniaturas, marcadores, página a
+página, doble página, girar, recortar los márgenes, compartir e imprimir. Notas para retomarlo si se corta.
 
 ## Hecho, medido con `herramientas/mide.py` y los criterios de PDF Arena (31-12-2026, 4 núcleos)
 - Páginas corrientes 408 de 408. Texto 177 de 177.
@@ -12,8 +12,8 @@ recortar los márgenes, compartir e imprimir. Notas para retomarlo si se corta.
   `type3_advance`) los tres jueces las esconden.
 - PDFs reales 797 de 800. `bug1671312_ArialNarrow` e `issue4934` piden una Arial Narrow que no llevan y la de repuesto es otra;
   `issue20453` da números de glifo de una Arial que no lleva, y cada juez dibuja letras distintas y ninguna es la buena.
-- Documentos de internet, la lista fija de PDF Arena: 2421 de 2425 páginas (la 0.1.1, 2383). Las otras cuatro: bordes
-  de rectángulos que tapan un píxel a medias (0760925, 1861254) y un «1» de una fuente de repuesto (7032068, dos páginas).
+- Documentos de internet, la lista fija de PDF Arena: 2424 de 2425 páginas (la 0.1.1, 2383). La que falta son
+  bordes de rectángulos que tapan un píxel a medias (1861254).
 - Medición oficial de PDF Arena (1-1-2027, versión `9ca5f93`): 97,8 %, puesto 16 de 61. Perdía 13 PDFs reales por las letras de
   repuesto: Times, Helvetica y Courier sin incrustar salen ahora de las fuentes Foxit, y Arial, Times New Roman y las demás de
   Windows, del sistema si están (en el Mac de la arena lo están; aquí se ha comprobado poniéndolas un rato en su carpeta). Y una
@@ -86,6 +86,14 @@ recortar los márgenes, compartir e imprimir. Notas para retomarlo si se corta.
 - Los marcadores se guardan en la aplicación, no en el PDF: `%APPDATA%\Folium\apuntes.txt` en Windows y las preferencias en Android.
 - Imprimir: en Windows se dibuja a la resolución del papel, hasta 600 puntos por pulgada, a franjas y en otro hilo. En Android se le da el
   PDF tal cual si Android sabe leerlo; si no, o si tiene contraseña, las páginas dibujadas a 200 puntos por pulgada.
+- Cambiar el documento (0.5.0). Cómo funciona está en [ESTRUCTURA.md](ESTRUCTURA.md). Comprobado:
+  - Anotar, rellenar, guardar, volver a abrir y deshacer en unos 1.500 PDFs (`examples/repasa.rs`): los bytes de antes siguen iguales y lo
+    guardado se ve como lo que había en memoria. PDFium y qpdf los leen igual de bien que los originales.
+  - El dibujo no cambia: 3.675 PDFs, byte a byte, contra la 0.4.1.
+  - Firmas con RSA de 2048 y 4096 y curvas P-256, P-384 y P-521, también en documentos con contraseña: pyHanko y Poppler (`pdfsig`) las dan
+    por válidas, y las nuestras y las suyas se ven alteradas en cuanto se toca un byte.
+  - Lo que no hace: sello de tiempo, mirar si un certificado se ha anulado (haría falta la red), las cuentas en JavaScript de algunos
+    formularios, los formularios XFA, y anotar en páginas que no tienen número de objeto (rarísimas).
 - App de Windows, probada en Wine. App de Android, probada con la versión firmada en un emulador sin aceleración (Android 11).
 
 ## Nota estimada
@@ -94,9 +102,12 @@ faltan los documentos que PDF Arena no enseña.
 
 ## Falta
 1. Lo siguiente de la interfaz: el orden está al final de [ESTRUCTURA.md](ESTRUCTURA.md).
-2. Probar la 0.4.1 en un teléfono de verdad, y en un Windows de verdad con una impresora.
+2. Probar la 0.5.0 en un teléfono y en un Windows de verdad: el lápiz, guardar, y firmar también con una tarjeta o el DNIe en Windows. De
+   las firmas, Acrobat y VALIDe ya dan por válida una hecha con un certificado de la FNMT (PAdES Baseline-B, 2-1-2027).
 3. Instalador de Windows, y compartir con la ventana de Windows: ahora se copia el archivo para pegarlo donde haga falta.
 4. Si se quiere apurar: el fractal, el «monstruo» que más se aleja. Del abismo queda 1,1 s de lectura (sobre todo descomprimir 540 MB en
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
 5. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y
    `sistema.rs` solo sabe usar las TrueType.
+6. Con la máquina muy cargada, una de las páginas corrientes, la `p393`, sale a veces con unos 200 píxeles distintos,
+   un 17 % de las veces. Ya pasaba en la 0.4.1: algo depende del reparto entre hilos. Si `compara.py` lo señala, repetirlo suelto.

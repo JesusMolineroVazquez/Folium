@@ -74,10 +74,12 @@ class Recientes(private val c: Context) {
     private fun tira(u: Uno) {
         portada(u.uri).delete()
         if (u.volver) {
-            try {
-                c.contentResolver.releasePersistableUriPermission(u.uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-                // ya no lo teníamos
+            for (m in intArrayOf(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                try {
+                    c.contentResolver.releasePersistableUriPermission(u.uri, m)
+                } catch (_: SecurityException) {
+                    // ya no lo teníamos
+                }
             }
         }
     }

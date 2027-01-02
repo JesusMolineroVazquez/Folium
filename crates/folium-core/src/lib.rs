@@ -41,5 +41,11 @@ pub mod texto;
 
 pub mod hoja;
 
+// cambiar el documento: lo que se añade al fichero, las anotaciones, los formularios y las firmas
+pub mod anota;
+pub mod escribe;
+pub mod firma;
+pub mod formulario;
+
 // a dónde se puede ir: el índice y los enlaces
 pub mod indice;

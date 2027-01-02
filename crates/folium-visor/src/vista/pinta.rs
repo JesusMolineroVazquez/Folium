@@ -63,7 +63,7 @@ impl Vista {
         let (y0, y1) = ((-y - margen).max(0) / l, (self.h as i64 + margen - y).min(h as i64));
         for ty in y0..(y1.max(0) + l - 1) / l {
             for tx in x0..(x1.max(0) + l - 1) / l {
-                v.push(Clave { pagina: i as u32, escala: self.escala.to_bits(), x: tx as u16, y: ty as u16, noche: self.noche, mira });
+                v.push(Clave { pagina: i as u32, escala: self.escala.to_bits(), x: tx as u16, y: ty as u16, noche: self.noche, mira, version: self.libro.version(i) });
             }
         }
     }
@@ -79,14 +79,16 @@ impl Vista {
         let ven = self.visibles();
         let mut pide = vec![];
         let mut entero = true;
+        let mut faltan = vec![];
         for q in &ven {
             let mut ks = vec![];
             self.teselas(*q, 0, &mut ks);
             let hechas: Vec<_> = ks.iter().map(|k| self.taller.toma(k)).collect();
             if hechas.iter().any(|t| t.is_none()) {
                 entero = false;
+                faltan.push(q.0);
                 self.papel(sal, q);
-                for (k, t) in self.taller.otras(q.0 as u32, self.mira(q.0), self.escala.to_bits(), self.noche) {
+                for (k, t) in self.taller.otras(q.0 as u32, self.mira(q.0), self.escala.to_bits(), self.noche, self.libro.version(q.0)) {
                     self.estira(sal, q, &k, &t);
                 }
             }
@@ -119,6 +121,7 @@ impl Vista {
             let n = self.paginas();
             r.pide((a.0..=b.0).chain(b.0 + 1..b.0 + 4).chain((a.0.saturating_sub(3)..a.0).rev()).filter(|i| *i < n));
         }
+        self.pinta_encima(sal, &ven, &faltan);
         self.marca_letras(sal, &ven);
         for q in ven.iter().filter(|q| self.marcadas.contains(&q.0)) {
             self.cinta(sal, q);
@@ -202,7 +205,7 @@ impl Vista {
             .map(|i| {
                 let m = mira.medidas(self.originales.get(i).map_or((612.0, 792.0), |m| (m.0 as f64, m.1 as f64)));
                 let escala = (w.min(LADO) as f64 / m.0).min(h.min(LADO) as f64 / m.1);
-                Clave { pagina: i as u32, escala: escala.to_bits(), x: 0, y: 0, noche: self.noche, mira }
+                Clave { pagina: i as u32, escala: escala.to_bits(), x: 0, y: 0, noche: self.noche, mira, version: self.libro.version(i) }
             })
             .collect();
         self.taller.pide_minis(&claves);

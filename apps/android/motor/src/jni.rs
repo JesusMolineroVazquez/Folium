@@ -28,36 +28,36 @@ const NUEVO_BYTES: usize = 176; // NewByteArray
 const NUEVO_ENTEROS: usize = 179; // NewIntArray
 const NUEVO_REALES: usize = 181; // NewFloatArray
 const LEE_BYTES: usize = 200; // GetByteArrayRegion
+const LEE_ENTEROS: usize = 203; // GetIntArrayRegion
 const LEE_REALES: usize = 205; // GetFloatArrayRegion
 const PON_BYTES: usize = 208; // SetByteArrayRegion
 const PON_ENTEROS: usize = 211; // SetIntArrayRegion
 const PON_REALES: usize = 213; // SetFloatArrayRegion
 
-/// Un `byte[]` de Java, copiado; vacío si es nulo.
-pub unsafe fn bytes(e: Env, a: Obj) -> Vec<u8> {
+/// Un vector de Java, copiado; vacío si es nulo.
+unsafe fn copiado<T: Clone + Default>(e: Env, a: Obj, lee: usize) -> Vec<T> {
     if a.is_null() {
         return vec![];
     }
     let t = &**e;
     let largo: extern "system" fn(Env, Obj) -> i32 = std::mem::transmute(t[LARGO]);
-    let lee: extern "system" fn(Env, Obj, i32, i32, *mut u8) = std::mem::transmute(t[LEE_BYTES]);
+    let lee: extern "system" fn(Env, Obj, i32, i32, *mut T) = std::mem::transmute(t[lee]);
     let n = largo(e, a).max(0);
-    let mut v = vec![0; n as usize];
+    let mut v = vec![T::default(); n as usize];
     lee(e, a, 0, n, v.as_mut_ptr());
     v
 }
-/// Un `float[]` de Java, copiado; vacío si es nulo.
+/// Un `byte[]`.
+pub unsafe fn bytes(e: Env, a: Obj) -> Vec<u8> {
+    copiado(e, a, LEE_BYTES)
+}
+/// Un `int[]`.
+pub unsafe fn lee_enteros(e: Env, a: Obj) -> Vec<i32> {
+    copiado(e, a, LEE_ENTEROS)
+}
+/// Un `float[]`.
 pub unsafe fn lee_reales(e: Env, a: Obj) -> Vec<f32> {
-    if a.is_null() {
-        return vec![];
-    }
-    let t = &**e;
-    let largo: extern "system" fn(Env, Obj) -> i32 = std::mem::transmute(t[LARGO]);
-    let lee: extern "system" fn(Env, Obj, i32, i32, *mut f32) = std::mem::transmute(t[LEE_REALES]);
-    let n = largo(e, a).max(0);
-    let mut v = vec![0.0; n as usize];
-    lee(e, a, 0, n, v.as_mut_ptr());
-    v
+    copiado(e, a, LEE_REALES)
 }
 /// Un vector nuevo de Java con lo que hay en `v`; nulo si no hay memoria, y entonces Java lanza su error.
 unsafe fn vector<T>(e: Env, v: &[T], nuevo: usize, pon: usize) -> Obj {
@@ -78,7 +78,11 @@ pub unsafe fn reales(e: Env, v: &[f32]) -> Obj {
 pub unsafe fn enteros(e: Env, v: &[i32]) -> Obj {
     vector(e, v, NUEVO_ENTEROS, PON_ENTEROS)
 }
+/// Un `byte[]`.
+pub unsafe fn octetos(e: Env, v: &[u8]) -> Obj {
+    vector(e, v, NUEVO_BYTES, PON_BYTES)
+}
 /// Un `byte[]`, que lleva texto en UTF-8.
 pub unsafe fn texto(e: Env, v: &str) -> Obj {
-    vector(e, v.as_bytes(), NUEVO_BYTES, PON_BYTES)
+    octetos(e, v.as_bytes())
 }

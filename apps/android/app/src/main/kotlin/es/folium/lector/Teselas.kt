@@ -7,11 +7,11 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.ln
 
-/** Un trozo de página a un tamaño: la página, su ancho en píxeles, la columna y la fila, si tiene el papel oscuro y cómo se mira. */
-data class Clave(val pagina: Int, val ancho: Int, val x: Int, val y: Int, val noche: Boolean, val mira: Mira = Mira())
+/** Un trozo de página a un tamaño: la página, su ancho en píxeles, la columna y la fila, si tiene el papel oscuro, cómo se mira y cuántas veces había cambiado. */
+data class Clave(val pagina: Int, val ancho: Int, val x: Int, val y: Int, val noche: Boolean, val mira: Mira = Mira(), val version: Int = 0)
 
-/** Una página entera en pequeño: lo que mide, en píxeles, si tiene el papel oscuro y cuántos cuartos de vuelta lleva. */
-data class Mini(val pagina: Int, val ancho: Int, val alto: Int, val noche: Boolean, val giro: Int)
+/** Una página entera en pequeño: lo que mide, en píxeles, si tiene el papel oscuro, cuántos cuartos de vuelta lleva y cuántas veces había cambiado. */
+data class Mini(val pagina: Int, val ancho: Int, val alto: Int, val noche: Boolean, val giro: Int, val version: Int = 0)
 
 class Tesela(val clave: Clave, val mapa: Bitmap, val w: Int, val h: Int) {
     /** El último fotograma en que se ha visto. */
@@ -141,12 +141,12 @@ class Teselas(
     fun hay(k: Clave) = synchronized(cerrojo) { hechas.containsKey(k) }
 
     /**
-     * Las teselas de una página que no son de ese ancho o de ese papel, para enseñar algo mientras se dibuja la buena: de menor a mayor,
-     * y a igual tamaño encima las del papel que toca. Solo las que se miran igual.
+     * Las teselas de una página que no son de ese ancho, de ese papel o de como está ahora, para enseñar algo mientras se dibuja la
+     * buena: las de antes de cambiarla debajo, luego de menor a mayor, y a igual tamaño encima las del papel que toca. Solo las que se miran igual.
      */
-    fun otras(pagina: Int, ancho: Int, noche: Boolean, mira: Mira): List<Tesela> = synchronized(cerrojo) {
-        hechas.values.filter { it.clave.pagina == pagina && (it.clave.ancho != ancho || it.clave.noche != noche) && it.clave.mira == mira }
-            .onEach { it.visto = fotograma }.sortedWith(compareBy({ it.clave.ancho }, { it.clave.noche == noche }))
+    fun otras(pagina: Int, ancho: Int, noche: Boolean, mira: Mira, version: Int): List<Tesela> = synchronized(cerrojo) {
+        hechas.values.filter { it.clave.pagina == pagina && (it.clave.ancho != ancho || it.clave.noche != noche || it.clave.version != version) && it.clave.mira == mira }
+            .onEach { it.visto = fotograma }.sortedWith(compareBy({ it.clave.version }, { it.clave.ancho }, { it.clave.noche == noche }))
     }
 
     /** Ya no se ve: se para lo que se esté haciendo y solo se guarda lo último que se ha visto. */

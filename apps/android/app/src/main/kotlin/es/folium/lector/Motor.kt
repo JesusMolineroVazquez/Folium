@@ -102,4 +102,79 @@ object Motor {
 
     /** Las de una página: desde y hasta qué letra va cada una. */
     external fun halladas(busqueda: Long, pagina: Int): IntArray
+
+    // ---- cambiar el documento: lo que no dice que tarda se puede llamar desde la interfaz ----
+
+    /** Cuántas veces ha cambiado una página desde que se abrió. */
+    external fun version(libro: Long, pagina: Int): Int
+
+    /** Lo que se puede tocar de una página; lo entiende [Encima.lee]. Puede tardar la primera vez. */
+    external fun encima(libro: Long, pagina: Int): ByteArray
+
+    /** La anotación que hay en un punto, o -1. Todo va en puntos. */
+    external fun notaEn(libro: Long, pagina: Int, x: Float, y: Float, holgura: Float): Long
+
+    /** Resalta (0), subraya (1) o tacha (2) lo que hay entre dos sitios. */
+    external fun marca(libro: Long, que: Int, p0: Int, a: Int, p1: Int, b: Int, tinta: Int): Boolean
+
+    /** Dibuja un trazo, siguiendo el dibujo [sigue] si no es -1. Como casi todo lo de aquí, da cuál es, o -1. */
+    external fun traza(libro: Long, pagina: Int, puntos: FloatArray, tinta: Int, grosor: Float, rotulador: Boolean, sigue: Long): Long
+    external fun borra(libro: Long, pagina: Int, x: Float, y: Float, holgura: Float): Boolean
+    external fun ponNota(libro: Long, pagina: Int, x: Float, y: Float, que: ByteArray, tinta: Int): Long
+    external fun escribe(libro: Long, pagina: Int, id: Long, que: ByteArray): Long
+    external fun coloca(libro: Long, pagina: Int, id: Long, caja: FloatArray): Long
+    external fun quita(libro: Long, pagina: Int, id: Long): Boolean
+
+    /** Pone la firma a mano: los puntos van de 0 a 1, todos seguidos, y [largos] dice cuántos tiene cada trazo. */
+    external fun ponMano(libro: Long, pagina: Int, puntos: FloatArray, largos: IntArray, caja: FloatArray, tinta: Int, grosor: Float): Long
+
+    /** Rellena un campo con una de las tres cosas; las otras, nulas o -1. */
+    external fun rellena(libro: Long, campo: Int, que: ByteArray?, puesto: Int, elegidas: IntArray?): Boolean
+    external fun deshace(libro: Long, atras: Boolean): Boolean
+
+    /** 1 si hay cambios sin guardar, más 2 si se puede deshacer, más 4 si se puede rehacer. */
+    external fun estado(libro: Long): Int
+
+    /**
+     * Guarda los cambios detrás de lo que tiene el fichero que se abrió, del que [fd] lee y escribe. Da 0 si ha ido bien, 1 si el fichero
+     * ya no es el mismo, 2 si no se puede escribir y 3 si el motor no ha sabido. Puede tardar.
+     */
+    external fun guarda(libro: Long, fd: Int): Int
+
+    /** Escribe en [fd], que está vacío, el documento con los cambios, o con la firma que da [acaba]. Puede tardar. */
+    external fun copia(libro: Long, fd: Int, cola: ByteArray?): Int
+    external fun guardado(libro: Long)
+
+    /** Qué documento es, para saber de cuál son los cambios de un [borrador]. */
+    external fun huella(libro: Long): ByteArray
+    external fun borrador(libro: Long): ByteArray
+    external fun aplica(libro: Long, borrador: ByteArray): Boolean
+
+    // ---- firmas con certificado ----
+
+    /** -1 si no trae firmas; si no, lo que deja hacer quien firmó: 1 nada, 2 rellenar y firmar, 3 también notas; 0, no lo dice. */
+    external fun permiso(libro: Long): Int
+
+    /** Las firmas que trae, ya comprobadas; las entiende [Firma.lee]. Puede tardar. */
+    external fun firmas(libro: Long): ByteArray
+
+    /** De quién es un certificado y quién lo da. */
+    external fun titular(der: ByteArray): ByteArray
+
+    /** Por qué no se ha podido firmar. */
+    external fun porque(): ByteArray
+
+    /**
+     * Prepara una firma, en el campo [campo] o, si es -1, en el sitio [caja] de la [pagina]; con [caja] nula no se ve. [cadena] son los
+     * certificados seguidos y [largos] lo que mide cada uno. Lo que da se acaba con [acaba] o con [noFirma]; 0 si no se puede. Puede tardar.
+     */
+    external fun prepara(
+        libro: Long, cadena: ByteArray, largos: IntArray, campo: Int, pagina: Int, caja: FloatArray?, letrero: ByteArray, puntos: FloatArray?,
+        trozos: IntArray?, forma: Float, tinta: Int, grosor: Float, motivo: ByteArray, hora: Long, huso: Int,
+    ): Long
+
+    /** Lo que hay que firmar con la clave, con SHA-256. */
+    external fun porFirmar(firmando: Long): ByteArray
+    external fun acaba(firmando: Long, firma: ByteArray): ByteArray?
+    external fun noFirma(firmando: Long)
 }
