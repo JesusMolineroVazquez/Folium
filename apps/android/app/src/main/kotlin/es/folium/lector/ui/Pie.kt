@@ -124,7 +124,9 @@ class Pie(c: Context, private val quien: Quien, private val tareas: Boolean) : L
         val v = o.colores ?: return
         opciones.addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            val lado = LayoutParams(context.dp(44), context.dp(44))
+            // en un teléfono estrecho, algo más juntos: que quepan todos
+            val cuantos = v.size + if (o.gruesos) 3 else 0
+            val lado = LayoutParams(context.dp(minOf(44, (resources.configuration.screenWidthDp - 32) / cuantos)), context.dp(44))
             v.forEachIndexed { i, color ->
                 addView(Muestra(context, 0xFF000000.toInt() or color, 13f, i == o.color, true).apply {
                     contentDescription = context.getString(R.string.color_n, i + 1)

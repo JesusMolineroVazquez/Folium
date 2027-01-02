@@ -48,11 +48,20 @@ class Cajon(c: Context) : FrameLayout(c) {
 
     private var abajo = 0
     private var arriba = 0
+    private var lados = 0
 
     fun margenes(l: Int, t: Int, r: Int, b: Int) {
         abajo = b
         arriba = t
-        hoja.setPadding(l, 0, r, b)
+        lados = maxOf(l, r)
+        ajusta()
+    }
+
+    /** Si no llega a los bordes, tampoco a lo que haya en ellos. */
+    private fun ajusta() {
+        val suelta = (((parent as? View)?.width ?: 0) - context.mide(R.dimen.cajon)) / 2
+        val l = (lados - maxOf(suelta, 0)).coerceAtLeast(0)
+        hoja.setPadding(l, 0, l, abajo)
     }
 
     /** Lo abre con [dentro]. [parte] es lo que ocupa de alto; sin decirlo, lo que haga falta. Sin [velar], se sigue viendo lo de detrás. */
@@ -63,6 +72,7 @@ class Cajon(c: Context) : FrameLayout(c) {
         titulo.text = t
         hueco.removeAllViews()
         hueco.addView(dentro)
+        ajusta()
         val alto = (parent as View).height
         hoja.layoutParams = (hoja.layoutParams as LayoutParams).apply {
             width = if ((parent as View).width > context.mide(R.dimen.cajon)) context.mide(R.dimen.cajon) else LLENA

@@ -11,6 +11,7 @@
     <!-- barras y fichas; huecos y campos; lo de detrás de las páginas -->
     <color name="fondo">#FFFFFFFF</color>
     <color name="hueco">#FFEEF1F3</color>
+    <color name="inicio">@color/hueco</color>
     <color name="mesa">#FFE4E8EA</color>
     <color name="letra">#FF1B2024</color>
     <color name="suave">#FF535D64</color>

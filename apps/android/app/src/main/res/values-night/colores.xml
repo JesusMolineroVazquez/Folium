@@ -7,6 +7,7 @@
     <color name="sobre_tinte">#FFFFD3D5</color>
     <color name="fondo">#FF1D2124</color>
     <color name="hueco">#FF2B3135</color>
+    <color name="inicio">@color/mesa</color>
     <color name="mesa">#FF0E1011</color>
     <color name="letra">#FFECEFF0</color>
     <color name="suave">#FFA9B2B8</color>

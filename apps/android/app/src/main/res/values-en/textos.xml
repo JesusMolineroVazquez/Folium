@@ -199,7 +199,7 @@
     <string name="escribir_numero">Type the page number</string>
     <string name="sin_capas">This document has no layers.</string>
     <string name="sin_medidas">The distances and areas you measure show up here.\n\nThere are none yet.</string>
-    <string name="haz_marca">Run your finger over the text. Tap to mark a single word</string>
+    <string name="haz_marca">Run your finger over the text, or tap a word</string>
     <string name="haz_trazo">Draw on the page. Move it with two fingers</string>
     <string name="haz_goma">Tap what you want to erase</string>
     <plurals name="n_paginas">

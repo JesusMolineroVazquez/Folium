@@ -53,6 +53,7 @@ internal class Ficha(c: Context, icono: Int, nombre: Int, private val fondoEnIco
         scaleType = ImageView.ScaleType.CENTER
     }
     private val letra = c.letrero(12f).apply {
+        letterSpacing = 0.02f
         setText(nombre)
         gravity = Gravity.CENTER
     }

@@ -200,7 +200,7 @@
     <string name="escribir_numero">Escribir el número de la página</string>
     <string name="sin_capas">Este documento no tiene capas.</string>
     <string name="sin_medidas">Aquí salen las distancias y las áreas que midas.\n\nTodavía no hay ninguna.</string>
-    <string name="haz_marca">Pasa el dedo por el texto. Con un toque se marca una palabra</string>
+    <string name="haz_marca">Pasa el dedo por el texto, o toca una palabra</string>
     <string name="haz_trazo">Dibuja en la página. Con dos dedos la mueves</string>
     <string name="haz_goma">Toca lo que quieras borrar</string>
     <plurals name="n_paginas">
