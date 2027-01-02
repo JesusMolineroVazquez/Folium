@@ -27,6 +27,7 @@ import android.widget.OverScroller
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -1219,7 +1220,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private fun limites(): Pair<Double, Double> {
         val p = plano ?: return 1.0 to 1.0
         val cabe = (libreH - cabecera - pie) / p.altoDe(p.fila(pagina))
-        return minOf(ajuste, maxOf(cabe, ajuste * 0.2)) to ajuste * 60
+        val min = floor(maxOf(cabe, ajuste * 0.2)).coerceAtLeast(1.0)
+        // a tan poco de lo normal se vuelve siempre a lo normal: no se puede ir
+        return (if (min > ajuste * (1 - PEGA)) ajuste else min) to ajuste * 60
     }
 
     /** Deja la página en [w] píxeles de ancho sin que se mueva lo que hay en ([cx], [cy]). */
@@ -1241,7 +1244,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         if (BuildConfig.MIDE) teselas?.let { crono.empieza(it) }
         // el tamaño de las teselas es entero; con el mismo redondeo casan las páginas
         val (min, _) = limites()
-        if (abs(ancho - ajuste) < ajuste * 0.04) amplia(ajuste, width / 2f, height / 2f)
+        if (abs(ancho - ajuste) < ajuste * PEGA) amplia(ajuste, width / 2f, height / 2f)
         else amplia(ancho.roundToInt().toDouble().coerceAtLeast(min), width / 2f, height / 2f)
         invalidate()
     }
@@ -1250,7 +1253,11 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     private var zoomY = 0f
     private val zoom = Muelle(0.0) { amplia(exp(it), zoomX, zoomY) }
 
+    private val minimo = Minimo()
+    private val enLoMinimo get() = Minimo.es(ancho, limites().first)
+
     private fun ampliaDespacio(w: Double, cx: Float, cy: Float) {
+        if (w < ancho && enLoMinimo) return
         rueda.abortAnimation()
         zoomX = cx
         zoomY = cy
@@ -1266,7 +1273,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             zoom.para()
             quieto()
             gesto = Gesto.MUEVE
-            ampliando = true
+            // en lo mínimo se sigue viendo lo bueno hasta que se amplíe de verdad
+            ampliando = plano != null && !enLoMinimo
+            minimo.empieza()
             fx = d.focusX
             fy = d.focusY
             parent?.requestDisallowInterceptTouchEvent(true)
@@ -1278,7 +1287,18 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             y += (fy - d.focusY).toDouble()
             fx = d.focusX
             fy = d.focusY
-            amplia(ancho * d.scaleFactor, fx, fy)
+            var k = d.scaleFactor.toDouble()
+            if (!ampliando) {
+                if (enLoMinimo) k = minimo.amplia(k)
+                ampliando = k != 1.0
+            }
+            amplia(ancho * k, fx, fy)
+            if (k < 1 && enLoMinimo) {
+                // se ha llegado: ya está dibujado, y no cambia aunque se sigan juntando
+                ampliando = false
+                minimo.empieza()
+                amplia(limites().first, fx, fy)
+            }
             return true
         }
 
@@ -1456,6 +1476,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         private const val PAPEL = 0xFFFFFFFF.toInt()
         private const val PAPEL_NOCHE = 0xFF141414.toInt()
         private const val CINTA = 0xFFC8322B.toInt()
+
+        /** Al acabar de ampliar, a menos de esto de lo normal se deja en lo normal. */
+        private const val PEGA = 0.04
 
         /** Lo que se ve del asa, sin escalar. */
         private const val ANCHO_ASA = 28f
