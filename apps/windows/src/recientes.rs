@@ -89,8 +89,10 @@ pub struct Ajustes {
     pub noche: bool,
     /// Se quiere ver el panel de la izquierda: con el índice, solo cuando lo haya.
     pub indice: bool,
-    /// Lo que hay puesto en él: 0, el índice; 1, las páginas; 2, los marcadores; 3, las notas, y 4, las capas.
+    /// Lo que hay puesto en él: 0, el índice; 1, las páginas, y 2, los marcadores.
     pub hoja: usize,
+    /// Se quiere ver el de la derecha, con las notas o las medidas, cuando se está a eso.
+    pub derecha: bool,
     /// Página a página, en vez de seguidas; de dos en dos, y con la primera aparte.
     pub de_una: bool,
     pub doble: bool,
@@ -100,13 +102,13 @@ impl Ajustes {
     pub fn lee() -> Ajustes {
         let t = lee("ajustes.txt");
         let si = |n: &str, d: bool| t.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('=')).map_or(d, |v| v.trim() == "1");
-        let hoja = t.lines().find_map(|l| l.strip_prefix("panel=")?.trim().parse().ok()).filter(|h| *h < 5).unwrap_or(0);
-        Ajustes { noche: si("noche", false), indice: si("indice", true), hoja, de_una: si("de_una", false), doble: si("doble", false), portada: si("portada", false) }
+        let hoja = t.lines().find_map(|l| l.strip_prefix("panel=")?.trim().parse().ok()).filter(|h| *h < 3).unwrap_or(0);
+        Ajustes { noche: si("noche", false), indice: si("indice", true), hoja, derecha: si("derecha", true), de_una: si("de_una", false), doble: si("doble", false), portada: si("portada", false) }
     }
     pub fn guarda(&self) {
         escribe("ajustes.txt", &format!(
-            "noche={}\nindice={}\npanel={}\nde_una={}\ndoble={}\nportada={}\n",
-            self.noche as u8, self.indice as u8, self.hoja, self.de_una as u8, self.doble as u8, self.portada as u8
+            "noche={}\nindice={}\npanel={}\nderecha={}\nde_una={}\ndoble={}\nportada={}\n",
+            self.noche as u8, self.indice as u8, self.hoja, self.derecha as u8, self.de_una as u8, self.doble as u8, self.portada as u8
         ));
     }
 }

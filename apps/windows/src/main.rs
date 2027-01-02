@@ -11,8 +11,6 @@ mod app;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod apuntes;
 #[cfg(windows)]
-mod barra;
-#[cfg(windows)]
 mod campos;
 #[cfg(windows)]
 mod certificado;
@@ -26,24 +24,19 @@ mod idioma;
 #[cfg(windows)]
 mod imprime;
 #[cfg(windows)]
-mod inicio;
-#[cfg(windows)]
 mod instala;
-#[cfg(windows)]
-mod lateral;
-#[cfg(windows)]
-mod lienzo;
 #[cfg(windows)]
 mod mano;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mesa;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod orden;
 #[cfg(windows)]
 mod ordenes;
 #[cfg(windows)]
 mod organiza;
-#[cfg(windows)]
-mod panel;
 #[cfg(windows)]
 mod pestanas;
 #[cfg(windows)]
@@ -53,8 +46,8 @@ mod pregunta;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod recientes;
-#[cfg(windows)]
-mod tinta;
+#[cfg(any(windows, test))]
+mod ui;
 #[cfg(windows)]
 mod ventana;
 

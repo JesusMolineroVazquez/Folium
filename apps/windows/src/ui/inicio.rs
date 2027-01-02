@@ -1,4 +1,6 @@
 //! Lo que se ve sin ningún documento abierto: los últimos, con su portada y por dónde iba cada uno.
+use super::pintor::{Pintor, CENTRO, IZQUIERDA, PUNTOS};
+use super::tema::tema;
 use crate::api::*;
 use crate::idioma::{di, t};
 use crate::recientes::{carpeta, Recientes};
@@ -7,7 +9,6 @@ use folium_visor::libro::Libro;
 use folium_visor::mira::Mira;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::ptr::null_mut;
 
 /// Cuántos se enseñan, como mucho.
 pub const CUANTOS: usize = 12;
@@ -100,70 +101,48 @@ impl Inicio {
             (r.x0..r.x1).contains(&x) && (r.y0..r.y1).contains(&y)
         })
     }
-    /// Lo pinta en una imagen de `w`×`h` que ya tiene su fondo.
-    pub fn pinta(&mut self, dc: H, px: &mut [u32], (w, h): (usize, usize), rec: &Recientes, k: f64, noche: bool) {
-        let e = |x: f64| (x * k).round() as i32;
-        let (papel, borde, letra, floja) = if noche { (0x2A2C2E, 0x3A3D40, 0xF0F0F0, 0xA8A8A8) } else { (0xFFFFFF, 0xD4D6DA, 0x202020, 0x6A6A6A) };
+    /// Lo pinta en una imagen que ya tiene su fondo.
+    pub fn pinta(&mut self, p: &mut Pintor, rec: &Recientes, noche: bool) {
+        let (k, w, h, c) = (p.k, p.z.w, p.z.h, tema(noche));
         let n = rec.v.len().min(CUANTOS);
+        if n == 0 {
+            p.texto(t("Arrastra aquí un PDF o ábrelo con Ctrl+O"), 17.0, 400, c.floja, RECT { x0: 0, y0: 0, x1: w as i32, y1: h as i32 }, CENTRO);
+            return;
+        }
+        let x0 = ficha(0, k, w as i32).x0;
+        p.texto(t("Seguir leyendo"), 26.0, 700, c.letra, RECT { x0, y0: p.e(18.0), x1: w as i32, y1: p.e(52.0) }, IZQUIERDA);
+        p.texto(t("O arrastra aquí un PDF, o ábrelo con Ctrl+O"), 13.0, 400, c.floja, RECT { x0, y0: p.e(50.0), x1: w as i32, y1: p.e(70.0) }, IZQUIERDA);
         for (i, u) in rec.v.iter().take(n).enumerate() {
             let r = ficha(i, k, w as i32);
-            let caja = RECT { y1: r.y0 + e(ALTO), ..r };
-            let g = if self.encima == Some(i) { e(3.0).max(2) } else { 1 };
-            let fuera = RECT { x0: caja.x0 - g, y0: caja.y0 - g, x1: caja.x1 + g, y1: caja.y1 + g };
-            llena(px, w, h, &fuera, if self.encima == Some(i) { 0x2F8F7B } else { borde });
-            llena(px, w, h, &caja, papel);
-            if let Some(p) = self.portadas.entry(u.ruta.clone()).or_insert_with(|| lee(&u.ruta)) {
-                estira(px, w, h, &caja, p);
+            if r.y0 > h as i32 {
+                break;
             }
-        }
-        unsafe {
-            GdiFlush();
-            SetBkMode(dc, 1);
-            let pon = |t: &str, px: f64, peso: i32, color: u32, mut r: RECT, como: u32| {
-                let f = CreateFontW(-e(px), 0, 0, 0, peso, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
-                let viejo = SelectObject(dc, f);
-                SetTextColor(dc, color);
-                DrawTextW(dc, ancho(t).as_ptr(), -1, &mut r, como);
-                SelectObject(dc, viejo);
-                DeleteObject(f);
-            };
-            let x0 = ficha(0, k, w as i32).x0;
-            pon(t("Seguir leyendo"), 26.0, 600, letra, RECT { x0, y0: e(18.0), x1: w as i32, y1: e(52.0) }, 0x824);
-            pon(t("O arrastra aquí un PDF, o ábrelo con Ctrl+O"), 13.0, 400, floja, RECT { x0, y0: e(50.0), x1: w as i32, y1: e(70.0) }, 0x824);
-            for (i, u) in rec.v.iter().take(n).enumerate() {
-                let r = ficha(i, k, w as i32);
-                if r.y0 > h as i32 {
-                    break;
-                }
-                let y = r.y0 + e(ALTO + 7.0);
-                let nombre = u.ruta.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                // en una línea y, si no cabe, con puntos
-                pon(&nombre, 13.5, 600, letra, RECT { y0: y, y1: y + e(20.0), ..r }, 0x8824);
-                let t = if u.paginas > 0 { di("Página {} de {}", &[&(u.leyendo + 1), &u.paginas]) } else { di("Página {}", &[&(u.leyendo + 1)]) };
-                pon(&t, 12.5, 400, floja, RECT { y0: y + e(20.0), y1: y + e(38.0), ..r }, 0x8824);
-                if u.paginas > 1 {
-                    let y = y + e(44.0);
-                    let raya = |x1: i32, c: u32| {
-                        let p = CreateSolidBrush(c);
-                        FillRect(dc, &RECT { x0: r.x0, y0: y, x1, y1: y + e(3.0) }, p);
-                        DeleteObject(p);
-                    };
-                    raya(r.x1, if noche { 0x3A3634 } else { 0xDCD8D6 });
-                    raya(r.x0 + ((r.x1 - r.x0) as f64 * (u.leyendo as f64 / (u.paginas - 1) as f64).min(1.0)) as i32, 0x7B8F2F);
-                }
+            let caja = RECT { y1: r.y0 + p.e(ALTO), ..r };
+            let si = self.encima == Some(i);
+            let g = if si { p.e(4.0).max(2) } else { 1 };
+            p.redonda(RECT { x0: caja.x0 - g, y0: caja.y0 - g, x1: caja.x1 + g, y1: caja.y1 + g }, if si { 4.0 } else { 0.0 }, if si { c.acento } else { c.raya }, 255);
+            p.caja(caja, if noche { c.hueco } else { c.papel });
+            if let Some(d) = self.portadas.entry(u.ruta.clone()).or_insert_with(|| lee(&u.ruta)) {
+                unsafe { GdiFlush() };
+                estira(p.z.px(), w, h, &caja, d);
+            }
+            let y = r.y0 + p.e(ALTO + 7.0);
+            let nombre = u.ruta.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            // en una línea y, si no cabe, con puntos
+            p.texto(&nombre, 13.5, 600, c.letra, RECT { y0: y, y1: y + p.e(20.0), ..r }, IZQUIERDA | PUNTOS);
+            let t = if u.paginas > 0 { di("Página {} de {}", &[&(u.leyendo + 1), &u.paginas]) } else { di("Página {}", &[&(u.leyendo + 1)]) };
+            p.texto(&t, 12.5, 400, c.floja, RECT { y0: y + p.e(20.0), y1: y + p.e(38.0), ..r }, IZQUIERDA | PUNTOS);
+            if u.paginas > 1 {
+                let y = y + p.e(44.0);
+                let hasta = |x1: i32| RECT { x0: r.x0, y0: y, x1, y1: y + p.e(3.0) };
+                let (todo, leido) = (hasta(r.x1), hasta(r.x0 + ((r.x1 - r.x0) as f64 * (u.leyendo as f64 / (u.paginas - 1) as f64).min(1.0)) as i32));
+                p.caja(todo, c.raya);
+                p.caja(leido, c.acento);
             }
         }
     }
 }
 
-fn llena(px: &mut [u32], w: usize, h: usize, r: &RECT, c: u32) {
-    let (x0, x1) = (r.x0.clamp(0, w as i32) as usize, r.x1.clamp(0, w as i32) as usize);
-    for y in r.y0.clamp(0, h as i32) as usize..r.y1.clamp(0, h as i32) as usize {
-        if x0 < x1 {
-            px[y * w..][x0..x1].fill(c);
-        }
-    }
-}
 /// La portada, a lo ancho de la caja y desde arriba, o entera si es apaisada. Cada píxel, la media de los que le tocan.
 fn estira(px: &mut [u32], w: usize, h: usize, c: &RECT, p: &Portada) {
     let (cw, ch) = ((c.x1 - c.x0) as f64, (c.y1 - c.y0) as f64);
@@ -189,27 +168,11 @@ fn estira(px: &mut [u32], w: usize, h: usize, c: &RECT, p: &Portada) {
 }
 
 /// Un letrero encima de lo dibujado, para decir algo un momento. Su borde de la izquierda, o el de la derecha, cae en `x`.
-pub fn letrero(dc: H, t: &str, (x, y): (i32, i32), a_la_derecha: bool, max: i32, k: f64, noche: bool) {
-    let e = |x: f64| (x * k).round() as i32;
-    unsafe {
-        let f = CreateFontW(-e(13.5), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
-        let viejo = SelectObject(dc, f);
-        let t = ancho(t);
-        let mut r = RECT::default();
-        DrawTextW(dc, t.as_ptr(), -1, &mut r, 0xC20);
-        let w = (r.x1 + e(20.0)).min(max);
-        let x = if a_la_derecha { x - w } else { x };
-        let (fondo, letra) = if noche { (0x4A4644, 0xF0F0F0) } else { (0x302C2A, 0xFFFFFF) };
-        let p = CreateSolidBrush(fondo);
-        let mut r = RECT { x0: x, y0: y, x1: x + w, y1: y + e(28.0) };
-        FillRect(dc, &r, p);
-        DeleteObject(p);
-        (r.x0, r.x1) = (r.x0 + e(10.0), r.x1 - e(10.0));
-        SetBkMode(dc, 1);
-        SetTextColor(dc, letra);
-        // en una línea, tal cual y con puntos si no cabe
-        DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x8824);
-        SelectObject(dc, if viejo.is_null() { null_mut() } else { viejo });
-        DeleteObject(f);
-    }
+pub fn letrero(p: &mut Pintor, t: &str, (x, y): (i32, i32), a_la_derecha: bool, max: i32, noche: bool) {
+    let c = tema(noche);
+    let w = (p.mide(t, 13.5, 400) + p.e(24.0)).min(max);
+    let x = if a_la_derecha { x - w } else { x };
+    let r = RECT { x0: x, y0: y, x1: x + w, y1: y + p.e(30.0) };
+    p.redonda(r, 6.0, c.aviso, 255);
+    p.texto(t, 13.5, 400, c.en_aviso, RECT { x0: r.x0 + p.e(12.0), x1: r.x1 - p.e(12.0), ..r }, IZQUIERDA | PUNTOS);
 }

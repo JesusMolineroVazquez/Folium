@@ -2,9 +2,12 @@
 use crate::api::*;
 use crate::app::*;
 use crate::idioma::{di, t};
-use crate::ordenes::{elige_de, AREA, DISTANCIA, ESCALA, FLECHA, NUBE, RECUADRO};
+use crate::orden::*;
+use crate::ordenes::elige_de;
+use crate::ui::catalogo::Tarea;
+use crate::ui::cinta;
 use crate::pregunta::{pregunta, pregunta_larga, pregunta_letrero};
-use crate::{campos, certificado, mano, recientes, tinta};
+use crate::{campos, certificado, mano, recientes};
 use folium_core::anota::{self, Clase, Escala, Estilo, Punto, CUERPO, LETRA};
 use folium_core::formulario::{Campo, Tipo, Valor};
 use folium_visor::guardar::Pega;
@@ -21,6 +24,8 @@ pub enum Util {
     Lapiz,
     Rotulador,
     Goma,
+    /// Lo que se vaya seleccionando se resalta, se subraya o se tacha.
+    Marca(Clase),
     Nota,
     /// El siguiente clic dice dónde se escribe.
     Texto,
@@ -81,7 +86,7 @@ impl Anotar {
     /// De qué son los colores que se enseñan.
     pub fn cual(&self) -> usize {
         match self.util {
-            Util::Lapiz => 0,
+            Util::Lapiz | Util::Marca(Clase::Subrayado | Clase::Tachado) => 0,
             Util::Texto => 2,
             Util::Figura(_) | Util::Escala => 3,
             _ => 1,
@@ -125,12 +130,64 @@ pub fn dudas(v: H, t: &str) -> bool {
     unsafe { MessageBoxW(v, ancho(t).as_ptr(), ancho("Folium").as_ptr(), 0x134) == 6 }
 }
 
+/// La herramienta que se pone con una orden.
+pub fn util_de(id: usize) -> Option<Util> {
+    Some(match id {
+        RESALTAR => Util::Marca(Clase::Resaltado),
+        SUBRAYAR => Util::Marca(Clase::Subrayado),
+        TACHAR => Util::Marca(Clase::Tachado),
+        LAPIZ => Util::Lapiz,
+        ROTULADOR => Util::Rotulador,
+        GOMA => Util::Goma,
+        NOTA => Util::Nota,
+        TEXTO => Util::Texto,
+        FLECHA => Util::Figura(Clase::Flecha),
+        RECUADRO => Util::Figura(Clase::Recuadro),
+        NUBE => Util::Figura(Clase::Nube),
+        DISTANCIA => Util::Figura(Clase::Distancia),
+        AREA => Util::Figura(Clase::Area),
+        ESCALA => Util::Escala,
+        FIRMA_MANO => Util::Mano,
+        _ => return None,
+    })
+}
+/// De qué tarea es cada una.
+fn tarea_de(u: Util) -> Option<Tarea> {
+    match u {
+        Util::Nada => None,
+        Util::Figura(Clase::Distancia | Clase::Area) | Util::Escala => Some(Tarea::Medir),
+        Util::Mano | Util::Certificado => Some(Tarea::Firmar),
+        _ => Some(Tarea::Anotar),
+    }
+}
+/// Lo que hay que hacer con la que está puesta.
+pub fn pista(u: Util) -> &'static str {
+    match u {
+        Util::Nada => "",
+        Util::Marca(_) => t("Selecciona el texto que quieras marcar"),
+        Util::Lapiz | Util::Rotulador => t("Dibuja en la página"),
+        Util::Goma => t("Pasa por encima de lo que quieras borrar"),
+        Util::Texto => t("Haz clic donde quieras escribir"),
+        Util::Figura(Clase::Distancia) => t("Arrastra de un punto a otro"),
+        Util::Figura(Clase::Area) => t("Haz clic en cada esquina. Para acabar, vuelve a la primera o haz doble clic"),
+        Util::Figura(_) => t("Arrastra para dibujarla"),
+        Util::Escala => t("Dibuja una línea sobre una cota que conozcas"),
+        Util::Mano => t("Haz clic donde quieras poner la firma"),
+        Util::Certificado => t("Haz clic donde quieras que se vea la firma. Esc para dejarlo"),
+        Util::Nota => t("Haz clic donde quieras poner la nota"),
+    }
+}
+
 /// Cambia lo que se hace con el ratón; lo que ya estaba puesto, se quita.
 pub fn usa(v: H, u: Util) {
     campos::acaba(true);
     let u = if con(|a| a.anotar.util == u) == Some(true) { Util::Nada } else { u };
     if u != Util::Nada && !se_puede(v) {
         return;
+    }
+    // con algo seleccionado, es eso lo que se marca
+    if let (Util::Marca(c), Some(true)) = (u, con(|a| a.vista.as_ref().is_some_and(|v| v.seleccion().is_some()))) {
+        return marca(v, c);
     }
     if u == Util::Mano && mano::guardada().is_none() && !nueva_mano(v) {
         return;
@@ -144,69 +201,41 @@ pub fn usa(v: H, u: Util) {
             w.deja_trazo();
             w.deja_figura();
         }
-        match u {
-            Util::Texto => a.dice(t("Haz clic donde quieras escribir")),
-            Util::Figura(Clase::Distancia) => a.dice(t("Arrastra de un punto a otro")),
-            Util::Figura(Clase::Area) => a.dice(t("Haz clic en cada esquina. Para acabar, vuelve a la primera o haz doble clic")),
-            Util::Figura(_) => a.dice(t("Arrastra para dibujarla")),
-            Util::Escala => a.dice(t("Dibuja una línea sobre una cota que conozcas")),
-            Util::Mano => a.dice(t("Haz clic donde quieras poner la firma")),
-            Util::Certificado => a.dice(t("Haz clic donde quieras que se vea la firma. Esc para dejarlo")),
-            Util::Nota => a.dice(t("Haz clic donde quieras poner la nota")),
-            _ => a.repinta(),
+        if let Some(s) = tarea_de(u) {
+            a.tarea = s;
+        }
+        a.calla();
+        a.al_dia();
+        // si arriba no cabe, se dice un momento encima del documento
+        if u != Util::Nada && !cinta::cabe_la_pista() {
+            a.dice(pista(u));
         }
     });
-    if matches!(u, Util::Lapiz | Util::Rotulador | Util::Goma | Util::Texto | Util::Figura(_) | Util::Escala) {
-        tinta::abre(v);
-    }
-    tinta::al_dia();
 }
-/// Enseña la barra de dibujar, o la quita.
-pub fn alterna_barra(v: H) {
-    if tinta::abierta() {
-        deja(v);
-    } else if con(|a| a.vista.is_some()) == Some(true) {
-        usa(v, Util::Lapiz);
-    }
-}
-/// Vuelve a leer y quita la barra.
+/// Vuelve a leer, sin ninguna herramienta.
 pub fn deja(v: H) {
     con(|a| {
-        a.anotar.util = Util::Nada;
-        if let Some(w) = &mut a.vista {
-            w.deja_figura();
-        }
-        a.repinta();
+        a.deja_util();
+        a.calla();
+        a.al_dia();
     });
-    tinta::esconde();
     unsafe { SetFocus(v) };
-}
-/// El menú de las figuras o el de las medidas, debajo de su botón.
-pub fn menu_de_figuras(v: H, hijo: H, x: i32, y: i32, medir: bool) {
-    let u = con(|a| a.anotar.util);
-    let figuras = [(FLECHA, t("&Flecha"), Util::Figura(Clase::Flecha)), (RECUADRO, t("&Recuadro"), Util::Figura(Clase::Recuadro)), (NUBE, t("&Nube"), Util::Figura(Clase::Nube))];
-    let medidas = [(DISTANCIA, t("Medir una &distancia"), Util::Figura(Clase::Distancia)), (AREA, t("Medir un áre&a"), Util::Figura(Clase::Area)), (ESCALA, t("Cambiar la &escala…"), Util::Escala)];
-    let que = if medir { medidas } else { figuras };
-    let id = elige_de(hijo, x, y, &que.map(|(id, t, util)| (id, t, u == Some(util))));
-    if let Some(q) = que.iter().find(|q| q.0 == id).filter(|q| u != Some(q.2)) {
-        usa(v, q.2);
-    }
 }
 pub fn color(i: usize) {
     con(|a| {
         let c = a.anotar.cual();
         a.anotar.color[c] = i;
         a.guarda_pinceles();
+        a.repinta();
     });
-    tinta::al_dia();
 }
 pub fn grueso(i: usize) {
     con(|a| {
         let c = a.anotar.cual();
         a.anotar.grueso[c] = i;
         a.guarda_pinceles();
+        a.repinta();
     });
-    tinta::al_dia();
 }
 
 /// Resalta, subraya o tacha lo seleccionado.
@@ -227,7 +256,6 @@ pub fn marca(v: H, clase: Clase) {
             a.dice(t("Aquí no se puede marcar"));
         }
     });
-    tinta::al_dia();
 }
 pub fn deshace(v: H, atras: bool) {
     campos::acaba(true);
@@ -241,7 +269,6 @@ pub fn deshace(v: H, atras: bool) {
             }
         });
     }
-    tinta::al_dia();
 }
 /// Quita la anotación que tiene el marco.
 pub fn quita_elegida(v: H) {
@@ -264,7 +291,6 @@ pub fn quita(v: H, i: usize, id: u64) {
             a.dice(t("No se ha podido quitar"));
         }
     });
-    tinta::al_dia();
 }
 /// Enseña lo que dice una nota, para cambiarlo.
 pub fn abre_nota(v: H, i: usize, id: u64) {
@@ -306,6 +332,8 @@ pub fn aprieta(x: i32, y: i32) -> bool {
             }
             Util::Nota | Util::Mano | Util::Certificado | Util::Texto => return true,
             Util::Figura(_) | Util::Escala => return a.aprieta_figura(x, y),
+            // se selecciona como siempre, y al soltar se marca
+            Util::Marca(_) => return false,
             Util::Nada => {
                 if let (Some(esquina), Some((i, id)), Some((_, caja))) = (v.marco_en(fx, fy), a.anotar.elegida, v.marco) {
                     Gesto::Coge { pagina: i, id, caja, x, y, esquina, va: false }
@@ -374,6 +402,12 @@ fn movida(v: &Vista, i: usize, caja: [f32; 4], d: (f64, f64), esquina: bool) -> 
         let p = v.en_ventana(i, [0.0, 0.0, m.0 as f32, m.1 as f32]);
         let (dx, dy) = ((p[0] - c[0]).max(0.0) + (p[2] - c[2]).min(0.0), (p[1] - c[1]).max(0.0) + (p[3] - c[3]).min(0.0));
         v.en_pagina(i, [c[0] + dx, c[1] + dy, c[2] + dx, c[3] + dy])
+    }
+}
+/// Se acaba de seleccionar algo con la herramienta de marcar puesta.
+pub fn marca_lo_cogido(v: H) {
+    if let Some((Util::Marca(c), true)) = con(|a| (a.anotar.util, a.vista.as_ref().is_some_and(|v| v.seleccion().is_some()))) {
+        marca(v, c);
     }
 }
 /// Se ha soltado el botón.
@@ -445,7 +479,6 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
             _ => return false,
         },
     }
-    tinta::al_dia();
     true
 }
 fn pon_nota(v: H, x: i32, y: i32) {
@@ -743,7 +776,6 @@ pub fn rellena(id: u32, v: &Valor) {
         }
         a.al_dia();
     });
-    tinta::al_dia();
 }
 
 // ---- guardar ----

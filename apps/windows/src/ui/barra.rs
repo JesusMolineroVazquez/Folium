@@ -1,6 +1,10 @@
 //! La barra de buscar: arriba a la derecha, encima del documento.
+use super::iconos::Icono;
+use super::pintor::{avisa_al_salir, crea, en_pantalla, fuente, Pintor, DERECHA};
+use super::tema::{gdi, tema};
 use crate::api::*;
-use crate::ordenes::{orden, tecla, LISTA};
+use crate::orden::LISTA;
+use crate::ordenes::{orden, tecla};
 use crate::app::{buscar, cierra_barra, con as con_app, salta};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -15,7 +19,6 @@ struct Barra {
     v: H,
     campo: H,
     de_antes: isize,
-    fuente: H,
     pincel: H,
     k: f64,
     noche: bool,
@@ -44,56 +47,20 @@ impl Barra {
             (r.x0..r.x1).contains(&x) && (r.y0..r.y1).contains(&y)
         })
     }
-    /// Papel, letra, letra floja, borde y botón con el ratón encima.
-    fn colores(&self) -> [u32; 5] {
-        if self.noche {
-            [0x2B2928, 0xE8E8E8, 0xA8A4A0, 0x4A4644, 0x45413F]
-        } else {
-            [0xFFFFFF, 0x202020, 0x6E6A66, 0xD0CCC8, 0xEDEAE8]
-        }
-    }
-    unsafe fn pinta(&self, dc: H) {
-        let c = self.colores();
-        let mut r = RECT::default();
-        GetClientRect(self.v, &mut r);
-        let llena = |r: &RECT, c: u32| {
-            let p = CreateSolidBrush(c);
-            FillRect(dc, r, p);
-            DeleteObject(p);
-        };
-        llena(&r, c[3]);
+    fn pinta(&self, p: &mut Pintor) {
+        let c = tema(self.noche);
+        let (w, h) = (p.z.w as i32, p.z.h as i32);
+        p.limpia(c.raya);
         let g = self.e(1).max(1);
-        llena(&RECT { x0: g, y0: 0, x1: r.x1 - g, y1: r.y1 - g }, c[0]);
+        p.caja(RECT { x0: g, y0: 0, x1: w - g, y1: h - g }, c.barra);
         if let Some(i) = self.encima {
-            llena(&self.boton(i), c[4]);
+            p.redonda(self.boton(i), 6.0, c.hueco, 255);
         }
-        let viejo = SelectObject(dc, self.fuente);
-        SetBkMode(dc, 1);
-        SetTextColor(dc, c[2]);
-        let mut t = RECT { x0: self.e(176), y0: 0, x1: self.boton(0).x0 - self.e(8), y1: r.y1 };
-        DrawTextW(dc, ancho(&self.cuenta).as_ptr(), -1, &mut t, 0x26); // a la derecha, centrado a lo alto y en una línea
-        SelectObject(dc, viejo);
-        let pluma = CreatePen(0, self.e(2).max(1), c[1]);
-        let viejo = SelectObject(dc, pluma);
-        for i in 0..4 {
+        p.texto(&self.cuenta, 13.0, 400, c.floja, RECT { x0: self.e(176), y0: 0, x1: self.boton(0).x0 - self.e(8), y1: h }, DERECHA);
+        for (i, q) in [Icono::Arriba, Icono::Abajo, Icono::Indice, Icono::Salir].into_iter().enumerate() {
             let b = self.boton(i);
-            let (x, y) = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
-            let raya = |v: &[(i32, i32)]| {
-                let p: Vec<POINT> = v.iter().map(|q| POINT { x: x + self.e(q.0), y: y + self.e(q.1) }).collect();
-                Polyline(dc, p.as_ptr(), p.len() as i32);
-            };
-            match i {
-                0 => raya(&[(-5, 3), (0, -2), (6, 4)]),
-                1 => raya(&[(-5, -3), (0, 2), (6, -4)]),
-                2 => [-5, 0, 5].iter().for_each(|y| raya(&[(-6, *y), (7, *y)])),
-                _ => {
-                    raya(&[(-4, -4), (5, 5)]);
-                    raya(&[(-4, 4), (5, -5)]);
-                }
-            }
+            p.icono(q, ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2), 18.0, c.letra);
         }
-        SelectObject(dc, viejo);
-        DeleteObject(pluma);
     }
 }
 
@@ -108,10 +75,9 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
     let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
     match m {
         WM_PAINT => {
-            let mut p: PAINTSTRUCT = std::mem::zeroed();
-            let dc = BeginPaint(v, &mut p);
-            con(|b| b.pinta(dc));
-            EndPaint(v, &p);
+            en_pantalla(v, con(|b| b.k).unwrap_or(1.0), |p| {
+                con(|b| b.pinta(p));
+            });
             return 0;
         }
         WM_ERASEBKGND => return 1,
@@ -130,9 +96,9 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
         // los colores del campo
         WM_CTLCOLOREDIT => {
             if let Some(p) = con(|b| {
-                let c = b.colores();
-                SetTextColor(w as H, c[1]);
-                SetBkColor(w as H, c[0]);
+                let c = tema(b.noche);
+                SetTextColor(w as H, gdi(c.letra));
+                SetBkColor(w as H, gdi(c.barra));
                 b.pincel
             }) {
                 return p as isize;
@@ -144,8 +110,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
                 if e != b.encima {
                     b.encima = e;
                     InvalidateRect(v, null(), 0);
-                    let mut t = TRACKMOUSEEVENT { tam: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, que: 2, v, ms: 0 };
-                    TrackMouseEvent(&mut t);
+                    avisa_al_salir(v, false);
                 }
             });
             return 0;
@@ -216,28 +181,11 @@ unsafe extern "system" fn campo(v: H, m: u32, w: usize, l: isize) -> isize {
 pub fn abre(padre: H, k: f64, noche: bool, ini: &str) {
     unsafe {
         if con(|_| ()).is_none() {
-            let inst = GetModuleHandleW(null());
-            let clase = ancho("FoliumBuscar");
-            let c = WNDCLASSEXW {
-                tam: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                estilo: 0,
-                proc_,
-                mas_clase: 0,
-                mas_ventana: 0,
-                inst,
-                icono: null_mut(),
-                cursor: LoadCursorW(null_mut(), 32512),
-                fondo: null_mut(),
-                menu: null(),
-                nombre: clase.as_ptr(),
-                icono_peq: null_mut(),
-            };
-            RegisterClassExW(&c);
-            let v = CreateWindowExW(0, clase.as_ptr(), null(), 0x46000000, 0, 0, 10, 10, padre, null_mut(), inst, null_mut());
-            let e = CreateWindowExW(0, ancho("EDIT").as_ptr(), null(), 0x50000080, 0, 0, 10, 10, v, 10 as H, inst, null_mut());
+            let v = crea("FoliumBuscar", proc_, 0x02000000, padre);
+            let e = CreateWindowExW(0, ancho("EDIT").as_ptr(), null(), 0x50000080, 0, 0, 10, 10, v, 10 as H, GetModuleHandleW(null()), null_mut());
             SendMessageW(e, EM_LIMITTEXT, 500, 0);
             let de_antes = SetWindowLongPtrW(e, -4, campo as *const () as isize);
-            BARRA.with(|b| *b.borrow_mut() = Some(Barra { v, campo: e, de_antes, fuente: null_mut(), pincel: null_mut(), k: 0.0, noche, cuenta: String::new(), encima: None }));
+            BARRA.with(|b| *b.borrow_mut() = Some(Barra { v, campo: e, de_antes, pincel: null_mut(), k: 0.0, noche, cuenta: String::new(), encima: None }));
         }
         pon(k, noche);
         coloca();
@@ -272,19 +220,15 @@ pub fn pon(k: f64, noche: bool) {
             if !b.pincel.is_null() {
                 DeleteObject(b.pincel);
             }
-            b.pincel = CreateSolidBrush(b.colores()[0]);
+            b.pincel = CreateSolidBrush(gdi(tema(noche).barra));
         }
         let otra = b.k != k;
         if otra {
             b.k = k;
-            if !b.fuente.is_null() {
-                DeleteObject(b.fuente);
-            }
-            b.fuente = CreateFontW(-b.e(15), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
         }
         InvalidateRect(b.v, null(), 1);
         InvalidateRect(b.campo, null(), 1);
-        otra.then_some((b.campo, b.fuente))
+        otra.then_some((b.campo, fuente(b.e(15), 400)))
     }) else {
         return;
     };
@@ -292,11 +236,15 @@ pub fn pon(k: f64, noche: bool) {
 }
 /// La lleva a su esquina, que se mueve con la ventana.
 pub fn coloca() {
+    if let Some((x, y)) = con_app(|a| (a.izq() + a.hueco().0, a.arr())) {
+        coloca_en(x, y);
+    }
+}
+/// La esquina de arriba a la derecha del documento.
+pub fn coloca_en(x: i32, y: i32) {
     let Some((v, c, w, h, campo)) = con(|b| (b.v, b.campo, b.e(ANCHO), b.e(ALTO), [b.e(14), b.e(12), b.e(166), b.e(22)])) else { return };
     unsafe {
-        let mut r = RECT::default();
-        GetClientRect(GetParent(v), &mut r);
-        SetWindowPos(v, null_mut(), (r.x1 - w - h / 2).max(0), con_app(|a| a.arr()).unwrap_or(0), w, h, 0x10);
+        SetWindowPos(v, null_mut(), (x - w - h / 2).max(0), y, w, h, 0x10);
         SetWindowPos(c, null_mut(), campo[0], campo[1], campo[2], campo[3], 0x14);
     }
 }

@@ -1,12 +1,14 @@
-//! Lo que se puede pedir: los menús, las teclas y lo que hace cada orden.
-use crate::anotar::{self, Util};
+//! Lo que hace cada orden, venga de donde venga, y los menús del botón derecho.
+use crate::anotar::{self, util_de, Util};
 use crate::api::*;
 use crate::app::*;
-use crate::barra;
 use crate::idioma::{di, t};
-use crate::{certificado, compartir, instala, organiza, pestanas, tinta};
+use crate::orden::*;
+use crate::ui::catalogo::{self, Tarea};
+use crate::ui::lateral::Hoja;
+use crate::ui::{barra, buscador};
+use crate::{certificado, compartir, instala, organiza, pestanas};
 use crate::imprime;
-use crate::lateral::Hoja;
 use crate::pregunta::pregunta;
 use crate::portapapeles;
 use folium_core::anota::Clase;
@@ -14,198 +16,6 @@ use folium_core::indice::Destino;
 use folium_visor::vista::Ajuste;
 use std::path::PathBuf;
 use std::ptr::null;
-
-pub const ABRIR: usize = 100;
-const CERRAR: usize = 101;
-const SALIR: usize = 102;
-pub const IMPRIMIR: usize = 103;
-pub const COPIAR_FICHERO: usize = 104;
-pub const ENSENAR: usize = 105;
-pub const RECIENTE: usize = 120;
-const ACERCAR: usize = 200;
-const ALEJAR: usize = 201;
-const NORMAL: usize = 202;
-pub const ANCHO: usize = 203;
-pub const PAGINA: usize = 204;
-pub const NOCHE: usize = 205;
-const COMPLETA: usize = 206;
-pub const INDICE: usize = 207;
-pub const MINIATURAS: usize = 208;
-pub const MARCADORES: usize = 209;
-pub const DE_UNA: usize = 210;
-pub const DOBLE: usize = 211;
-pub const PORTADA: usize = 212;
-pub const GIRAR: usize = 213;
-pub const GIRAR_ATRAS: usize = 214;
-pub const RECORTAR: usize = 215;
-const IR: usize = 300;
-const SIGUIENTE: usize = 301;
-const ANTERIOR: usize = 302;
-const PRIMERA: usize = 303;
-const ULTIMA: usize = 304;
-pub const ATRAS: usize = 305;
-pub const ADELANTE: usize = 306;
-pub const MARCAR: usize = 307;
-const ACERCA: usize = 400;
-const COPIAR: usize = 500;
-const TODO: usize = 501;
-const BUSCAR: usize = 502;
-const OTRA: usize = 503;
-const LA_DE_ANTES: usize = 504;
-pub const COPIAR_PAGINA: usize = 505;
-const ABRE_FICHA: usize = 600;
-const QUITA_FICHA: usize = 601;
-const COPIA_ENLACE: usize = 602;
-const NOMBRA_MARCA: usize = 603;
-const QUITA_MARCA: usize = 604;
-
-pub const GUARDAR: usize = 106;
-pub const GUARDAR_COMO: usize = 107;
-pub const DESHACER: usize = 700;
-pub const REHACER: usize = 701;
-pub const ANOTAR: usize = 702;
-pub const RESALTAR: usize = 703;
-pub const SUBRAYAR: usize = 704;
-pub const TACHAR: usize = 705;
-pub const NOTA: usize = 706;
-pub const LAPIZ: usize = 707;
-pub const ROTULADOR: usize = 708;
-pub const GOMA: usize = 709;
-pub const FIRMA_MANO: usize = 710;
-const NUEVA_MANO: usize = 711;
-pub const FIRMAR: usize = 712;
-pub const VER_FIRMAS: usize = 713;
-const ABRE_NOTA: usize = 720;
-const QUITA_NOTA: usize = 721;
-pub const TEXTO: usize = 714;
-pub const FLECHA: usize = 715;
-pub const RECUADRO: usize = 716;
-pub const NUBE: usize = 717;
-pub const DISTANCIA: usize = 718;
-pub const AREA: usize = 719;
-pub const ESCALA: usize = 722;
-pub const NOTAS: usize = 216;
-pub const CAPAS: usize = 217;
-/// La lista de lo encontrado.
-pub const LISTA: usize = 218;
-const SIGUIENTE_PESTANA: usize = 219;
-const ANTERIOR_PESTANA: usize = 220;
-pub const ORGANIZAR: usize = 108;
-pub const COMPARTIR: usize = 109;
-const FOTOS: usize = 111;
-const OTRA_VENTANA: usize = 112;
-const INSTALAR: usize = 401;
-const POR_DEFECTO: usize = 402;
-
-/// La barra de menús y, dentro, el de los recientes.
-pub unsafe fn menus() -> (H, H) {
-    let barra = CreateMenu();
-    let pon = |m: H, id: usize, t_: &'static str| {
-        AppendMenuW(m, if t_.is_empty() { 0x800 } else { 0 }, id, ancho(t_).as_ptr());
-    };
-    let sub = |t_: &'static str| {
-        let m = CreatePopupMenu();
-        AppendMenuW(barra, 0x10, m as usize, ancho(t_).as_ptr());
-        m
-    };
-    let a = sub(t("&Archivo"));
-    pon(a, ABRIR, t("&Abrir…\tCtrl+O"));
-    let rec = CreatePopupMenu();
-    AppendMenuW(a, 0x10, rec as usize, ancho(t("Abrir &reciente")).as_ptr());
-    pon(a, FOTOS, t("Pasar &fotos a PDF…"));
-    pon(a, 0, "");
-    pon(a, GUARDAR, t("&Guardar\tCtrl+S"));
-    pon(a, GUARDAR_COMO, t("Guardar co&mo…\tCtrl+Mayús+S"));
-    pon(a, ORGANIZAR, t("&Organizar las páginas…\tCtrl+Mayús+O"));
-    pon(a, CERRAR, t("&Cerrar documento\tCtrl+W"));
-    pon(a, 0, "");
-    pon(a, COMPARTIR, t("Compar&tir…"));
-    pon(a, IMPRIMIR, t("&Imprimir…\tCtrl+P"));
-    pon(a, COPIAR_FICHERO, t("Copiar el arc&hivo, para enviarlo"));
-    pon(a, ENSENAR, t("Mostrar en la car&peta"));
-    pon(a, 0, "");
-    pon(a, SALIR, t("&Salir\tAlt+F4"));
-    let m = sub(t("&Edición"));
-    pon(m, DESHACER, t("&Deshacer\tCtrl+Z"));
-    pon(m, REHACER, t("&Rehacer\tCtrl+Y"));
-    pon(m, 0, "");
-    pon(m, COPIAR, t("&Copiar\tCtrl+C"));
-    pon(m, TODO, t("Seleccionar &todo\tCtrl+A"));
-    pon(m, COPIAR_PAGINA, t("Copiar la &página como imagen"));
-    pon(m, 0, "");
-    pon(m, BUSCAR, t("&Buscar…\tCtrl+F"));
-    pon(m, OTRA, t("Buscar &siguiente\tF3"));
-    pon(m, LA_DE_ANTES, t("Buscar &anterior\tMayús+F3"));
-    let m = sub(t("A&notar"));
-    pon(m, RESALTAR, t("&Resaltar lo seleccionado\tCtrl+H"));
-    pon(m, SUBRAYAR, t("&Subrayar lo seleccionado\tCtrl+U"));
-    pon(m, TACHAR, t("&Tachar lo seleccionado\tCtrl+T"));
-    pon(m, 0, "");
-    pon(m, TEXTO, t("&Escribir texto\tCtrl+Mayús+T"));
-    pon(m, NOTA, t("Poner una &nota"));
-    pon(m, 0, "");
-    pon(m, FLECHA, t("&Flecha"));
-    pon(m, RECUADRO, t("Re&cuadro"));
-    pon(m, NUBE, t("N&ube"));
-    pon(m, 0, "");
-    pon(m, DISTANCIA, t("&Medir una distancia\tCtrl+Mayús+M"));
-    pon(m, AREA, t("Medir un áre&a"));
-    pon(m, ESCALA, t("Cam&biar la escala…"));
-    pon(m, 0, "");
-    pon(m, ANOTAR, t("Barra de &dibujo\tCtrl+E"));
-    pon(m, LAPIZ, t("&Lápiz"));
-    pon(m, ROTULADOR, t("R&otulador"));
-    pon(m, GOMA, t("&Goma"));
-    let m = sub(t("&Firmar"));
-    pon(m, FIRMA_MANO, t("Poner mi firma a &mano"));
-    pon(m, NUEVA_MANO, t("Cam&biar mi firma a mano…"));
-    pon(m, 0, "");
-    pon(m, FIRMAR, t("Firmar con &certificado digital…"));
-    pon(m, VER_FIRMAS, t("&Ver las firmas del documento"));
-    let m = sub(t("&Ver"));
-    pon(m, ACERCAR, t("&Acercar\tCtrl++"));
-    pon(m, ALEJAR, t("A&lejar\tCtrl+-"));
-    pon(m, NORMAL, t("&Tamaño real\tCtrl+1"));
-    pon(m, 0, "");
-    pon(m, ANCHO, t("Ajustar al a&ncho\tCtrl+0"));
-    pon(m, PAGINA, t("Ajustar a la &página\tCtrl+2"));
-    pon(m, 0, "");
-    pon(m, DE_UNA, t("Pá&gina a página\tCtrl+4"));
-    pon(m, DOBLE, t("&Dos páginas a la vez\tCtrl+5"));
-    pon(m, PORTADA, t("Con la po&rtada aparte"));
-    pon(m, 0, "");
-    pon(m, GIRAR, t("Girar a la d&erecha\tCtrl+R"));
-    pon(m, GIRAR_ATRAS, t("Girar a la i&zquierda\tCtrl+Mayús+R"));
-    pon(m, RECORTAR, t("Recortar los &márgenes\tCtrl+M"));
-    pon(m, 0, "");
-    pon(m, INDICE, t("&Índice\tF4"));
-    pon(m, MINIATURAS, t("Páginas en peq&ueño\tF5"));
-    pon(m, MARCADORES, t("Mar&cadores\tF6"));
-    pon(m, NOTAS, t("Notas &y subrayados\tF7"));
-    pon(m, CAPAS, t("Capa&s\tF8"));
-    pon(m, 0, "");
-    pon(m, NOCHE, t("Modo noc&he\tCtrl+N"));
-    pon(m, COMPLETA, t("Pantalla c&ompleta\tF11"));
-    let m = sub(t("&Ir"));
-    pon(m, IR, t("&Ir a la página…\tCtrl+G"));
-    pon(m, MARCAR, t("&Marcar esta página\tCtrl+D"));
-    pon(m, 0, "");
-    pon(m, ATRAS, t("&Volver a donde estaba\tAlt+←"));
-    pon(m, ADELANTE, t("A&delante\tAlt+→"));
-    pon(m, 0, "");
-    pon(m, SIGUIENTE, t("&Siguiente\tAv Pág"));
-    pon(m, ANTERIOR, t("&Anterior\tRe Pág"));
-    pon(m, PRIMERA, t("&Primera\tInicio"));
-    pon(m, ULTIMA, t("&Última\tFin"));
-    let m = sub(t("A&yuda"));
-    if instala::se_puede() {
-        pon(m, INSTALAR, t("&Instalar Folium en este equipo…"));
-    }
-    pon(m, POR_DEFECTO, t("Abrir siempre los PDF con &Folium…"));
-    pon(m, 0, "");
-    pon(m, ACERCA, t("&Acerca de Folium"));
-    (barra, rec)
-}
 
 /// El menú del botón derecho.
 pub fn menu_de_boton(v: H, x: i32, y: i32) {
@@ -281,9 +91,9 @@ fn menu_de_nota(v: H, en: H, (x, y): (i32, i32), pagina: usize, id: u64, clase: 
     }
 }
 /// El de un renglón de la lista de notas, que va en la ventana `hijo`.
-pub fn menu_de_fila(v: H, hijo: H, x: i32, y: i32, i: usize) {
+pub fn menu_de_fila(v: H, hijo: H, x: i32, y: i32, h: Hoja, i: usize) {
     let n = con(|a| {
-        let (pagina, id, clase) = a.nota_de_fila(i)?;
+        let (pagina, id, clase) = a.nota_de_fila(h, i)?;
         let n = a.vista.as_ref()?.nota(pagina, id)?;
         (!n.fija).then_some((pagina, id, clase, n.texto.is_empty()))
     });
@@ -344,8 +154,19 @@ pub fn elige_pdf(v: H) -> Vec<PathBuf> {
     elige(v, &[(t("Documentos PDF (*.pdf)"), "*.pdf"), (t("Todos los ficheros"), "*.*")])
 }
 
-/// Hace lo que se ha elegido en un menú o con una tecla.
+/// Hace lo que se ha pedido, con un botón, en un menú, en el buscador o con una tecla.
 pub fn orden(v: H, id: usize) {
+    // con las páginas encima de la mesa, guardar o deshacer es cosa suya
+    if organiza::orden(v, id) {
+        return;
+    }
+    if let Some(u) = util_de(id) {
+        // y lo que se hace sobre el documento, con él delante
+        if organiza::sale(v) {
+            anotar::usa(v, u);
+        }
+        return;
+    }
     match id {
         ABRIR => abre_varios(v, elige_pdf(v)),
         CERRAR => {
@@ -360,21 +181,16 @@ pub fn orden(v: H, id: usize) {
             anotar::guarda_como(v);
         }
         DESHACER | REHACER => anotar::deshace(v, id == DESHACER),
-        RESALTAR => anotar::marca(v, Clase::Resaltado),
-        SUBRAYAR => anotar::marca(v, Clase::Subrayado),
-        TACHAR => anotar::marca(v, Clase::Tachado),
-        NOTA => anotar::usa(v, Util::Nota),
-        TEXTO => anotar::usa(v, Util::Texto),
-        FLECHA => anotar::usa(v, Util::Figura(Clase::Flecha)),
-        RECUADRO => anotar::usa(v, Util::Figura(Clase::Recuadro)),
-        NUBE => anotar::usa(v, Util::Figura(Clase::Nube)),
-        DISTANCIA => anotar::usa(v, Util::Figura(Clase::Distancia)),
-        AREA => anotar::usa(v, Util::Figura(Clase::Area)),
-        ESCALA => anotar::usa(v, Util::Escala),
-        ORGANIZAR => organiza::abre(v),
+        ORGANIZAR | PAG_TODAS | PAG_GIRA | PAG_QUITA | PAG_SACA => pon_tarea(v, Tarea::Paginas),
+        PAG_PDF | PAG_FOTOS => {
+            pon_tarea(v, Tarea::Paginas);
+            organiza::orden(v, id);
+        }
         FOTOS => organiza::fotos(v),
+        UNIR => organiza::une(v),
         COMPARTIR => compartir::comparte(v),
-        SIGUIENTE_PESTANA | ANTERIOR_PESTANA => pestanas::pasa(id == SIGUIENTE_PESTANA),
+        BUSCADOR => buscador::abre(v),
+        SIGUIENTE_PESTANA | ANTERIOR_PESTANA => pestanas::pasa(v, id == SIGUIENTE_PESTANA),
         OTRA_VENTANA => {
             if let Some(i) = con(|a| a.cual) {
                 pestanas::a_otra_ventana(v, i);
@@ -382,16 +198,18 @@ pub fn orden(v: H, id: usize) {
         }
         INSTALAR => instala::pregunta(v),
         POR_DEFECTO => instala::por_defecto(v),
-        ANOTAR => anotar::alterna_barra(v),
-        LAPIZ => anotar::usa(v, Util::Lapiz),
-        ROTULADOR => anotar::usa(v, Util::Rotulador),
-        GOMA => anotar::usa(v, Util::Goma),
-        FIRMA_MANO => anotar::usa(v, Util::Mano),
         NUEVA_MANO => {
             anotar::nueva_mano(v);
         }
-        FIRMAR => certificado::empieza(v),
-        VER_FIRMAS => certificado::ensena(v),
+        FIRMAR | VER_FIRMAS => {
+            pon_tarea(v, Tarea::Firmar);
+            if con(|a| a.tarea) != Some(Tarea::Firmar) {
+            } else if id == FIRMAR {
+                certificado::empieza(v);
+            } else {
+                certificado::ensena(v);
+            }
+        }
         SALIR => unsafe {
             PostMessageW(v, WM_CLOSE, 0, 0);
         },
@@ -425,6 +243,7 @@ pub fn orden(v: H, id: usize) {
                 if let Some(v) = &mut a.vista {
                     v.noche = a.ajustes.noche;
                 }
+                a.viste();
                 a.al_dia();
             });
             if let Some((k, n)) = con(|a| (a.normal * 0.75, a.ajustes.noche)) {
@@ -445,7 +264,10 @@ pub fn orden(v: H, id: usize) {
             }
             barra::coloca();
         }
-        MINIATURAS | MARCADORES | NOTAS | CAPAS | LISTA => {
+        MINIATURAS | MARCADORES | NOTAS | MEDIDAS | CAPAS | LISTA => {
+            if !organiza::sale(v) {
+                return;
+            }
             con(|a| {
                 if a.vista.is_some() && (id != CAPAS || !a.capas.is_empty()) {
                     a.alterna_panel(match id {
@@ -453,6 +275,7 @@ pub fn orden(v: H, id: usize) {
                         MARCADORES => Hoja::Marcadores,
                         NOTAS => Hoja::Notas,
                         CAPAS => Hoja::Capas,
+                        MEDIDAS => Hoja::Medidas,
                         _ => Hoja::Resultados,
                     });
                 }
@@ -492,6 +315,7 @@ pub fn orden(v: H, id: usize) {
         TODO => {
             con(|a| a.mueve(|v| v.coge_todo()));
         }
+        BUSCAR if organiza::activa() => {}
         BUSCAR => abre_barra(v),
         OTRA | LA_DE_ANTES => {
             if barra::abierta() {
@@ -531,30 +355,15 @@ pub fn tecla(v: H, k: usize) -> bool {
     let mayus = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let alto = con(|a| a.alto()).unwrap_or(0.0);
     let id = match (ctrl, k) {
-        (true, VK_O) if mayus => ORGANIZAR,
-        (true, VK_O) => ABRIR,
+        (true, VK_K) => BUSCADOR,
         (true, VK_TAB) if mayus => ANTERIOR_PESTANA,
         (true, VK_TAB) => SIGUIENTE_PESTANA,
-        (true, VK_W) => CERRAR,
-        (true, VK_S) if mayus => GUARDAR_COMO,
-        (true, VK_S) => GUARDAR,
         (true, VK_Z) if mayus => REHACER,
-        (true, VK_Z) => DESHACER,
-        (true, VK_Y) => REHACER,
-        (true, VK_H) => RESALTAR,
-        (true, VK_U) => SUBRAYAR,
-        (true, VK_T) if mayus => TEXTO,
-        (true, VK_T) => TACHAR,
-        (true, VK_E) => ANOTAR,
         (false, VK_DELETE) => {
             anotar::quita_elegida(v);
             return true;
         }
-        (true, VK_G) => IR,
-        (true, VK_N) => NOCHE,
-        (true, VK_C | VK_INSERT) => COPIAR,
-        (true, VK_A) => TODO,
-        (true, VK_F) => BUSCAR,
+        (true, VK_INSERT) => COPIAR,
         (false, VK_F3) => {
             if mayus {
                 LA_DE_ANTES
@@ -562,45 +371,21 @@ pub fn tecla(v: H, k: usize) -> bool {
                 OTRA
             }
         }
-        (true, VK_OEM_PLUS | VK_ADD) => ACERCAR,
-        (true, VK_OEM_MINUS | VK_SUBTRACT) => ALEJAR,
-        (true, VK_0 | VK_NUMPAD0) => ANCHO,
-        (true, VK_1 | VK_NUMPAD1) => NORMAL,
-        (true, VK_2 | VK_NUMPAD2) => PAGINA,
-        (true, VK_4 | VK_NUMPAD4) => DE_UNA,
-        (true, VK_5 | VK_NUMPAD5) => DOBLE,
-        (true, VK_R) => {
-            if mayus {
-                GIRAR_ATRAS
-            } else {
-                GIRAR
-            }
-        }
-        (true, VK_M) if mayus => DISTANCIA,
-        (true, VK_M) => RECORTAR,
-        (true, VK_D) => MARCAR,
-        (true, VK_P) => IMPRIMIR,
-        (false, VK_F5) => MINIATURAS,
-        (false, VK_F6) => MARCADORES,
-        (false, VK_F7) => NOTAS,
-        (false, VK_F8) => CAPAS,
+        // las del teclado de los números
+        (true, VK_ADD) => ACERCAR,
+        (true, VK_SUBTRACT) => ALEJAR,
+        (true, VK_NUMPAD0) => ANCHO,
+        (true, VK_NUMPAD1) => NORMAL,
+        (true, VK_NUMPAD2) => PAGINA,
+        (true, VK_NUMPAD4) => DE_UNA,
+        (true, VK_NUMPAD5) => DOBLE,
         (_, VK_HOME) => PRIMERA,
         (_, VK_END) => ULTIMA,
-        (false, VK_F11) => COMPLETA,
-        (false, VK_F4) => INDICE,
         (false, VK_BACK) => ATRAS,
         (false, VK_ESCAPE) => {
             if con(|a| a.vista.as_ref().is_some_and(|v| v.figura().is_some())) == Some(true) {
                 con(|a| a.mueve(|v| v.deja_figura()));
             } else if con(|a| a.anotar.util != Util::Nada) == Some(true) {
-                // primero se deja lo que se estuviera haciendo, y luego la barra
-                con(|a| {
-                    a.anotar.util = Util::Nada;
-                    a.calla();
-                    a.mueve(|v| v.deja_trazo());
-                });
-                tinta::al_dia();
-            } else if tinta::abierta() {
                 anotar::deja(v);
             } else if con(|a| a.anotar.elegida.is_some()) == Some(true) {
                 con(|a| {
@@ -647,7 +432,10 @@ pub fn tecla(v: H, k: usize) -> bool {
             }
             return true;
         }
-        _ => return false,
+        _ => match catalogo::por_tecla(ctrl, mayus, k) {
+            Some(id) => id,
+            None => return false,
+        },
     };
     orden(v, id);
     true

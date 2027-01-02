@@ -1,4 +1,6 @@
 //! El índice del documento, a la izquierda de la ventana: un árbol de los de Windows.
+use super::tema::{gdi, tema, ANCHO_PANEL};
+use super::{lateral, pintor};
 use crate::api::*;
 use crate::app::{con, va_a_entrada};
 use crate::idioma::t;
@@ -7,15 +9,11 @@ use folium_core::indice::Entrada;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-/// Lo que ocupa a lo ancho, sin escalar.
-const ANCHO: f64 = 290.0;
-
 /// El renglón al que hay que ir tras tocarlo: `w` es el suyo, o -1 si solo se quiere volver al documento.
 pub const VE_A_ENTRADA: u32 = 0x8004;
 
 pub struct Panel {
     v: H,
-    fuente: H,
     k: f64,
     noche: Option<bool>,
     /// El renglón de Windows de cada entrada, y de cuál cuelga cada una.
@@ -37,13 +35,13 @@ static DE_NOCHE: AtomicBool = AtomicBool::new(false);
 impl Panel {
     /// Sin árbol hasta que haga falta.
     pub fn nuevo() -> Panel {
-        Panel { v: null_mut(), fuente: null_mut(), k: 0.0, noche: None, filas: vec![], padres: vec![], actual: None, sitio: (0, 0, false), abierto: false, arbol: false }
+        Panel { v: null_mut(), k: 0.0, noche: None, filas: vec![], padres: vec![], actual: None, sitio: (0, 0, false), abierto: false, arbol: false }
     }
     pub fn ventana(&self) -> H {
         self.v
     }
     pub fn ancho(k: f64, ventana: i32) -> i32 {
-        ((ANCHO * k) as i32).min(ventana / 2)
+        ((ANCHO_PANEL * k) as i32).min(ventana / 2)
     }
     fn crea(&mut self, padre: H) {
         if !self.v.is_null() {
@@ -125,21 +123,15 @@ impl Panel {
         unsafe {
             if self.k != k {
                 self.k = k;
-                if !self.fuente.is_null() {
-                    DeleteObject(self.fuente);
-                }
-                self.fuente = CreateFontW(-(14.0 * k).round() as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
-                SendMessageW(self.v, WM_SETFONT, self.fuente as usize, 1);
-                SendMessageW(self.v, TVM_SETITEMHEIGHT, (28.0 * k) as usize, 0);
+                SendMessageW(self.v, WM_SETFONT, pintor::fuente((13.5 * k).round() as i32, 400) as usize, 1);
+                SendMessageW(self.v, TVM_SETITEMHEIGHT, (34.0 * k) as usize, 0);
             }
             if self.noche != Some(noche) {
                 self.noche = Some(noche);
                 DE_NOCHE.store(noche, Ordering::Relaxed);
-                if let Some(p) = quiza("uxtheme.dll", "SetWindowTheme") {
-                    let f: extern "system" fn(H, *const u16, *const u16) -> i32 = std::mem::transmute(p);
-                    f(self.v, ancho(if noche { "DarkMode_Explorer" } else { "Explorer" }).as_ptr(), null());
-                }
-                let (fondo, letra) = if noche { (0x1E1C1B, 0xE8E8E8) } else { (0xFAF9F8, 0x202020) };
+                lateral::viste_de(self.v, noche);
+                let c = tema(noche);
+                let (fondo, letra) = (gdi(c.barra) as isize, gdi(c.letra) as isize);
                 SendMessageW(self.v, TVM_SETBKCOLOR, 0, fondo);
                 SendMessageW(self.v, TVM_SETTEXTCOLOR, 0, letra);
             }
@@ -252,7 +244,8 @@ pub unsafe fn pinta_fila(n: *mut NMTVCUSTOMDRAW) -> isize {
         return 0x20;
     }
     if n.momento == 0x10001 && n.estado & 1 != 0 {
-        let (fondo, letra) = if DE_NOCHE.load(Ordering::Relaxed) { (0x5A4430, 0xFFFFFF) } else { (0xF7E6D5, 0x202020) };
+        let c = tema(DE_NOCHE.load(Ordering::Relaxed));
+        let (fondo, letra) = (gdi(c.tinte), gdi(c.en_tinte));
         let p = CreateSolidBrush(fondo);
         FillRect(n.dc, &n.caja, p);
         DeleteObject(p);

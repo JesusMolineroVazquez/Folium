@@ -37,6 +37,9 @@ impl<T: Clone> Mesa<T> {
     pub fn tocada(&self) -> bool {
         !self.atras.is_empty()
     }
+    pub fn hay_adelante(&self) -> bool {
+        !self.adelante.is_empty()
+    }
     fn apunta(&mut self) {
         self.atras.push(self.todas());
         if self.atras.len() > PASOS {
