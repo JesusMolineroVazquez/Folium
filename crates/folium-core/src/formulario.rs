@@ -215,7 +215,7 @@ fn lee(doc: &Doc, base: &M, id: u32) -> Option<Campo> {
     };
     let r = doc.caja(d, "Rect")?.con(base);
     let rotulo = hereda(doc, d, "TU").as_str().map(renglones).filter(|t| !t.trim().is_empty());
-    let estilo = Letrero::de(doc, d);
+    let estilo = Letra::de(doc, d);
     let escala = base.estira().0;
     let alto = doc.caja(d, "Rect")?.h();
     Some(Campo {
@@ -363,20 +363,20 @@ fn sin_xfa(doc: &Doc, obra: &mut Obra) {
 // ---- cómo se ve ----
 
 /// Con qué letra se escribe en un campo: lo dice `/DA`.
-struct Letrero {
+pub(crate) struct Letra {
     fuente: String,
-    cuerpo: f64,
+    pub cuerpo: f64,
     /// Lo demás, que es el color.
-    color: String,
+    pub color: String,
 }
-impl Letrero {
-    fn de(doc: &Doc, d: &Dict) -> Letrero {
+impl Letra {
+    pub fn de(doc: &Doc, d: &Dict) -> Letra {
         let mut da = hereda(doc, d, "DA");
         if da.as_str().is_none() {
             da = doc.at(&doc.catalogo(), "AcroForm").as_dict().map(|f| doc.at(f, "DA")).unwrap_or_default();
         }
         let da = da.as_str().unwrap_or(b"").to_vec();
-        let mut r = Letrero { fuente: "Helv".into(), cuerpo: 0.0, color: "0 g".into() };
+        let mut r = Letra { fuente: "Helv".into(), cuerpo: 0.0, color: "0 g".into() };
         let mut lx = Lexer::new(&da, 0);
         let mut pila: Vec<Obj> = vec![];
         loop {
@@ -415,7 +415,7 @@ pub(crate) struct Escritura {
 }
 impl Escritura {
     /// La del campo, si tiene todas las letras de `t`; si no, una de las de siempre que se le parezca.
-    fn para(doc: &Doc, obra: &mut Obra, l: &Letrero, t: &str) -> Escritura {
+    fn para(doc: &Doc, obra: &mut Obra, l: &Letra, t: &str) -> Escritura {
         let dr = doc.at(&doc.catalogo(), "AcroForm").as_dict().map(|f| doc.at(f, "DR")).unwrap_or_default();
         let fuentes = dr.as_dict().map(|d| doc.at(d, "Font")).unwrap_or_default();
         let suya = fuentes.as_dict().map(|d| d.get(&l.fuente).clone()).unwrap_or_default();
@@ -538,8 +538,8 @@ fn forma(c: &Cuadro, res: Obj) -> Dict {
 
 /// Cuánto sube y cuánto baja una letra, con cuerpo uno, y lo que hay de un renglón al otro.
 const SUBE: f64 = 0.74;
-const BAJA: f64 = 0.21;
-const PASO: f64 = 1.16;
+pub(crate) const BAJA: f64 = 0.21;
+pub(crate) const PASO: f64 = 1.16;
 
 /// Parte un texto en renglones que quepan en `ancho`, contado en cuerpos.
 pub(crate) fn parte(e: &Escritura, t: &str, ancho: f64) -> Vec<String> {
@@ -572,7 +572,7 @@ pub(crate) fn parte(e: &Escritura, t: &str, ancho: f64) -> Vec<String> {
 /// El aspecto de un campo con ese texto.
 fn aspecto(doc: &Doc, obra: &mut Obra, d: &Dict, t: &str) -> Option<Obj> {
     let c = cuadro(doc, d)?;
-    let l = Letrero::de(doc, d);
+    let l = Letra::de(doc, d);
     let ff = hereda(doc, d, "Ff").int().unwrap_or(0);
     let bit = |n: u32| ff & (1 << (n - 1)) != 0;
     let es_texto = hereda(doc, d, "FT").is_name("Tx");

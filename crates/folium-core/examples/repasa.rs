@@ -3,7 +3,7 @@
 //! Anota, rellena, guarda y vuelve a abrir cada documento, y comprueba que lo guardado se ve igual que lo que había en memoria, que lo
 //! de antes sigue estando byte a byte y que al deshacer todo se vuelve al principio. Deja en CARPETA lo guardado, para abrirlo con
 //! otros programas.
-use folium_core::anota::{self, Clase, Estilo};
+use folium_core::anota::{self, Clase, Escala, Estilo};
 use folium_core::data::abrir;
 use folium_core::doc::Doc;
 use folium_core::formulario::{self, Tipo, Valor};
@@ -49,7 +49,16 @@ fn repasa(f: &str, sale: &Path) -> Result<String, String> {
     let d = anota::dibuja(&doc, p, &[trazo(w * 0.1)], &e(200, 0, 0, 2.0, false), None).ok_or("no dibuja")?;
     let d = anota::dibuja(&doc, p, &[trazo(w * 0.4)], &e(200, 0, 0, 2.0, false), Some(d.id)).ok_or("no sigue")?;
     anota::firma(&doc, p, &[trazo(0.0), trazo(10.0)], [w * 0.5, h * 0.8, w * 0.9, h * 0.9], &e(0, 0, 90, 1.5, false)).ok_or("no firma")?;
-    hechas += 4;
+    anota::pon_texto(&doc, p, w * 0.1, h * 0.2, "Ñandú, 2 €\nX", &e(0, 0, 160, h / 40.0, false)).ok_or("no escribe")?;
+    let esquinas = |k: f32| [[w * k, h * 0.6], [w * (k + 0.15), h * 0.72]];
+    for (c, k) in [Clase::Flecha, Clase::Recuadro, Clase::Nube].into_iter().zip([0.1, 0.35, 0.6]) {
+        anota::figura(&doc, p, c, &esquinas(k), &e(220, 30, 30, h / 400.0, false)).ok_or(format!("no pone {c:?}"))?;
+    }
+    let cota = Escala::de_cota(&doc, p, [0.0, 0.0], [w, 0.0], "12,5 m").ok_or("no hay escala")?;
+    let [a, b] = esquinas(0.1);
+    anota::mide(&doc, p, Clase::Distancia, &[[a[0], a[1] - h * 0.2], [b[0], b[1] - h * 0.2]], &cota, &e(0, 110, 60, h / 600.0, false)).ok_or("no mide")?;
+    anota::mide(&doc, p, Clase::Area, &[[w * 0.5, h * 0.3], [w * 0.9, h * 0.3], [w * 0.9, h * 0.45], [w * 0.7, h * 0.4]], &cota, &e(0, 110, 60, h / 600.0, false)).ok_or("no mide el área")?;
+    hechas += 10;
     let mut rellenos = 0;
     let mut valores = vec![];
     'f: for q in 0..n.min(20) {
