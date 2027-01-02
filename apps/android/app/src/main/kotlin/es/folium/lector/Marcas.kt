@@ -90,6 +90,7 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
         palabra = null
         tirando = false
         estirando = false
+        cogiendo = false
         lupa(false)
         cambia()
     }
@@ -97,6 +98,59 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
     fun escrito(tope: Int, f: (String) -> Unit) {
         val (a, b) = seleccion ?: return
         lecturas.escrito(a, b, tope, f)
+    }
+
+    // ---- marcar: coger letras sin esperar a que salgan los tiradores ----
+
+    private var cogiendo = false
+
+    fun cogeDesde(x: Float, y: Float) {
+        suelta()
+        cogiendo = true
+        dedoX = x
+        dedoY = y
+        val p = vista.punto(x, y) ?: return
+        lecturas.con(p.pagina) { l ->
+            if (!cogiendo) return@con
+            if (l.cuantas == 0) {
+                cogiendo = false
+                vista.alNoHaberLetras?.invoke()
+                return@con
+            }
+            fijo = Sitio(p.pagina, l.hueco(p.x * l.ancho, p.y * l.ancho))
+            movil = fijo
+            estirando = true
+            vista.postOnAnimation(orilla)
+        }
+    }
+
+    fun cogeHasta(x: Float, y: Float) {
+        if (!cogiendo) return
+        dedoX = x
+        dedoY = y
+        if (fijo != null) estira()
+    }
+
+    /** Lo cogido se queda seleccionado. Si no se ha movido el dedo, es la palabra que tocaba. Falso si no hay nada. */
+    fun acabaDeCoger(): Boolean {
+        if (!cogiendo) return false
+        cogiendo = false
+        estirando = false
+        val p = vista.punto(dedoX, dedoY)
+        val l = p?.let { lecturas.toma(it.pagina) }
+        if (seleccion == null && p != null && l != null) {
+            val k = l.en(p.x * l.ancho, p.y * l.ancho, 10 * densidad * l.ancho / p.ancho)
+            if (k >= 0) l.palabra(k).let { (a, b) ->
+                fijo = Sitio(p.pagina, a)
+                movil = Sitio(p.pagina, b)
+            }
+        }
+        if (seleccion == null) {
+            fijo = null
+            movil = null
+        }
+        vista.invalidate()
+        return seleccion != null
     }
 
     private fun cambia() {
@@ -233,8 +287,8 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
 
     private fun avisa(total: Int, fin: Boolean) = vista.alBuscar?.invoke(actual?.get(2) ?: 0, total, fin)
 
-    /** Busca en todo el documento desde la página [desde]; sin nada que buscar, lo deja. */
-    fun busca(que: String, desde: Int) {
+    /** Busca en todo el documento desde la página [desde], y [va] a lo primero que haya; sin nada que buscar, lo deja. */
+    fun busca(que: String, desde: Int, va: Boolean = true) {
         aqui.removeCallbacks(mira)
         if (busqueda != 0L) Motor.dejaDeBuscar(busqueda)
         busqueda = 0
@@ -243,7 +297,7 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
         if (que.isNotBlank()) {
             suelta()
             busqueda = doc.con { Motor.busca(it, que.toByteArray(), desde) } ?: 0
-            espera = true
+            espera = va
             // si es corto, para cuando se pinte ya está
             aqui.postDelayed(mira, 16)
         }
@@ -355,8 +409,8 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
                 trozos[i] = it
             }
             junta(t.cajas, m, caja)
-            raya(c, if (vista.noche) 0xFF1D5A4E else 0xFFA9E3D4)
-            for ((t, si) in tiradores.zip(listOf(s.first.pagina == i, s.second.pagina == i))) {
+            raya(c, if (vista.noche) 0xFF7A2A32 else 0xFFFFC2C6)
+            if (!cogiendo) for ((t, si) in tiradores.zip(listOf(s.first.pagina == i, s.second.pagina == i))) {
                 val p = if (si) l.punta(a, b, t === tiradores[1]) else null
                 if (p != null) {
                     t.vale = true

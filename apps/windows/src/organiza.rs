@@ -1,15 +1,21 @@
-//! Organizar las páginas: unir documentos, cambiarlas de orden, girarlas, quitarlas o sacar unas pocas, y pasar fotos a PDF. Lo que salga
-//! se guarda siempre en otro fichero: los de partida se quedan como están.
+//! Las páginas sueltas encima de la mesa: unir documentos, cambiarlas de orden, girarlas, quitarlas o sacar unas pocas, y pasar fotos a PDF.
+//! Ocupan el sitio del documento, y sus herramientas van arriba con las demás. Lo que salga se guarda siempre en otro fichero: los de
+//! partida se quedan como están.
 use crate::anotar::{elige_donde, mismo, no_se_guarda};
 use crate::api::*;
 use crate::app::{self, avisa, nombre};
 use crate::fotos;
 use crate::idioma::{di, t};
-use crate::lateral::{al_reves, colores, llena, llena_px, pega, pon};
-use crate::lienzo::Lienzo;
+use crate::orden::*;
 use crate::mesa::Mesa;
 use crate::ordenes::{elige, elige_pdf};
-use crate::pregunta::{dialogo, pregunta};
+use crate::pregunta::pregunta;
+use crate::ui::catalogo::Tarea;
+use crate::ui::cinta::Estado;
+use crate::ui::lateral::{pega, viste_de};
+use crate::ui::lienzo::Lienzo;
+use crate::ui::pintor::{crea, Pintor, CENTRO, PUNTOS, RENGLONES};
+use crate::ui::tema::tema;
 use folium_core::hoja::Formato;
 use folium_visor::guardar::Pega;
 use folium_visor::libro::{Fallo, Libro};
@@ -24,27 +30,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Medidas sin escalar: el hueco de la página, lo que va debajo y lo que se deja entre una y otra.
-const ANCHO: f64 = 132.0;
-const ALTO: f64 = 168.0;
-const PIE: f64 = 24.0;
-const AIRE: f64 = 18.0;
-const BARRA: f64 = 52.0;
+const LARGO: f64 = 150.0;
+const ALTO: f64 = 212.0;
+const PIE: f64 = 30.0;
+const AIRE: f64 = 26.0;
 
 /// Hay una página más dibujada; va por esa página al guardar, y ha acabado de guardar.
 const HAY_MINI: u32 = 0x8001;
 const VA: u32 = 0x8002;
 const ACABA: u32 = 0x8003;
+/// Ha cambiado lo que hay o lo que está elegido.
+const CAMBIA: u32 = 0x8004;
 const RELOJ: usize = 1;
-
-// los botones
-const SALIR: usize = 2;
-const MAS_PDF: usize = 30;
-const MAS_FOTOS: usize = 31;
-const GIRA: usize = 32;
-const QUITA: usize = 33;
-const DESHACE: usize = 34;
-const SACA: usize = 35;
-const GUARDA: usize = 36;
 
 /// Una página dibujada en pequeño: de qué documento, cuál y con qué giro.
 type Clave = (usize, usize, u8);
@@ -60,10 +57,8 @@ type Comun = Arc<(Mutex<Dibujos>, Condvar)>;
 const MUCHOS: usize = 2000;
 
 struct Organiza {
-    v: H,
-    /// La zona de las páginas, y el letrero de abajo.
+    /// Donde se ven las páginas.
     zona: H,
-    letrero: H,
     k: f64,
     noche: bool,
     mesa: Mesa<Suelta>,
@@ -80,10 +75,10 @@ struct Organiza {
     hueco: Option<usize>,
     lienzo: Option<Lienzo>,
     guardando: bool,
-    hecho: bool,
-    /// Con qué nombre se propone guardar, y dónde ha quedado.
+    /// Por qué página va al guardar, y cuántas son.
+    va: (usize, usize),
+    /// Con qué nombre se propone guardar.
     propone: PathBuf,
-    sale: Option<PathBuf>,
 }
 thread_local! {
     static ORGANIZA: RefCell<Option<Organiza>> = const { RefCell::new(None) };
@@ -104,20 +99,20 @@ impl Organiza {
         (x * self.k).round() as i32
     }
     fn columnas(&self) -> usize {
-        ((self.w - self.e(AIRE)) / self.e(ANCHO + AIRE)).max(1) as usize
+        ((self.w - self.e(AIRE)) / self.e(LARGO + AIRE)).max(1) as usize
     }
     /// Lo que se aparta la primera columna para que queden centradas.
     fn margen(&self) -> i32 {
-        ((self.w - self.columnas() as i32 * self.e(ANCHO + AIRE) + self.e(AIRE)) / 2).max(self.e(AIRE) / 2)
+        ((self.w - self.columnas() as i32 * self.e(LARGO + AIRE) + self.e(AIRE)) / 2).max(self.e(AIRE) / 2)
     }
     fn paso(&self) -> i32 {
         self.e(ALTO + PIE + AIRE)
     }
     fn ficha(&self, i: usize) -> RECT {
         let n = self.columnas();
-        let x0 = self.margen() + (i % n) as i32 * self.e(ANCHO + AIRE);
+        let x0 = self.margen() + (i % n) as i32 * self.e(LARGO + AIRE);
         let y0 = self.e(AIRE) + (i / n) as i32 * self.paso() - self.y;
-        RECT { x0, y0, x1: x0 + self.e(ANCHO), y1: y0 + self.e(ALTO + PIE) }
+        RECT { x0, y0, x1: x0 + self.e(LARGO), y1: y0 + self.e(ALTO + PIE) }
     }
     fn visibles(&self) -> std::ops::Range<usize> {
         let (n, p) = (self.columnas(), self.paso().max(1));
@@ -133,7 +128,7 @@ impl Organiza {
     fn hueco_en(&self, x: i32, y: i32) -> usize {
         let n = self.columnas();
         let fila = ((y + self.y - self.e(AIRE) / 2) / self.paso().max(1)).max(0) as usize;
-        let p = self.e(ANCHO + AIRE);
+        let p = self.e(LARGO + AIRE);
         let col = ((x - self.margen() + p / 2 + self.e(AIRE) / 2) / p).clamp(0, n as i32) as usize;
         (fila * n + col).min(self.mesa.cuantas())
     }
@@ -149,23 +144,24 @@ impl Organiza {
     }
     fn al_dia(&mut self) {
         self.acota();
-        let (n, e) = (self.mesa.cuantas(), self.mesa.cuantas_elegidas());
-        let paginas = if n == 1 { t("1 página").to_string() } else { di("{} páginas", &[&n]) };
-        let t_ = match (n, e) {
-            (0, _) => t("Añade un PDF o unas fotos para empezar").into(),
-            (_, 0) => paginas,
-            (_, 1) => di("{}, 1 elegida", &[&paginas]),
-            _ => di("{}, {} elegidas", &[&paginas, &e]),
-        };
         unsafe {
-            if !self.guardando {
-                SetWindowTextW(self.letrero, ancho(&t_).as_ptr());
-            }
-            let si = !self.guardando;
-            for (id, si) in [(MAS_PDF, si), (MAS_FOTOS, si), (GIRA, si && n > 0), (QUITA, si && e > 0), (DESHACE, si && self.mesa.tocada()), (SACA, si && e > 0 && e < n), (GUARDA, si && n > 0)] {
-                EnableWindow(GetDlgItem(self.v, id as i32), si as i32);
-            }
             InvalidateRect(self.zona, null(), 0);
+            // y las herramientas de arriba, después de salir de aquí
+            PostMessageW(self.zona, CAMBIA, 0, 0);
+        }
+    }
+    /// Cuántas hay y qué se puede hacer con ellas.
+    fn letrero(&self) -> String {
+        let (n, e) = (self.mesa.cuantas(), self.mesa.cuantas_elegidas());
+        if self.guardando {
+            return di("Guardando la página {} de {}…", &[&(self.va.0 + 1), &self.va.1.max(n)]);
+        }
+        match (n, e) {
+            (0, _) => t("Añade un PDF o unas fotos para empezar").into(),
+            (1, 0) => t("1 página").into(),
+            (_, 0) => di("{} páginas. Elige las que quieras cambiar", &[&n]),
+            (_, 1) => di("1 de {} elegida. Arrástrala para cambiarla de sitio", &[&n]),
+            _ => di("{} de {} elegidas. Arrástralas para cambiarlas de sitio", &[&e, &n]),
         }
     }
     /// Lleva una página a la vista.
@@ -181,11 +177,11 @@ impl Organiza {
     unsafe fn pinta(&mut self, dc: H) {
         let (w, h) = (self.w.max(1) as usize, self.h.max(1) as usize);
         let Some(mut z) = self.lienzo.take().filter(|z| (z.w, z.h) == (w, h)).or_else(|| Lienzo::nuevo(w, h)) else { return };
-        let c = colores(self.noche);
-        GdiFlush();
-        z.px().fill(al_reves(if self.noche { 0x1A1817 } else { 0xEFEBE8 }));
+        let c = tema(self.noche);
+        let mut p = Pintor { z: &mut z, k: self.k };
+        p.limpia(c.mesa);
         let ven = self.visibles();
-        let (cw, ch) = (self.e(ANCHO), self.e(ALTO));
+        let (cw, ch) = (self.e(LARGO), self.e(ALTO));
         let mut faltan = vec![];
         {
             let d = self.dibujos.0.lock().unwrap();
@@ -197,11 +193,14 @@ impl Organiza {
                 let (pw, ph) = (((m.0 * k) as i32).max(1), ((m.1 * k) as i32).max(1));
                 let (x0, y0) = (r.x0 + (cw - pw) / 2, r.y0 + (ch - ph) / 2);
                 let q = RECT { x0, y0, x1: x0 + pw, y1: y0 + ph };
-                let (g, borde) = if self.mesa.elegida(i) { (self.e(3.0).max(2), c[4]) } else if self.encima == Some(i) { (self.e(2.0), c[2]) } else { (1, c[3]) };
-                llena_px(z.px(), w, h, RECT { x0: q.x0 - g, y0: q.y0 - g, x1: q.x1 + g, y1: q.y1 + g }, al_reves(borde));
-                llena_px(z.px(), w, h, q, 0xFFFFFF);
+                let (g, radio, borde) = if self.mesa.elegida(i) { (self.e(6.0).max(3), 6.0, c.acento) } else if self.encima == Some(i) { (self.e(2.0), 2.0, c.floja) } else { (1, 0.0, c.raya) };
+                p.redonda(RECT { x0: q.x0 - g, y0: q.y0 - g, x1: q.x1 + g, y1: q.y1 + g }, radio, borde, 255);
+                p.caja(q, 0xFFFFFF);
                 match d.hechos.get(&clave) {
-                    Some(t) => pega(z.px(), w, h, x0, y0, t),
+                    Some(t) => {
+                        GdiFlush();
+                        pega(p.z.px(), w, h, x0, y0, t);
+                    }
                     None => faltan.push((clave, s.libro.clone(), (pw as usize, ph as usize))),
                 }
             }
@@ -213,7 +212,7 @@ impl Organiza {
             if self.fuentes.len() > 1 {
                 n += &format!("  ·  {}", self.fuentes.get(self.fuente(&s.libro)).map_or(String::new(), |f| nombre(&f.1)));
             }
-            pon(z.dc, &n, self.e(12.0), if si { 600 } else { 400 }, if si { c[4] } else { c[2] }, RECT { y0: r.y1 - self.e(PIE) + self.e(4.0), ..r }, 0x8825);
+            p.texto(&n, 13.0, if si { 700 } else { 400 }, if si { c.letra } else { c.floja }, RECT { y0: r.y1 - self.e(PIE) + self.e(8.0), ..r }, CENTRO | PUNTOS);
         }
         if let Some(i) = self.hueco.filter(|_| self.arrastra) {
             // entre dos páginas; al final de un renglón, detrás de la última
@@ -222,11 +221,12 @@ impl Organiza {
             let r = self.ficha(if tras { i - 1 } else { i });
             let x = if tras { r.x1 + self.e(AIRE) / 2 } else { r.x0 - self.e(AIRE) / 2 };
             let g = self.e(2.0).max(1);
-            llena(z.dc, RECT { x0: x - g, y0: r.y0, x1: x + g, y1: r.y0 + ch }, c[4]);
+            p.caja(RECT { x0: x - g, y0: r.y0, x1: x + g, y1: r.y0 + ch }, c.acento);
         }
         if self.mesa.cuantas() == 0 {
-            pon(z.dc, t("Aquí salen las páginas.\n\nTambién puedes arrastrar hasta aquí los PDF y las fotos."), self.e(15.0), 400, c[2], RECT { x0: self.e(40.0), y0: self.h / 3, x1: self.w - self.e(40.0), y1: self.h }, 0x811);
+            p.texto(t("Aquí salen las páginas.\n\nTambién puedes arrastrar hasta aquí los PDF y las fotos."), 15.0, 400, c.floja, RECT { x0: self.e(40.0), y0: self.h / 3, x1: self.w - self.e(40.0), y1: self.h }, RENGLONES | 1);
         }
+        GdiFlush();
         BitBlt(dc, 0, 0, w as i32, h as i32, z.dc, 0, 0, 0x00CC0020);
         self.lienzo = Some(z);
         let (m, hay) = &*self.dibujos;
@@ -274,11 +274,32 @@ fn dibuja(c: &Comun, zona: usize) {
 
 /// Organiza las páginas del documento que se está viendo.
 pub fn abre(v: H) {
+    if activa() {
+        return;
+    }
     crate::campos::acaba(true);
-    if let Some(Some((l, r))) = app::con(|a| a.vista.as_ref().map(|w| (w.libro.clone(), a.ruta.clone()))) {
+    if let Some(Some((l, r, i))) = app::con(|a| a.vista.as_ref().map(|w| (w.libro.clone(), a.ruta.clone(), w.pagina()))) {
         let hojas = paginas_de(&l);
         let propone = otro_nombre(&r);
         empieza(v, hojas, vec![(l, r)], propone);
+        // la que se estaba leyendo, ya elegida
+        con(|o| {
+            o.mesa.elige(i, false, false);
+            o.ensena(i);
+            o.al_dia();
+        });
+    }
+}
+/// Hace un documento juntando las páginas de otros.
+pub fn une(v: H) {
+    let f = elige_pdf(v);
+    if f.is_empty() {
+        return;
+    }
+    let fuentes = lee_pdf(v, &f);
+    if let Some(r) = fuentes.first().map(|f| otro_nombre(&f.1)) {
+        let hojas = fuentes.iter().flat_map(|f| paginas_de(&f.0)).collect();
+        empieza(v, hojas, fuentes, r);
     }
 }
 /// «Plano.pdf» se guarda como «Plano (2).pdf», o el primer número que esté libre.
@@ -320,7 +341,7 @@ fn lee_fotos(v: H, f: &[PathBuf]) -> Vec<(Arc<Libro>, PathBuf)> {
 }
 /// Abre unos PDF para añadir sus páginas, preguntando la contraseña si hace falta.
 fn lee_pdf(v: H, f: &[PathBuf]) -> Vec<(Arc<Libro>, PathBuf)> {
-    let k = con(|o| o.k).unwrap_or(1.0);
+    let k = app::con(|a| a.normal * 0.75).unwrap_or(1.0);
     let mut bien = vec![];
     for r in f {
         let mut clave = String::new();
@@ -343,7 +364,7 @@ fn lee_pdf(v: H, f: &[PathBuf]) -> Vec<(Arc<Libro>, PathBuf)> {
     bien
 }
 /// Añade unos ficheros, detrás de lo elegido o en un hueco.
-fn mete(v: H, f: Vec<PathBuf>, en: Option<usize>) {
+pub fn mete(v: H, f: Vec<PathBuf>, en: Option<usize>) {
     let (fotos, docs): (Vec<PathBuf>, Vec<PathBuf>) = f.into_iter().partition(|r| fotos::es_foto(r));
     let mut nuevas = lee_pdf(v, &docs);
     if !fotos.is_empty() {
@@ -382,12 +403,14 @@ fn guarda(v: H, solo_elegidas: bool) {
         avisa(v, t("Ese archivo está abierto o es uno de los de partida. Elige otro nombre."), 0x30);
         return;
     }
-    con(|o| {
-        o.guardando = true;
+    let Some(w) = con(|o| {
+        (o.guardando, o.va) = (true, (0, 0));
         o.al_dia();
-    });
+        o.zona as usize
+    }) else {
+        return;
+    };
     PARA.store(false, Ordering::Relaxed);
-    let w = v as usize;
     std::thread::spawn(move || {
         let (n, ultima) = (hojas.len(), AtomicUsize::new(0));
         let r = escribe_en(&hojas, &ruta, &|i| {
@@ -402,89 +425,115 @@ fn guarda(v: H, solo_elegidas: bool) {
     });
 }
 
-unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
-    match m {
-        WM_COMMAND => {
-            match w & 0xffff {
-                MAS_PDF => mete(v, elige_pdf(v), None),
-                MAS_FOTOS => mete(v, elige_fotos(v), None),
-                GIRA => {
-                    con(|o| {
-                        o.mesa.cambia(|s| s.giro = (s.giro + 1) % 4);
-                        o.al_dia();
-                    });
-                }
-                QUITA => {
-                    con(|o| {
-                        o.mesa.quita();
-                        o.al_dia();
-                    });
-                }
-                DESHACE => {
-                    con(|o| {
-                        o.mesa.deshace(true);
-                        o.al_dia();
-                    });
-                }
-                SACA => guarda(v, true),
-                GUARDA => guarda(v, false),
-                SALIR => deja(v),
-                _ => return 0,
-            }
-            // las teclas, otra vez para las páginas
-            if let Some(z) = con(|o| o.zona) {
-                SetFocus(z);
-            }
-            return 0;
+/// Lo que se hace con las herramientas de arriba o con una tecla. Falso si no es cosa de aquí.
+pub fn orden(v: H, id: usize) -> bool {
+    let Some(guardando) = con(|o| o.guardando) else { return false };
+    let cambia = |f: &dyn Fn(&mut Organiza)| {
+        con(|o| {
+            f(o);
+            o.al_dia();
+        });
+    };
+    match id {
+        ORGANIZAR => {}
+        PAG_TODAS | TODO => cambia(&|o| o.mesa.elige_todas(o.mesa.cuantas_elegidas() < o.mesa.cuantas())),
+        PAG_TODAS..=PAG_SACA | GUARDAR | GUARDAR_COMO | DESHACER | REHACER if guardando => {}
+        PAG_GIRA => cambia(&|o| o.mesa.cambia(|s| s.giro = (s.giro + 1) % 4)),
+        PAG_QUITA => cambia(&|o| {
+            o.mesa.quita();
+        }),
+        PAG_PDF => mete(v, elige_pdf(v), None),
+        PAG_FOTOS => mete(v, elige_fotos(v), None),
+        PAG_SACA => guarda(v, true),
+        GUARDAR | GUARDAR_COMO => guarda(v, false),
+        DESHACER | REHACER => cambia(&|o| {
+            o.mesa.deshace(id == DESHACER);
+        }),
+        _ => return false,
+    }
+    true
+}
+/// Si se puede hacer ahora. Nada si no es cosa de aquí.
+pub fn estado(id: usize) -> Option<Estado> {
+    con(|o| {
+        let (n, e, si) = (o.mesa.cuantas(), o.mesa.cuantas_elegidas(), !o.guardando);
+        let vale = match id {
+            PAG_TODAS | GUARDAR | GUARDAR_COMO => si && n > 0,
+            PAG_GIRA | PAG_QUITA => si && e > 0,
+            PAG_PDF | PAG_FOTOS => si,
+            PAG_SACA => si && e > 0 && e < n,
+            DESHACER => si && o.mesa.tocada(),
+            REHACER => si && o.mesa.hay_adelante(),
+            _ => return None,
+        };
+        Some(Estado { vale, puesta: false })
+    })
+    .flatten()
+}
+/// Hay páginas encima de la mesa.
+pub fn activa() -> bool {
+    con(|_| ()).is_some()
+}
+/// Lo que se dice arriba, al lado de las herramientas.
+pub fn letrero() -> Option<String> {
+    con(|o| o.letrero())
+}
+/// Una tecla que aquí quiere decir otra cosa. Falso si no.
+pub fn tecla(v: H, k: usize) -> bool {
+    let (ctrl, mayus) = unsafe { (GetKeyState(VK_CONTROL as i32) < 0, GetKeyState(VK_SHIFT as i32) < 0) };
+    match k {
+        VK_ESCAPE => {
+            sale(v);
         }
-        WM_CLOSE => {
-            deja(v);
-            return 0;
+        VK_DELETE | VK_BACK => {
+            orden(v, PAG_QUITA);
         }
-        VA => {
-            con(|o| SetWindowTextW(o.letrero, ancho(&di("Guardando la página {} de {}…", &[&(w + 1), &l])).as_ptr()));
-            return 0;
+        VK_R if ctrl => {
+            orden(v, PAG_GIRA);
         }
-        ACABA => {
-            let r = ACABADO.lock().unwrap().take();
+        VK_Z if ctrl && mayus => {
+            orden(v, REHACER);
+        }
+        // con las flechas se mueven las elegidas
+        VK_LEFT | VK_RIGHT if !ctrl => {
             con(|o| {
-                o.guardando = false;
+                if !o.guardando {
+                    o.mesa.empuja(k == VK_RIGHT);
+                    o.al_dia();
+                }
+            });
+        }
+        VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END => {
+            con(|o| {
+                let p = if matches!(k, VK_UP | VK_DOWN) { o.paso() / 2 } else { o.h * 9 / 10 };
+                o.y = match k {
+                    VK_HOME => 0,
+                    VK_END => 1 << 29,
+                    VK_UP | VK_PRIOR => o.y - p,
+                    _ => o.y + p,
+                };
                 o.al_dia();
             });
-            match r {
-                Some(Ok(ruta)) => {
-                    con(|o| (o.sale, o.hecho) = (Some(ruta), true));
-                }
-                Some(Err(e)) if !PARA.load(Ordering::Relaxed) => no_se_guarda(v, &e),
-                _ => {}
-            }
-            return 0;
         }
-        WM_SIZE => {
-            coloca(v);
-            return 0;
-        }
-        WM_GETMINMAXINFO => {
-            let k = con(|o| o.k).unwrap_or(1.0);
-            // el tercer punto es lo menos que puede medir
-            let p = (l as *mut POINT).add(3);
-            *p = POINT { x: (720.0 * k) as i32, y: (420.0 * k) as i32 };
-            return 0;
-        }
-        WM_DROPFILES => {
-            let rutas = soltados(w as H);
-            let mut p = POINT::default();
-            GetCursorPos(&mut p);
-            let en = con(|o| {
-                ScreenToClient(o.zona, &mut p);
-                o.hueco_en(p.x, p.y)
-            });
-            mete(v, rutas, en);
-            return 0;
-        }
-        _ => {}
+        _ => return false,
     }
-    DefWindowProcW(v, m, w, l)
+    true
+}
+/// Lo mismo, pero solo si hay algo encima de la mesa.
+pub fn tecla_de(v: H, k: usize) -> bool {
+    activa() && tecla(v, k)
+}
+/// Se han soltado unos ficheros encima.
+pub fn sueltan(v: H, rutas: Vec<PathBuf>) {
+    let mut p = POINT::default();
+    let en = con(|o| {
+        unsafe {
+            GetCursorPos(&mut p);
+            ScreenToClient(o.zona, &mut p);
+        }
+        o.hueco_en(p.x, p.y)
+    });
+    mete(v, rutas, en);
 }
 /// Los ficheros que se acaban de soltar encima de una ventana.
 pub unsafe fn soltados(d: H) -> Vec<PathBuf> {
@@ -498,38 +547,56 @@ pub unsafe fn soltados(d: H) -> Vec<PathBuf> {
     DragFinish(d);
     v
 }
-/// Quiere salir: si se está guardando, eso es lo que se deja.
-fn deja(v: H) {
-    let Some((guardando, tocada)) = con(|o| (o.guardando, o.mesa.tocada())) else { return };
+/// Recoge la mesa, preguntando antes si se pierde algo. Falso si se prefiere seguir; y si se está guardando, eso es lo que se deja.
+pub fn sale(v: H) -> bool {
+    let Some((guardando, tocada)) = con(|o| (o.guardando, o.mesa.tocada())) else { return true };
     if guardando {
         PARA.store(true, Ordering::Relaxed);
-    } else if !tocada || unsafe { MessageBoxW(v, ancho(t("¿Salir sin guardar lo que has hecho con las páginas?")).as_ptr(), ancho("Folium").as_ptr(), 0x134) } == 6 {
-        con(|o| o.hecho = true);
+        return false;
     }
+    if tocada && unsafe { MessageBoxW(v, ancho(t("¿Salir sin guardar lo que has hecho con las páginas?")).as_ptr(), ancho("Folium").as_ptr(), 0x134) } != 6 {
+        return false;
+    }
+    recoge(v);
+    true
 }
-/// Los botones van arriba y abajo, y la zona de las páginas, en medio.
-fn coloca(v: H) {
-    let Some((zona, letrero, k)) = con(|o| (o.zona, o.letrero, o.k)) else { return };
-    let e = |x: f64| (x * k).round() as i32;
-    let mut r = RECT::default();
+fn recoge(v: H) {
+    if let Some(o) = ORGANIZA.with(|b| b.borrow_mut().take()) {
+        o.dibujos.0.lock().unwrap().fin = true;
+        o.dibujos.1.notify_one();
+        unsafe { DestroyWindow(o.zona) };
+    }
+    app::con(|a| {
+        a.tarea = Tarea::Leer;
+        a.al_dia();
+    });
+    unsafe { SetFocus(v) };
+}
+/// La pone donde iría el documento.
+pub fn coloca(r: RECT, k: f64, noche: bool) {
+    let Some((zona, cambia)) = con(|o| {
+        let cambia = o.noche != noche;
+        (o.k, o.noche) = (k, noche);
+        (o.zona, cambia)
+    }) else {
+        return;
+    };
+    let mut c = RECT::default();
     unsafe {
-        GetClientRect(v, &mut r);
-        let (b, y) = (e(BARRA), r.y1 - e(BARRA));
-        SetWindowPos(zona, null_mut(), 0, b, r.x1, (y - b).max(1), 0x14);
-        let mut x = r.x1 - e(12.0);
-        for (id, w) in [(SALIR, 100.0), (GUARDA, 140.0), (SACA, 190.0)] {
-            x -= e(w);
-            SetWindowPos(GetDlgItem(v, id as i32), null_mut(), x, y + e(11.0), e(w), e(30.0), 0x14);
-            x -= e(8.0);
+        SetWindowPos(zona, null_mut(), r.x0, r.y0, (r.x1 - r.x0).max(1), (r.y1 - r.y0).max(1), 0x14);
+        if cambia {
+            viste_de(zona, noche);
+            InvalidateRect(zona, null(), 0);
         }
-        SetWindowPos(letrero, null_mut(), e(14.0), y + e(17.0), (x - e(14.0)).max(1), e(20.0), 0x14);
-        GetClientRect(zona, &mut r);
+        GetClientRect(zona, &mut c);
     }
     con(|o| {
-        (o.w, o.h) = (r.x1, r.y1);
-        o.al_dia();
+        if (o.w, o.h) != (c.x1, c.y1) {
+            (o.w, o.h) = (c.x1, c.y1);
+            o.acota();
+            unsafe { InvalidateRect(zona, null(), 0) };
+        }
     });
-    unsafe { InvalidateRect(v, null(), 1) };
 }
 
 unsafe extern "system" fn proc_zona(v: H, m: u32, w: usize, l: isize) -> isize {
@@ -549,8 +616,34 @@ unsafe extern "system" fn proc_zona(v: H, m: u32, w: usize, l: isize) -> isize {
             InvalidateRect(v, null(), 0);
             return 0;
         }
-        // todas las teclas son para aquí, salvo la de cambiar de botón
-        WM_GETDLGCODE => return if l != 0 && (*(l as *const MSG)).w == VK_TAB { 0 } else { 0x4 | 0x1 },
+        CAMBIA => {
+            app::con(|a| a.al_dia());
+            return 0;
+        }
+        VA => {
+            con(|o| {
+                o.va = (w, l as usize);
+                o.al_dia();
+            });
+            return 0;
+        }
+        ACABA => {
+            let padre = GetParent(v);
+            let r = ACABADO.lock().unwrap().take();
+            con(|o| {
+                o.guardando = false;
+                o.al_dia();
+            });
+            match r {
+                Some(Ok(ruta)) => {
+                    recoge(padre);
+                    app::abre(padre, ruta, String::new());
+                }
+                Some(Err(e)) if !PARA.load(Ordering::Relaxed) => no_se_guarda(padre, &e),
+                _ => {}
+            }
+            return 0;
+        }
         WM_LBUTTONDOWN if !guardando => {
             SetFocus(v);
             con(|o| {
@@ -623,49 +716,8 @@ unsafe extern "system" fn proc_zona(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         WM_KEYDOWN => {
             let padre = GetParent(v);
-            let pulsa = |id: usize| {
-                if !guardando {
-                    SendMessageW(padre, WM_COMMAND, id, 0);
-                }
-            };
-            match w {
-                VK_ESCAPE => pulsa_salir(padre),
-                VK_DELETE | VK_BACK => pulsa(QUITA),
-                VK_S if ctrl => pulsa(GUARDA),
-                VK_R if ctrl => pulsa(GIRA),
-                VK_Z if ctrl && !mayus => pulsa(DESHACE),
-                VK_Z | VK_Y if ctrl && !guardando => {
-                    con(|o| {
-                        o.mesa.deshace(false);
-                        o.al_dia();
-                    });
-                }
-                VK_A if ctrl => {
-                    con(|o| {
-                        o.mesa.elige_todas(true);
-                        o.al_dia();
-                    });
-                }
-                // con las flechas se mueven las elegidas
-                VK_LEFT | VK_RIGHT if !guardando => {
-                    con(|o| {
-                        o.mesa.empuja(w == VK_RIGHT);
-                        o.al_dia();
-                    });
-                }
-                VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END => {
-                    con(|o| {
-                        let p = if matches!(w, VK_UP | VK_DOWN) { o.paso() / 2 } else { o.h * 9 / 10 };
-                        o.y = match w {
-                            VK_HOME => 0,
-                            VK_END => 1 << 29,
-                            VK_UP | VK_PRIOR => o.y - p,
-                            _ => o.y + p,
-                        };
-                        o.al_dia();
-                    });
-                }
-                _ => {}
+            if !tecla(padre, w) {
+                crate::ordenes::tecla(padre, w);
             }
             return 0;
         }
@@ -699,69 +751,27 @@ unsafe extern "system" fn proc_zona(v: H, m: u32, w: usize, l: isize) -> isize {
     }
     DefWindowProcW(v, m, w, l)
 }
-fn pulsa_salir(padre: H) {
-    unsafe { SendMessageW(padre, WM_COMMAND, SALIR, 0) };
-}
 
-/// Saca la ventana con esas páginas. Si se guarda algo, lo abre.
+/// Pone esas páginas encima de la mesa.
 fn empieza(padre: H, hojas: Vec<Suelta>, fuentes: Vec<(Arc<Libro>, PathBuf)>, propone: PathBuf) {
+    if !sale(padre) {
+        return;
+    }
     let Some((k, noche)) = app::con(|a| (a.normal * 0.75, a.ajustes.noche)) else { return };
     let dibujos: Comun = Default::default();
-    let sale = unsafe {
-        dialogo(
-            padre,
-            t("Organizar las páginas"),
-            "FoliumOrganiza",
-            proc_,
-            0,
-            (900, 680),
-            k,
-            |v, pon| {
-                // se puede agrandar
-                SetWindowLongPtrW(v, -16, GetWindowLongPtrW(v, -16) | 0x00050000 | 0x02000000);
-                let mut x = 12;
-                for (t_, id, w) in [(t("Añadir &PDF…"), MAS_PDF, 120), (t("Añadir &fotos…"), MAS_FOTOS, 130), (t("&Girar"), GIRA, 84), (t("&Quitar"), QUITA, 84), (t("&Deshacer"), DESHACE, 100)] {
-                    pon("BUTTON", t_, 0x00010000, 0, [x, 11, w, 30], id);
-                    x += w + 8;
-                }
-                pon("BUTTON", t("Guardar solo las &elegidas…"), 0x00010000, 0, [0, 0, 10, 10], SACA);
-                pon("BUTTON", t("&Guardar como…"), 0x00010000, 0, [0, 0, 10, 10], GUARDA);
-                pon("BUTTON", t("Salir"), 0x00010000, 0, [0, 0, 10, 10], SALIR);
-                let letrero = pon("STATIC", "", 0x4000, 0, [0, 0, 10, 10], 0);
-                let clase = ancho("FoliumZona");
-                let c = WNDCLASSEXW {
-                    tam: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    estilo: 0,
-                    proc_: proc_zona,
-                    mas_clase: 0,
-                    mas_ventana: 0,
-                    inst: GetModuleHandleW(null()),
-                    icono: null_mut(),
-                    cursor: LoadCursorW(null_mut(), 32512),
-                    fondo: null_mut(),
-                    menu: null(),
-                    nombre: clase.as_ptr(),
-                    icono_peq: null_mut(),
-                };
-                RegisterClassExW(&c);
-                let zona = pon("FoliumZona", "", 0x00210000, 0, [0, 0, 10, 10], 40);
-                let o = Organiza { v, zona, letrero, k, noche, mesa: Mesa::nueva(hojas), fuentes, dibujos: dibujos.clone(), w: 1, h: 1, y: 0, encima: None, pulsada: None, arrastra: false, hueco: None, lienzo: None, guardando: false, hecho: false, propone, sale: None };
-                ORGANIZA.with(|b| *b.borrow_mut() = Some(o));
-                let (d, z) = (dibujos.clone(), zona as usize);
-                std::thread::spawn(move || dibuja(&d, z));
-                DragAcceptFiles(v, 1);
-                // a su tamaño, y con cada cosa en su sitio
-                SetWindowPos(v, null_mut(), 0, 0, 0, 0, 0x27);
-                coloca(v);
-                zona
-            },
-            || con(|o| o.hecho) != Some(false),
-            |_| ORGANIZA.with(|b| b.borrow_mut().take()).and_then(|o| o.sale),
-        )
-    };
-    dibujos.0.lock().unwrap().fin = true;
-    dibujos.1.notify_one();
-    if let Some(r) = sale {
-        app::abre(padre, r, String::new());
+    let zona = unsafe { crea("FoliumZona", proc_zona, 0x00200000, padre) };
+    let o = Organiza { zona, k, noche, mesa: Mesa::nueva(hojas), fuentes, dibujos: dibujos.clone(), w: 1, h: 1, y: 0, encima: None, pulsada: None, arrastra: false, hueco: None, lienzo: None, guardando: false, va: (0, 0), propone };
+    ORGANIZA.with(|b| *b.borrow_mut() = Some(o));
+    let z = zona as usize;
+    std::thread::spawn(move || dibuja(&dibujos, z));
+    unsafe { viste_de(zona, noche) };
+    app::con(|a| {
+        a.deja_util();
+        a.tarea = Tarea::Paginas;
+        a.al_dia();
+    });
+    unsafe {
+        ShowWindow(zona, 5);
+        SetFocus(zona);
     }
 }

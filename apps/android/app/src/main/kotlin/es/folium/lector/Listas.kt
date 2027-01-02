@@ -38,7 +38,7 @@ class Puesta(val pagina: Int, val id: Long, val clase: Int, val color: Int, val 
 }
 
 /** Lee en su hilo todo lo que hay puesto en el documento, y otra vez lo que cambie. Se usa desde el hilo de la interfaz. */
-class Puestas(private val doc: Documento, private val alLeer: (filas: List<Puesta>, todas: Boolean) -> Unit) {
+class Puestas(private val doc: Documento, private val alLeer: (filas: List<Puesta>, suman: List<String>, todas: Boolean) -> Unit) {
     private val hilo = Executors.newSingleThreadExecutor()
     private val aqui = Handler(Looper.getMainLooper())
 
@@ -58,10 +58,11 @@ class Puestas(private val doc: Documento, private val alLeer: (filas: List<Puest
             // antes de leerlas: si acaba entre medias, se mira una vez más
             val todas = notas == 0L || Motor.estanNotas(notas)
             val v = if (notas == 0L) emptyList() else Puesta.lee(String(Motor.filasNotas(notas), Charsets.UTF_8))
+            val suman = if (notas == 0L) emptyList() else String(Motor.totalesNotas(notas), Charsets.UTF_8).split('\t')
             aqui.post {
                 pedido = false
                 if (cerrado) return@post
-                alLeer(v, todas)
+                alLeer(v, suman, todas)
                 if (!todas) aqui.postDelayed(::mira, 250)
             }
         }

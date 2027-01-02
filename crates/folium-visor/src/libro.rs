@@ -1,5 +1,6 @@
 //! Un documento abierto, para usarlo desde varios hilos.
-use folium_core::anota::Escala;
+use folium_core::anota::{Escala, Punto};
+use folium_core::enganche::Enganche;
 use folium_core::data::Data;
 use folium_core::doc::Doc;
 pub use folium_core::doc::Fallo;
@@ -29,6 +30,10 @@ pub struct Libro {
     pub(crate) disco: Mutex<crate::guardar::Disco>,
     /// La escala que se ha dicho para medir en cada página.
     pub(crate) escalas: Mutex<HashMap<usize, Escala>>,
+    /// Y cómo se dice la de la última que se ha mirado, con la versión que tenía.
+    pub(crate) dicha: Mutex<Option<(usize, u32, Option<String>)>>,
+    /// La última página en la que se ha buscado a qué engancharse.
+    iman: Mutex<Option<(usize, Arc<Hoja>)>>,
 }
 
 /// Un sitio entre dos letras del documento: la página y cuántas letras quedan antes.
@@ -68,7 +73,7 @@ impl Libro {
         if paginas == 0 {
             return Err(Fallo::Otro("el documento no tiene páginas".into()));
         }
-        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default(), enlaces: Default::default(), encima: Default::default(), versiones: Default::default(), disco: Default::default(), escalas: Default::default() })
+        Ok(Libro { doc, paginas, hojas: Default::default(), textos: Default::default(), enlaces: Default::default(), encima: Default::default(), versiones: Default::default(), disco: Default::default(), escalas: Default::default(), dicha: Default::default(), iman: Default::default() })
     }
     pub fn paginas(&self) -> usize {
         self.paginas
@@ -124,8 +129,33 @@ impl Libro {
         self.hojas.lock().unwrap().retain(|h| otra(h.0));
         self.encima.lock().unwrap().retain(|e| otra(e.0));
     }
+    /// A qué esquina o línea del plano se apunta, a menos de `r` puntos de `p`. Nada tampoco si la página aún no se ha leído: eso lo dice
+    /// `iman_listo`, y lo arregla `prepara_iman`.
+    pub fn engancha(&self, i: usize, p: Punto, r: f32, desde: Option<Punto>) -> Option<(Punto, Enganche)> {
+        let h = self.hoja_iman(i)?;
+        a_salvo(|| h.engancha(p, r, desde)).flatten()
+    }
+    pub fn iman_listo(&self, i: usize) -> bool {
+        self.hoja_iman(i).is_some()
+    }
+    /// Lee la página si hace falta. Puede tardar.
+    pub fn prepara_iman(&self, i: usize) {
+        if let Some(h) = self.hoja(i, None) {
+            *self.iman.lock().unwrap() = Some((i, h));
+        }
+    }
+    /// La de ahora o, mientras se vuelve a leer porque se le ha puesto algo, la de antes: las líneas del plano son las mismas.
+    fn hoja_iman(&self, i: usize) -> Option<Arc<Hoja>> {
+        let hecha = self.hojas.lock().unwrap().iter().find(|h| h.0 == i).and_then(|h| h.1.clone());
+        let mut v = self.iman.lock().unwrap();
+        if let Some(h) = hecha {
+            *v = Some((i, h));
+        }
+        v.as_ref().filter(|h| h.0 == i).map(|h| h.1.clone())
+    }
     /// Suelta lo que solo se guarda para ir más deprisa.
     pub fn aligera(&self) {
+        *self.iman.lock().unwrap() = None;
         self.hojas.lock().unwrap().clear();
         self.textos.lock().unwrap().clear();
         self.doc.aligera();

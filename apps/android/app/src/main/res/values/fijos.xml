@@ -1,18 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="mesa_noche">#FF0A0A0B</color>
-    <color name="pildora_noche">#FF26292B</color>
-    <color name="indice_noche">#FF16181A</color>
-    <color name="sobre_noche">#FFE3E5E4</color>
-    <color name="tirador">#FF14695A</color>
-    <color name="tirador_noche">#FF7FD6C2</color>
+    <!-- lo que se pinta sobre el papel, que va con el papel y no con el teléfono -->
+    <color name="tirador">#FFB51A27</color>
+    <color name="tirador_noche">#FFFF8A91</color>
+    <color name="rotulo">#FFFFFFFF</color>
+    <color name="rotulo_noche">#FF2B3135</color>
+    <color name="sobre_rotulo">#FF1B2024</color>
+    <color name="sobre_rotulo_noche">#FFECEFF0</color>
     <bool name="oscuro">false</bool>
+
+    <!-- lo que miden las piezas de la interfaz -->
+    <dimen name="cabecera">56dp</dimen>
+    <dimen name="herramientas">64dp</dimen>
+    <dimen name="tareas">64dp</dimen>
+    <!-- con poco alto, las tareas y las herramientas van en la misma fila -->
+    <dimen name="juntas">56dp</dimen>
     <dimen name="aire">12dp</dimen>
-    <!-- lo que miden las barras de mandos -->
-    <dimen name="mandos">56dp</dimen>
-    <!-- el índice, donde cabe al lado del documento -->
-    <dimen name="indice">380dp</dimen>
-    <!-- lo más ancha que es la ficha de «Cómo se ve» -->
-    <dimen name="ficha">460dp</dimen>
+    <!-- lo más ancho que es un cajón, y lo más que se estiran las herramientas -->
+    <dimen name="cajon">560dp</dimen>
     <dimen name="dialogo">24dp</dimen>
 </resources>

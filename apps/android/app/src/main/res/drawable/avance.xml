@@ -8,7 +8,7 @@
     <item android:id="@android:id/progress">
         <scale android:scaleWidth="100%">
             <shape>
-                <solid android:color="@color/primario"/>
+                <solid android:color="@color/acento"/>
                 <corners android:radius="3dp"/>
             </shape>
         </scale>

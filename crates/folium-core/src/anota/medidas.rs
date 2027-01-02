@@ -93,22 +93,77 @@ impl Escala {
             "X": f(&self.unidad, self.por_punto), "D": f(&self.unidad, 1.0), "A": f(&format!("{}²", self.unidad), 1.0),
         }))
     }
+    /// A cuánto está, como se pone en un cajetín: «1:100». Nada si la unidad no se conoce.
+    pub fn dice(&self, doc: &Doc, pagina: usize) -> Option<String> {
+        let v = self.por_punto * unidad(&self.unidad)?.1 / (PUNTO * sobre(doc, pagina)?.escala);
+        // una cota tomada a mano no da nunca un número redondo
+        let redondo = [1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0, 750.0, 1000.0, 1250.0, 2000.0, 2500.0, 5000.0, 10000.0].into_iter().find(|r| (v / r - 1.0).abs() < 0.004);
+        let dec = if v < 10.0 { 1 } else { 0 };
+        Some(match redondo {
+            Some(r) => format!("1:{r}"),
+            None if self.coma => format!("1:{v:.dec$}").replace('.', ","),
+            None => format!("1:{v:.dec$}"),
+        })
+    }
     fn escribe(&self, v: f64, al_cuadrado: bool) -> String {
         let dec = unidad(&self.unidad).map_or(2, |u| u.2);
         let t = format!("{v:.dec$} {}{}", self.unidad, if al_cuadrado { "²" } else { "" });
         if self.coma { t.replacen('.', ",", 1) } else { t }
     }
 }
-/// Lo que mide: una distancia, o un área y su perímetro. En puntos del documento.
-pub(super) fn medidas(v: &[(f64, f64)], clase: Clase, e: &Escala) -> Vec<String> {
+/// Lo que mide, en la unidad de la escala: lo largo, o un área y su perímetro. En puntos del documento.
+pub(super) fn valores(v: &[(f64, f64)], clase: Clase, e: &Escala) -> (f64, f64) {
     let l = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) * e.por_punto;
-    if clase == Clase::Distancia {
-        return vec![e.escribe(l(v[0], v[1]), false)];
+    if clase != Clase::Area {
+        return (v.windows(2).map(|t| l(t[0], t[1])).sum(), 0.0);
     }
     let lados = || (0..v.len()).map(|i| (v[i], v[(i + 1) % v.len()]));
     let o = v[0];
     let a = lados().map(|(p, q)| (p.0 - o.0) * (q.1 - o.1) - (q.0 - o.0) * (p.1 - o.1)).sum::<f64>().abs() / 2.0 * e.por_punto * e.por_punto;
-    vec![e.escribe(a, true), e.escribe(lados().map(|(a, b)| l(a, b)).sum(), false)]
+    (a, lados().map(|(a, b)| l(a, b)).sum())
+}
+/// Lo mismo, escrito. De un recorrido, también sus tramos si no son muchos.
+pub(super) fn medidas(v: &[(f64, f64)], clase: Clase, e: &Escala) -> Vec<String> {
+    let (a, b) = valores(v, clase, e);
+    let mut sale = vec![e.escribe(a, clase == Clase::Area)];
+    match clase {
+        Clase::Area => sale.push(e.escribe(b, false)),
+        Clase::Recorrido if (3..=12).contains(&v.len()) => {
+            sale.push(v.windows(2).map(|t| e.escribe(valores(t, Clase::Distancia, e).0, false)).collect::<Vec<_>>().join(" + "));
+        }
+        _ => {}
+    }
+    sale
+}
+/// Lo que suman varias medidas: lo largo de unas y lo que encierran otras, en la unidad de la primera de cada clase. Nada de lo que no
+/// haya, ni de lo que no se puede sumar.
+pub fn totales<'a>(v: impl Iterator<Item = (Clase, &'a (f64, Escala))> + Clone) -> [Option<String>; 2] {
+    [false, true].map(|area| {
+        let mut v = v.clone().filter(|m| (m.0 == Clase::Area) == area).map(|m| m.1);
+        let (a, e) = v.next()?;
+        let metros = |u: &str| unidad(u).map(|u| if area { u.1 * u.1 } else { u.1 });
+        let mut s = *a;
+        for (b, o) in v {
+            s += if o.unidad == e.unidad { *b } else { b * metros(&o.unidad)? / metros(&e.unidad)? };
+        }
+        Some(e.escribe(s, area))
+    })
+}
+/// Lo que se va diciendo mientras se mide: el tramo que se lleva y lo que va sumando o encerrando. De un `cuadro`, sus dos lados.
+pub fn midiendo(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], cuadro: bool, e: &Escala) -> Option<String> {
+    let s = sobre(doc, pagina)?;
+    let v: Vec<(f64, f64)> = p.iter().map(|p| s.punto(*p)).collect();
+    let n = v.len();
+    let largo = |i: usize| e.escribe(valores(&v[i..i + 2], Clase::Distancia, e).0, false);
+    Some(match clase {
+        _ if n < 2 => return None,
+        // aún no se ha movido del último punto: solo lo que ya hay
+        _ if v[n - 2] == v[n - 1] => return (n > if clase == Clase::Area { 3 } else { 2 }).then(|| medidas(&v[..n - 1], clase, e)[0].clone()),
+        Clase::Area if cuadro && n == 4 => format!("{} × {} · {}", largo(0), largo(1), medidas(&v, clase, e)[0]),
+        Clase::Area if n > 2 => format!("{} · {}", largo(n - 2), medidas(&v, clase, e)[0]),
+        Clase::Recorrido if n > 2 => format!("+ {} = {}", largo(n - 2), medidas(&v, clase, e)[0]),
+        _ => largo(n - 2),
+    })
 }
 /// Lo mismo, para decirlo mientras se está midiendo. Nada si aún faltan puntos.
 pub fn medida(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], e: &Escala) -> Option<String> {

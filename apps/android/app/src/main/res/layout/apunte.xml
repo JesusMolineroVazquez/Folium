@@ -12,20 +12,11 @@
 
     <ImageView
         android:id="@+id/que"
-        android:layout_width="32dp"
-        android:layout_height="32dp"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
         android:layout_marginEnd="16dp"
         android:background="@drawable/redondo"
-        android:padding="6dp" />
-
-    <CheckBox
-        android:id="@+id/casilla"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginEnd="8dp"
-        android:clickable="false"
-        android:focusable="false"
-        android:visibility="gone" />
+        android:padding="4dp" />
 
     <LinearLayout
         android:layout_width="0dp"
@@ -39,7 +30,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="3"
-            android:textColor="@color/sobre"
+            android:textColor="@color/letra"
             android:textSize="16sp" />
 
         <TextView
@@ -50,4 +41,13 @@
             android:layout_marginTop="2dp"
             android:singleLine="true" />
     </LinearLayout>
+
+    <Switch
+        android:id="@+id/casilla"
+        style="@style/Interruptor"
+        android:layout_width="wrap_content"
+        android:background="@null"
+        android:clickable="false"
+        android:focusable="false"
+        android:visibility="gone" />
 </LinearLayout>

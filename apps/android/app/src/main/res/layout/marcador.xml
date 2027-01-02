@@ -9,7 +9,7 @@
     android:paddingEnd="4dp"
     android:paddingBottom="6dp">
 
-    <es.folium.lector.Hojita
+    <es.folium.lector.ui.Hojita
         android:id="@+id/hojita"
         android:layout_width="52dp"
         android:layout_height="72dp"
@@ -43,5 +43,5 @@
         style="@style/Boton"
         android:contentDescription="@string/mas"
         android:focusable="false"
-        android:src="@drawable/mas" />
+        android:src="@drawable/i_tres_puntos" />
 </LinearLayout>

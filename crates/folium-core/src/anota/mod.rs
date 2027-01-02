@@ -17,7 +17,7 @@ mod letrero;
 mod medidas;
 pub use figuras::{figura, lineas, mide, LETRA};
 pub use letrero::{pon_texto, sin_letra, CUERPO};
-pub use medidas::{medida, Escala};
+pub use medidas::{medida, midiendo, totales, Escala};
 
 pub type Punto = [f32; 2];
 
@@ -39,8 +39,16 @@ pub enum Clase {
     /// Una medida de un punto a otro, y la de lo que encierran varios.
     Distancia,
     Area,
+    /// La de varios tramos seguidos.
+    Recorrido,
     /// Un fichero, un polígono...: se puede quitar, pero no cambiar.
     Otra,
+}
+impl Clase {
+    /// ¿Es una medida?
+    pub fn mide(self) -> bool {
+        matches!(self, Clase::Distancia | Clase::Area | Clase::Recorrido)
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Anotacion {
@@ -58,6 +66,8 @@ pub struct Anotacion {
     pub trozos: Vec<[f32; 8]>,
     /// De un dibujo o una figura, por dónde pasa cada trazo.
     pub trazos: Vec<Vec<Punto>>,
+    /// De una medida, cuánto es en la unidad de su escala: lo largo o, de un área, lo que encierra.
+    pub mide: Option<(f64, Escala)>,
     /// Quien la puso no quiere que se toque.
     pub fija: bool,
 }
@@ -126,11 +136,12 @@ fn lee(doc: &Doc, base: &M, id: u64, o: &Obj) -> Option<Anotacion> {
     let trozos = q.chunks_exact(8).map(|q| derecho([punto(&q[0..]), punto(&q[2..]), punto(&q[4..]), punto(&q[6..])])).collect();
     let mut trazos: Vec<Vec<Punto>> = doc.at(d, "InkList").as_array().map(|a| a.iter().filter_map(|t| Some(doc.nums(t)?.chunks_exact(2).map(punto).collect())).collect()).unwrap_or_default();
     if let Some(mut v) = figuras::puntos(doc, clase, d) {
-        if clase != Clase::Flecha && clase != Clase::Distancia {
+        if !matches!(clase, Clase::Flecha | Clase::Distancia | Clase::Recorrido) {
             v.push(v[0]);
         }
         trazos = vec![v.iter().map(|p| punto(&[p.0, p.1])).collect()];
     }
+    let mide = if clase.mide() { figuras::puntos(doc, clase, d).zip(Escala::de_medida(doc, &doc.at(d, "Measure"))).map(|(v, e)| (medidas::valores(&v, clase, &e).0, e)) } else { None };
     let escala = base.estira().0;
     let (tinta, grosor) = if clase == Clase::Letrero {
         let l = letrero::letra(doc, d);
@@ -148,6 +159,7 @@ fn lee(doc: &Doc, base: &M, id: u64, o: &Obj) -> Option<Anotacion> {
         autor: doc.at(d, "T").as_str().map(renglones).unwrap_or_default(),
         trozos,
         trazos,
+        mide,
         fija: fl & (64 | 128) != 0,
     })
 }
@@ -182,7 +194,7 @@ impl Anotacion {
         }
         match self.clase {
             // una medida también se coge por lo que dice, que va a su lado
-            Clase::Distancia | Clase::Area if self.trazo_en(x, y, holgura + self.grosor * LETRA * 1.5).is_some() => true,
+            c if c.mide() && self.trazo_en(x, y, holgura + self.grosor * LETRA * 1.5).is_some() => true,
             Clase::Area => self.encierra(x, y),
             _ if !self.trazos.is_empty() => self.trazo_en(x, y, holgura).is_some(),
             _ if !self.trozos.is_empty() => self.trozos.iter().any(|q| {
@@ -242,11 +254,17 @@ fn aspecto(obra: &mut Obra, caja: &Rect, m: Option<&M>, multiplica: bool, s: Str
     d.set("Resources", Obj::Dict(Arc::new(res)));
     obra.nuevo(flujo(d, c + &s))
 }
-/// Le da a un aspecto recién hecho la fuente con la que está escrito.
-fn con_letra(obra: &mut Obra, ap: &Obj, e: &Escritura) {
+/// Le da a un aspecto recién hecho la fuente con la que está escrito y, si es `suave`, con qué rellenar sin tapar lo de debajo.
+fn con_letra(obra: &mut Obra, ap: &Obj, e: &Escritura, suave: bool) {
     if let (Obj::Ref(num, _), Obj::Stream(s)) = (ap, obra.doc.resolve(ap)) {
         let mut d = (*s.dict).clone();
-        d.set("Resources", e.recursos());
+        let mut r = e.recursos();
+        if let (true, Some(x)) = (suave, r.as_dict()) {
+            let mut x = (**x).clone();
+            x.set("ExtGState", Obj::Dict(Arc::new(dic! { "S": Obj::Dict(Arc::new(dic! { "Type": Obj::name("ExtGState"), "ca": Obj::Real(0.12) })) })));
+            r = Obj::Dict(Arc::new(x));
+        }
+        d.set("Resources", r);
         obra.pon(*num, Obj::Stream(Arc::new(Stream { dict: Arc::new(d), ..(*s).clone() })));
     }
 }
@@ -573,7 +591,7 @@ pub fn pinta(doc: &Doc, pagina: usize, id: u64, color: [u8; 3]) -> Option<Hecho>
                 return Some((**redibuja(obra, &d, &t, &e, grosor(doc, &d)).as_dict()?).clone());
             }
             Clase::Firma | Clase::Letrero | Clase::Otra => return None,
-            Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area => return figuras::rehace(obra, s, &d),
+            Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area | Clase::Recorrido => return figuras::rehace(obra, s, &d),
         };
         quita_aspecto(obra, &d);
         let ap = aspecto(obra, &caja, m.as_ref(), multiplica, c);
@@ -592,7 +610,7 @@ pub fn coloca(doc: &Doc, pagina: usize, id: u64, caja: [f32; 4]) -> Option<Hecho
         }
         match lee(doc, &s.a_pantalla, id, &Obj::Dict(Arc::new(d.clone())))?.clase {
             Clase::Letrero => return letrero::lleva(obra, s, d, &r),
-            Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area => return figuras::lleva(obra, s, d, &antes, &r),
+            Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area | Clase::Recorrido => return figuras::lleva(obra, s, d, &antes, &r),
             Clase::Otra => return None,
             _ => {}
         }
@@ -606,6 +624,10 @@ pub fn coloca(doc: &Doc, pagina: usize, id: u64, caja: [f32; 4]) -> Option<Hecho
         }
         Some(d)
     })
+}
+/// Lleva a otro sitio un punto de una flecha o de una medida, y deja los demás donde están.
+pub fn mueve_punto(doc: &Doc, pagina: usize, id: u64, cual: usize, a: Punto) -> Option<Hecho> {
+    cambia(doc, pagina, id, |obra, s, d| figuras::mueve_punto(obra, s, d, cual, a))
 }
 /// La quita, con su ventanita y las respuestas que tuviera.
 pub fn quita(doc: &Doc, pagina: usize, id: u64) -> Option<Hecho> {

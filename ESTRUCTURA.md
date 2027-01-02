@@ -38,6 +38,7 @@ tocarlas.
 | `indice` | El índice del documento y los enlaces de cada página |
 | `escribe/` | Cambiar el documento: los objetos nuevos tapan a los de antes (`mod`, con deshacer), y se guardan detrás del fichero (`cola`) |
 | `anota/` | Subrayados, notas, dibujos y firmas a mano (`mod`), texto (`letrero`), flechas, recuadros y nubes (`figuras`), y la escala y las medidas de un plano (`medidas`) |
+| `enganche` | Las esquinas y las líneas que hay dibujadas en una página, para que una medida se enganche a ellas |
 | `monta/` | Un documento nuevo con páginas de otros, que se llevan todo lo que usan (`copia`), y con fotos (`foto`) |
 | `formulario` | Los campos que se rellenan, y el aspecto de lo escrito en ellos |
 | `firma/` | Firmar y comprobar firmas: el documento (`mod`), certificados (`cert`), sobres (`cms`), `der` y las cuentas de RSA y curvas (`num`) |
@@ -86,26 +87,46 @@ comprimirlos.
 
 ## Las aplicaciones
 
-- **Windows**: `ventana` atiende a Windows, `ordenes` tiene los menús y las teclas, y `app` lo que hay abierto y lo que se hace con
-  ello. Aparte, el panel (`panel` es el índice y `lateral`, las miniaturas y los marcadores), lo que se guarda de cada documento
-  (`apuntes`), imprimir (`imprime`), lo que se ve sin documento (`inicio`), la barra de buscar, los diálogos, los recientes, el
-  portapapeles y la imagen de la ventana (`lienzo`). Para cambiar el documento: `anotar` (qué se hace con el ratón, y guardar), `tinta` (la
-  barra de dibujar), `campos` (escribir en un campo), `mano` (la firma a mano) y `certificado`. Los documentos abiertos a la vez están en
-  `pestanas`. Organizar páginas es otra ventana (`organiza`), con lo que se hace en ella aparte (`mesa`) y las fotos en `fotos`.
-  `compartir` abre la ventana de compartir de Windows, e `instala` copia el programa y lo apunta para abrir PDFs, sin permisos de
-  administrador. `idioma` tiene los letreros en inglés. `api` son las funciones de Windows.
+En cada aplicación, lo que se ve está aparte, en una carpeta `ui/`. Lo de esa carpeta no abre, cambia ni guarda ningún documento:
+pregunta cómo está todo, lo pinta, y cuando se toca algo lo dice. Para cambiar el aspecto basta con ella:
+
+| Qué se quiere cambiar | Windows, en `apps/windows/src/ui` | Android, en `apps/android/app/src/main` |
+|---|---|---|
+| Qué herramientas hay, cómo se llaman, en qué tarea salen y con qué palabras se buscan | `catalogo` | `ui/Catalogo.kt`, con los nombres en `res/values*/herramientas.xml` |
+| Colores y medidas | `tema` | `res/values*/colores.xml` y `fijos.xml` |
+| Iconos | `iconos` | `res/drawable/i_*.xml` |
+| Las tareas y sus herramientas | `cinta` | `ui/Pie.kt` y, arriba, `ui/Cabecera.kt` |
+| El buscador | `buscador` | `ui/Buscador.kt` |
+| Los paneles | `lateral` y `panel` (el índice) | `ui/Panel.kt`, que sube en `ui/Cajon.kt` |
+| Lo que flota: zoom, colores y gruesos | `flotante` | `ui/Pie.kt` |
+| Lo que se ve sin documento | `inicio` | `Inicio.kt` y `res/layout/inicio.xml` |
+
+Una **función nueva** es un nombre en la lista de órdenes (`orden.rs` u `Orden.kt`), un renglón en el catálogo y lo que hace
+(`ordenes::orden` en Windows, `Lector.haz` en Android); y si no se puede usar siempre, cuándo (`App::estado` o `Lector.estado`). La barra,
+«Más opciones», el buscador y los atajos la enseñan solos. En Android no compila si falta lo que hace, y en los dos hay pruebas de que
+ninguna se queda sin sitio, sin nombre o sin inglés. Si una tarea tiene más herramientas de las que caben, en Windows las últimas pasan a
+«Más» y en Android la fila se corre con el dedo; las que se usan poco van con `De(tarea)`, que solo salen en el buscador. Si necesita enseñar
+algo suyo (un resultado, unas opciones), va en un panel: otra hoja en `lateral` o en `Panel.kt`. Y una tarea entera nueva es otro valor de `Tarea`.
+
+- **Windows**: `ventana` atiende a Windows, `orden` tiene los números de las órdenes, `ordenes` lo que hace cada una, y `app` lo que hay
+  abierto. Aparte, lo que se guarda de cada documento (`apuntes`), imprimir (`imprime`), las preguntas (`pregunta`), los recientes y el
+  portapapeles. Para cambiar el documento: `anotar` (qué se hace con el ratón, y guardar), `campos` (escribir en un campo), `mano` (la firma
+  a mano), `medir` (la escala, el imán y cómo se acaba una medida) y `certificado`. Los documentos abiertos a la vez están en `pestanas`. Organizar páginas es la tarea Páginas (`organiza`), con lo
+  que se hace en ella aparte (`mesa`) y las fotos en `fotos`. `compartir` abre la ventana de compartir de Windows, e `instala` copia el
+  programa y lo apunta para abrir PDFs, sin permisos de administrador. `idioma` tiene los letreros en inglés. `api` son las funciones de
+  Windows.
 - **Android**: la interfaz está en Kotlin y habla con el motor por `motor/` (en Rust) y `Motor.kt`. `Plano.kt`, `Teselas.kt` y
   `VistaPdf.kt` hacen en el teléfono lo que `plano`, `taller` y `vista` en Windows, porque allí las teselas son bitmaps de la tarjeta
   gráfica y el dedo no puede esperar. `Minimo.kt` es el tope de alejarse. Lo que dependa de dónde cae cada página hay
-  que escribirlo en los dos sitios. `Destinos.kt`
-  entiende el índice y los enlaces que da el motor, `PanelIndice.kt` enseña el índice, y los saltos y el volver están en `Lector.kt`.
-  `Mira.kt` es `mira`; los márgenes los mira el motor. `Panel.kt` tiene las miniaturas, los marcadores, las notas, las capas y los
-  resultados, `Listas.kt` entiende lo que de eso da el motor, `Apuntes.kt` guarda los marcadores,
-  `Edicion.kt` tiene todo lo que cambia el documento (la barra de dibujar, notas, campos, guardar y firmar), `Pluma.kt` lo que se hace con
-  el dedo, `Figuras.kt` las flechas y las medidas, `Encima.kt` lo que se puede tocar de cada página, `Mano.kt` la firma a mano y `Firmas.kt` los certificados.
-  `Impresion.kt` imprime y `Prestamos.kt` deja a otras aplicaciones los ficheros que se comparten. `Paginas.kt` organiza páginas y hace un
-  PDF de unas fotos, con `Rejilla.kt`, `Mesa.kt` (que es `mesa`) y `Fotos.kt`. `Recientes.kt` guarda una copia de los PDFs que llegan de
-  otra aplicación, que solo los presta un rato: 150 MB cada uno y 500 entre todos como mucho.
+  que escribirlo en los dos sitios. `Lector.kt` es la pantalla de leer: qué hace cada orden, los saltos y el volver. `ui/Interfaz.kt` junta
+  lo que hay alrededor de la página, y se hace de nuevo al pasar de claro a oscuro. `Destinos.kt` entiende el índice y los enlaces que da el
+  motor. `Mira.kt` es `mira`; los márgenes los mira el motor. `Listas.kt` entiende las notas, las capas y los resultados que da el motor,
+  `Apuntes.kt` guarda los marcadores, `Edicion.kt` tiene todo lo que cambia el documento (qué herramienta está en la mano, notas, campos,
+  guardar y firmar), `Pluma.kt` lo que se hace con el dedo, `Figuras.kt` las flechas y las medidas, `Hueco.kt` el recuadro de una firma,
+  `Encima.kt` lo que se puede tocar de cada página, `Mano.kt` la firma a mano y `Firmas.kt` los certificados. `Impresion.kt` imprime y `Prestamos.kt` deja a otras aplicaciones los
+  ficheros que se comparten. `Paginas.kt` es la tarea Páginas, y también hace un PDF de unas fotos, con `Rejilla.kt`, `Mesa.kt` (que es
+  `mesa`) y `Fotos.kt`. `Recientes.kt` guarda una copia de los PDFs que llegan de otra aplicación, que solo los presta un rato: 150 MB cada
+  uno y 500 entre todos como mucho.
 
 ## Dónde va lo que falta
 

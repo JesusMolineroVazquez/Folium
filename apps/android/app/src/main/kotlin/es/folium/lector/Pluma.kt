@@ -2,6 +2,7 @@ package es.folium.lector
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -16,17 +17,25 @@ import kotlin.math.hypot
 
 /** Lo que se hace al tocar el documento. De las figuras y las medidas, [figura] es la clase de [Nota] que sale. */
 enum class Util(val figura: Int = -1) {
-    NADA, LAPIZ, ROTULADOR, GOMA, NOTA, MANO, CERTIFICADO, TEXTO, FLECHA(Nota.FLECHA), RECUADRO(Nota.RECUADRO), NUBE(Nota.NUBE),
-    DISTANCIA(Nota.DISTANCIA), AREA(Nota.AREA),
+    NADA, RESALTAR, SUBRAYAR, TACHAR, LAPIZ, ROTULADOR, GOMA, NOTA, MANO, CERTIFICADO, TEXTO, FLECHA(Nota.FLECHA), RECUADRO(Nota.RECUADRO), NUBE(Nota.NUBE),
+    DISTANCIA(Nota.DISTANCIA), AREA(Nota.AREA), RECORRIDO(Nota.RECORRIDO),
 
     /** Una línea sobre una cota que se conoce, para saber a qué escala está el plano. */
     ESCALA(Nota.DISTANCIA);
 
-    val mide get() = this == DISTANCIA || this == AREA || this == ESCALA
+    /** Se hace pasando el dedo por el texto. */
+    val marca get() = this == RESALTAR || this == SUBRAYAR || this == TACHAR
+    val mide get() = this == DISTANCIA || this == AREA || this == RECORRIDO || this == ESCALA
+
+    /** Lleva los puntos que se quieran. */
+    val porPuntos get() = this == AREA || this == RECORRIDO
+
+    /** Se arrastra el recuadro en el que va. */
+    val firma get() = this == MANO || this == CERTIFICADO
 
     /** Se hace tocando un sitio, y no dibujando. */
-    val pone get() = this == NOTA || this == MANO || this == CERTIFICADO || this == TEXTO
-    val conTinta get() = this == LAPIZ || this == ROTULADOR || this == TEXTO || figura >= 0
+    val pone get() = this == NOTA || this == TEXTO
+    val conTinta get() = marca || this == LAPIZ || this == ROTULADOR || this == TEXTO || figura >= 0
 }
 
 /** De qué color y cómo de grueso va cada cosa. Se recuerda de un documento a otro. */
@@ -45,7 +54,7 @@ class Tintas(c: Context) {
         }
     }
 
-    fun cual(u: Util) = if (u == Util.LAPIZ) 0 else if (u == Util.TEXTO) 2 else if (u.figura >= 0) 3 else 1
+    fun cual(u: Util) = if (u == Util.LAPIZ || u == Util.SUBRAYAR || u == Util.TACHAR) 0 else if (u == Util.TEXTO) 2 else if (u.figura >= 0) 3 else 1
     fun puesto(u: Util) = color[cual(u)] to grueso[cual(u)]
     fun tinta(u: Util) = COLORES[cual(u)][color[cual(u)]]
     fun grosor(u: Util) = GRUESOS[cual(u)][grueso[cual(u)]]
@@ -73,6 +82,7 @@ class Tintas(c: Context) {
 class Pluma(private val vista: VistaPdf, private val doc: Documento, private val encimas: Encimas) {
     val tintas = Tintas(vista.context)
     val figuras = Figuras(vista, doc, tintas)
+    val hueco = Hueco(vista)
     private val densidad = vista.resources.displayMetrics.density
 
     var util = Util.NADA
@@ -80,9 +90,10 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
             field = v
             deja()
             figuras.deja()
+            hueco.deja()
             suelta()
         }
-    private val dibuja get() = util == Util.LAPIZ || util == Util.ROTULADOR || util == Util.GOMA || util.figura >= 0
+    private val dibuja get() = util == Util.LAPIZ || util == Util.ROTULADOR || util == Util.GOMA || util.marca || util.figura >= 0 || util.firma
 
     /** Un trazo que aún no sale en las teselas: el que se está haciendo, o uno hecho en la versión [desde] de su página. */
     private class Trazo(val pagina: Int, val tinta: Int, val grosor: Float, val rotulador: Boolean) {
@@ -139,6 +150,8 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
             if (!dosDedos) {
                 deja()
                 figuras.deshazToque()
+                hueco.deja()
+                if (util.marca) vista.suelta()
             }
             dosDedos = true
             // al levantar uno el centro salta: se empieza a contar otra vez
@@ -160,7 +173,9 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
             MotionEvent.ACTION_UP -> acaba()
             MotionEvent.ACTION_CANCEL -> {
                 deja()
+                if (util.marca) vista.suelta()
                 figuras.deshazToque()
+                hueco.deja()
             }
         }
         return true
@@ -174,6 +189,11 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     private fun empieza(x: Float, y: Float) {
         if (util.figura >= 0) return figuras.empieza(util, x, y)
+        if (util.firma) return hueco.empieza(x, y)
+        if (util.marca) {
+            vista.cogeDesde(x, y)
+            return
+        }
         val i = vista.paginaEn(x, y) ?: return
         vivo = Trazo(i, tintas.tinta(util), tintas.grosor(util), util == Util.ROTULADOR).also { it.pon(vista.enPuntos(i, x, y)) }
         vista.invalidate()
@@ -181,7 +201,9 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     private fun sigue(x: Float, y: Float) {
         if (borrando) return borra(x, y)
+        if (util.marca) vista.cogeHasta(x, y)
         figuras.sigue(x, y)
+        hueco.sigue(x, y)
         val t = vivo ?: return
         t.pon(vista.enPuntos(t.pagina, x, y))
         vista.invalidate()
@@ -198,6 +220,14 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
     }
 
     private fun acaba() {
+        if (util.marca) {
+            if (vista.acabaDeCoger()) vista.alMarcar?.invoke(util)
+            return
+        }
+        if (util.firma) {
+            hueco.acaba()?.let { (i, c) -> vista.alEncuadrar?.invoke(util, i, c) }
+            return
+        }
         figuras.acaba()?.let { vista.alHacer?.invoke(it) }
         val t = vivo ?: return
         vivo = null
@@ -236,6 +266,9 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
     /** La anotación que tiene el marco, y su página. */
     var elegida: Pair<Int, Nota>? = null
         private set
+    /** Los puntos suyos que se pueden llevar a otro sitio, y el que se está llevando. */
+    private var puntas = FloatArray(0)
+    private var punta = -1
     private val caja = RectF()
     private var llevando = false
     private var esquina = false
@@ -246,6 +279,8 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     fun elige(i: Int, n: Nota) {
         elegida = i to n
+        puntas = if (n.suelta && (n.mide || n.clase == Nota.FLECHA)) doc.con { Motor.puntas(it, i, n.id) } ?: FloatArray(0) else FloatArray(0)
+        if (n.mide) figuras.prepara(i)
         vista.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         vista.invalidate()
         vista.alElegir?.invoke(true)
@@ -274,9 +309,16 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!n.suelta) return false
+                punta = puntaEn(i, e.x, e.y)
+                if (punta >= 0) {
+                    figuras.empiezaPunta(i, n, puntas, punta, e.x, e.y)
+                    vista.parent?.requestDisallowInterceptTouchEvent(true)
+                    vista.alMoverElegida?.invoke(true)
+                    return true
+                }
                 val m = marco() ?: return false
                 val k = 22 * densidad
-                esquina = n.elastica && hypot(e.x - m.right, e.y - m.bottom) < k
+                esquina = n.elastica && puntas.isEmpty() && hypot(e.x - m.right, e.y - m.bottom) < k
                 if (!esquina && !(e.x > m.left - k / 2 && e.x < m.right + k / 2 && e.y > m.top - k / 2 && e.y < m.bottom + k / 2)) return false
                 llevando = true
                 movido = false
@@ -285,15 +327,27 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
                 vista.parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
-            MotionEvent.ACTION_MOVE -> if (llevando) {
+            MotionEvent.ACTION_MOVE -> if (punta >= 0) {
+                figuras.sigue(e.x, e.y)
+                // se esconde unos segundos, y hay que volver a decírselo
+                vista.alMoverElegida?.invoke(true)
+                return true
+            } else if (llevando) {
                 if (!movido && hypot(e.x - tx, e.y - ty) < holgura) return true
-                if (!movido) vista.alMoverElegida?.invoke(true)
+                vista.alMoverElegida?.invoke(true)
                 movido = true
                 mueve(i, n, e.x - tx, e.y - ty)
                 return true
             }
-            MotionEvent.ACTION_POINTER_DOWN -> if (llevando) return true
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (llevando) {
+            MotionEvent.ACTION_POINTER_DOWN -> if (llevando || punta >= 0) return true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (punta >= 0) {
+                val k = punta
+                punta = -1
+                val f = figuras.acaba()
+                if (f != null && e.actionMasked == MotionEvent.ACTION_UP) vista.alMoverPunto?.invoke(i, n, k, f.puntos[k])
+                vista.alMoverElegida?.invoke(false)
+                return true
+            } else if (llevando) {
                 llevando = false
                 if (movido) {
                     if (e.actionMasked == MotionEvent.ACTION_UP) vista.alColocar?.invoke(i, n, enPuntos(i, caja))
@@ -303,7 +357,15 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
                 return true
             }
         }
-        return llevando
+        return llevando || punta >= 0
+    }
+
+    /** Cuál de los puntos de lo elegido hay ahí, o -1. */
+    private fun puntaEn(i: Int, x: Float, y: Float): Int {
+        val v = puntas.copyOf()
+        vista.aPantalla(i).mapPoints(v)
+        val k = (0 until v.size / 2).minByOrNull { hypot(v[2 * it] - x, v[2 * it + 1] - y) } ?: return -1
+        return if (hypot(v[2 * k] - x, v[2 * k + 1] - y) < 24 * densidad) k else -1
     }
 
     private fun enPuntos(i: Int, r: RectF): FloatArray {
@@ -370,7 +432,22 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     fun pintaVivo(c: Canvas, i: Int, m: Matrix) {
         vivo?.takeIf { it.pagina == i }?.let { pinta(c, it, m) }
-        figuras.senda(i)?.let { pinta(c, it, m, figuras.viva!!.tinta, figuras.viva!!.grosor, false) }
+        val f = figuras.viva ?: return
+        figuras.dentro(i)?.let {
+            c.save()
+            c.concat(m)
+            relleno.style = Paint.Style.FILL
+            relleno.color = 0x26000000 or if (vista.noche) deNoche(f.tinta) else f.tinta
+            c.drawPath(it, relleno)
+            c.restore()
+        }
+        figuras.senda(i)?.let { pinta(c, it, m, f.tinta, f.grosor, false) }
+        figuras.cierre(i)?.let {
+            val k = densidad / vista.escala(i)
+            pincel.pathEffect = DashPathEffect(floatArrayOf(7 * k, 6 * k), 0f)
+            pinta(c, it, m, f.tinta, f.grosor * 0.6f, false)
+            pincel.pathEffect = null
+        }
     }
 
     /** Señala lo que se puede rellenar. */
@@ -388,14 +465,20 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     fun pintaMarco(c: Canvas) {
         figuras.pinta(c)
-        val (_, n) = elegida ?: return
+        hueco.pinta(c)
+        val (i, n) = elegida ?: return
+        // moviendo un punto, solo se ve cómo va quedando
+        if (punta >= 0) return
         r.set(marco() ?: return)
         r.inset(-3 * densidad, -3 * densidad)
         pincel.xfermode = null
         pincel.color = vista.context.getColor(if (vista.noche) R.color.tirador_noche else R.color.tirador)
         pincel.strokeWidth = 2 * densidad
         c.drawRoundRect(r, 3 * densidad, 3 * densidad, pincel)
-        if (!n.elastica) return
+        val v = puntas.copyOf()
+        vista.aPantalla(i).mapPoints(v)
+        for (k in v.indices step 2) figuras.pintaPunta(c, v[k], v[k + 1], 8f, pincel.color)
+        if (!n.elastica || v.isNotEmpty()) return
         relleno.style = Paint.Style.FILL
         relleno.color = pincel.color
         c.drawCircle(r.right, r.bottom, 8 * densidad, relleno)
@@ -406,6 +489,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
         trazos.clear()
         dibujo = null
         figuras.deja()
+        hueco.deja()
         suelta()
     }
 }

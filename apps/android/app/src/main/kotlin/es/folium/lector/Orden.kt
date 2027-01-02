@@ -1,0 +1,16 @@
+package es.folium.lector
+
+/**
+ * Todo lo que se puede pedir, se pida desde donde se pida. Cómo se llama, qué dibujo lleva y dónde sale lo dice `ui/Catalogo.kt`; lo que
+ * hace, [Lector.haz] o, en la pantalla de las páginas, [Paginas.haz].
+ */
+enum class Orden {
+    INDICE, MARCAR, COMO_SE_VE, NOCHE, IR, SEGUIDAS, DE_UNA, AL_ANCHO, ENTERA, DOBLE, PORTADA, RECORTAR, GIRAR, GIRAR_ATRAS, COMPLETA,
+    MINIATURAS, MARCADORES, REGRESAR, TODO,
+    RESALTAR, RECUADRO, FLECHA, TEXTO, LAPIZ, ROTULADOR, NOTA, NUBE, SUBRAYAR, TACHAR, GOMA, NOTAS,
+    FIRMA_MANO, CERTIFICADO, VER_FIRMAS, NUEVA_MANO,
+    DISTANCIA, AREA, RECORRIDO, ESCALA, IMAN, CAPAS, MEDIDAS,
+    PAG_TODAS, PAG_GIRA, PAG_ANADE, PAG_SACA, PAG_QUITA, PAG_PDF, PAG_FOTOS, PAG_ANTES, PAG_DESPUES, ORGANIZAR,
+    DESHACER, BUSCAR,
+    REHACER, GUARDAR, GUARDAR_COPIA, COMPARTIR, COMPARTIR_PAGINA, IMPRIMIR, ABRIR, FOTOS, UNIR, ACERCA
+}

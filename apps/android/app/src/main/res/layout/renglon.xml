@@ -10,7 +10,7 @@
         android:id="@+id/desplegar"
         style="@style/Boton"
         android:focusable="false"
-        android:src="@drawable/siguiente" />
+        android:src="@drawable/i_abajo" />
 
     <TextView
         android:id="@+id/titulo"

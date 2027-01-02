@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="12dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="12dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="8dp"
+            android:background="@drawable/segmentos">
+
+            <TextView
+                android:id="@+id/seguidas"
+                style="@style/Segmento"
+                android:text="@string/seguidas" />
+
+            <TextView
+                android:id="@+id/de_una"
+                style="@style/Segmento"
+                android:text="@string/o_de_una" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="8dp"
+            android:layout_marginVertical="8dp"
+            android:background="@drawable/segmentos">
+
+            <TextView
+                android:id="@+id/al_ancho"
+                style="@style/Segmento"
+                android:text="@string/al_ancho" />
+
+            <TextView
+                android:id="@+id/entera"
+                style="@style/Segmento"
+                android:text="@string/entera" />
+        </LinearLayout>
+
+        <Switch
+            android:id="@+id/oscuro"
+            style="@style/Interruptor"
+            android:drawableStart="@drawable/i_luna"
+            android:text="@string/fondo_oscuro" />
+
+        <Switch
+            android:id="@+id/doble"
+            style="@style/Interruptor"
+            android:drawableStart="@drawable/i_leer"
+            android:text="@string/o_doble" />
+
+        <Switch
+            android:id="@+id/portada_aparte"
+            style="@style/Interruptor"
+            android:drawableStart="@drawable/i_pagina"
+            android:text="@string/o_portada" />
+
+        <Switch
+            android:id="@+id/recortar"
+            style="@style/Interruptor"
+            android:drawableStart="@drawable/i_recortar"
+            android:text="@string/o_recortar" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:gravity="center_vertical">
+
+            <TextView
+                style="@style/Renglon"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:background="@null"
+                android:drawableStart="@drawable/i_girar"
+                android:text="@string/girar" />
+
+            <ImageButton
+                android:id="@+id/girar_izquierda"
+                style="@style/Boton"
+                android:contentDescription="@string/o_girar_atras"
+                android:src="@drawable/i_deshacer" />
+
+            <ImageButton
+                android:id="@+id/girar_derecha"
+                style="@style/Boton"
+                android:contentDescription="@string/o_girar"
+                android:src="@drawable/i_rehacer" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/completa"
+            style="@style/Renglon"
+            android:drawableStart="@drawable/i_pantalla"
+            android:text="@string/completa" />
+    </LinearLayout>
+</ScrollView>

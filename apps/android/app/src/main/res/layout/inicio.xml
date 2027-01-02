@@ -3,193 +3,244 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/raiz"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/inicio">
 
-    <ScrollView
+    <LinearLayout
+        android:id="@+id/contenido"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:fillViewport="true">
+        android:orientation="vertical">
 
         <LinearLayout
-            android:id="@+id/lista"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="16dp"
-            android:paddingTop="24dp"
-            android:paddingBottom="164dp"
-            tools:ignore="UselessParent">
+            android:layout_height="64dp"
+            android:gravity="center_vertical"
+            android:paddingStart="20dp"
+            android:paddingEnd="4dp">
+
+            <ImageView
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/logo" />
 
             <TextView
                 style="@style/Titular"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
                 android:accessibilityHeading="true"
-                android:letterSpacing="-0.02"
                 android:text="@string/app"
-                android:textSize="45sp" />
+                android:textSize="22sp" />
+
+            <ImageButton
+                android:id="@+id/buscar"
+                style="@style/Boton"
+                android:contentDescription="@string/buscar"
+                android:src="@drawable/i_buscar" />
+
+            <ImageButton
+                android:id="@+id/mas"
+                style="@style/Boton"
+                android:contentDescription="@string/mas"
+                android:src="@drawable/i_tres_puntos" />
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true">
 
             <LinearLayout
-                android:id="@+id/vacio"
+                android:id="@+id/lista"
                 android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:gravity="center"
+                android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="24dp">
+                android:paddingHorizontal="16dp"
+                android:paddingBottom="16dp"
+                tools:ignore="UselessParent">
 
-                <ImageView
-                    android:layout_width="96dp"
-                    android:layout_height="96dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/marca" />
+                <LinearLayout
+                    android:id="@+id/vacio"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:padding="24dp">
+
+                    <ImageView
+                        android:layout_width="96dp"
+                        android:layout_height="96dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/marca" />
+
+                    <TextView
+                        style="@style/Titular"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="24dp"
+                        android:text="@string/vacio_titulo"
+                        android:textSize="24sp" />
+
+                    <TextView
+                        style="@style/Suave"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center"
+                        android:text="@string/vacio_texto" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/seguir"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/tarjeta"
+                    android:gravity="center_vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <ImageView
+                        android:id="@+id/portada"
+                        android:layout_width="96dp"
+                        android:layout_height="136dp"
+                        android:background="@drawable/portada"
+                        android:importantForAccessibility="no"
+                        android:scaleType="centerCrop" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="16dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/Suave"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/seguir" />
+
+                        <TextView
+                            android:id="@+id/nombre"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:ellipsize="end"
+                            android:fontFamily="sans-serif-medium"
+                            android:maxLines="3"
+                            android:textColor="@color/letra"
+                            android:textSize="18sp" />
+
+                        <TextView
+                            android:id="@+id/pagina"
+                            style="@style/Suave"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:fontFeatureSettings="tnum" />
+
+                        <ProgressBar
+                            android:id="@+id/avance"
+                            style="@android:style/Widget.Material.ProgressBar.Horizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="4dp"
+                            android:layout_marginTop="10dp"
+                            android:importantForAccessibility="no"
+                            android:max="1000"
+                            android:progressDrawable="@drawable/avance" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:layout_marginTop="14dp"
+                            android:background="@drawable/boton_suave"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="center"
+                            android:paddingHorizontal="20dp"
+                            android:text="@string/abrir"
+                            android:textColor="@color/sobre_tinte"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/titulo_recientes"
+                    style="@style/Titular"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginTop="20dp"
+                    android:layout_marginBottom="4dp"
+                    android:accessibilityHeading="true"
+                    android:text="@string/recientes"
+                    android:textColor="@color/letra"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/recientes"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+            </LinearLayout>
+        </ScrollView>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="12dp">
+
+            <FrameLayout
+                android:id="@+id/crear"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_marginEnd="10dp"
+                android:layout_weight="1"
+                android:background="@drawable/boton_crear"
+                android:contentDescription="@string/crear_pdf">
 
                 <TextView
                     style="@style/Titular"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="24dp"
-                    android:text="@string/vacio_titulo"
-                    android:textSize="24sp" />
+                    android:layout_gravity="center"
+                    android:drawableStart="@drawable/i_mas"
+                    android:drawablePadding="10dp"
+                    android:drawableTint="@color/letra"
+                    android:gravity="center_vertical"
+                    android:importantForAccessibility="no"
+                    android:text="@string/crear_pdf"
+                    android:textSize="15sp" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/abrir"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="@drawable/boton_abrir"
+                android:contentDescription="@string/abrir_pdf">
 
                 <TextView
-                    style="@style/Suave"
+                    style="@style/Titular"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center"
-                    android:text="@string/vacio_texto" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/seguir"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="24dp"
-                android:background="@drawable/tarjeta"
-                android:gravity="center_vertical"
-                android:padding="16dp"
-                android:visibility="gone">
-
-                <ImageView
-                    android:id="@+id/portada"
-                    android:layout_width="96dp"
-                    android:layout_height="136dp"
-                    android:background="@drawable/portada"
+                    android:layout_gravity="center"
+                    android:drawableStart="@drawable/i_abrir"
+                    android:drawablePadding="10dp"
+                    android:drawableTint="@color/sobre_acento"
+                    android:gravity="center_vertical"
                     android:importantForAccessibility="no"
-                    android:scaleType="centerCrop" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="16dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="@string/seguir"
-                        android:textColor="@color/sobre_contenedor"
-                        android:textSize="14sp" />
-
-                    <TextView
-                        android:id="@+id/nombre"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:ellipsize="end"
-                        android:fontFamily="sans-serif-medium"
-                        android:maxLines="3"
-                        android:textColor="@color/sobre_contenedor"
-                        android:textSize="22sp" />
-
-                    <ProgressBar
-                        android:id="@+id/avance"
-                        style="@android:style/Widget.Material.ProgressBar.Horizontal"
-                        android:layout_width="match_parent"
-                        android:layout_height="6dp"
-                        android:layout_marginTop="16dp"
-                        android:importantForAccessibility="no"
-                        android:max="1000"
-                        android:progressDrawable="@drawable/avance" />
-
-                    <TextView
-                        android:id="@+id/pagina"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:textColor="@color/sobre_contenedor"
-                        android:textSize="14sp" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/titulo_recientes"
-                style="@style/Titular"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_marginTop="28dp"
-                android:layout_marginBottom="4dp"
-                android:accessibilityHeading="true"
-                android:text="@string/recientes"
-                android:textColor="@color/sobre_suave"
-                android:textSize="14sp"
-                android:visibility="gone" />
-
-            <LinearLayout
-                android:id="@+id/recientes"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical" />
+                    android:text="@string/abrir_pdf"
+                    android:textColor="@color/sobre_acento"
+                    android:textSize="15sp" />
+            </FrameLayout>
         </LinearLayout>
-    </ScrollView>
-
-    <LinearLayout
-        android:id="@+id/botones"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="16dp"
-        android:clipToPadding="false"
-        android:gravity="end"
-        android:orientation="vertical">
-
-        <TextView
-            android:id="@+id/crear"
-            android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:layout_marginBottom="12dp"
-            android:background="@drawable/boton_crear"
-            android:drawableStart="@drawable/fotos"
-            android:drawablePadding="10dp"
-            android:drawableTint="@color/sobre_contenedor"
-            android:elevation="3dp"
-            android:fontFamily="sans-serif-medium"
-            android:gravity="center_vertical"
-            android:paddingStart="16dp"
-            android:paddingEnd="20dp"
-            android:text="@string/crear_pdf"
-            android:textColor="@color/sobre_contenedor"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/abrir"
-            android:layout_width="wrap_content"
-            android:layout_height="64dp"
-            android:background="@drawable/boton_abrir"
-            android:drawableStart="@drawable/documento"
-            android:drawablePadding="12dp"
-            android:drawableTint="@color/sobre_primario"
-            android:elevation="3dp"
-            android:fontFamily="sans-serif-medium"
-            android:gravity="center_vertical"
-            android:paddingHorizontal="24dp"
-            android:text="@string/abrir_pdf"
-            android:textColor="@color/sobre_primario"
-            android:textSize="16sp" />
     </LinearLayout>
 </FrameLayout>

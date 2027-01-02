@@ -37,6 +37,14 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_filasNotas(e: Env, _: 
     texto(e, &t)
 }
 
+/// Lo que suman las medidas leídas: lo largo de unas y lo que encierran otras, separados por un tabulador. Vacío lo que no haya.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_totalesNotas(e: Env, _: Obj, notas: i64) -> Obj {
+    let v = (*(notas as *const Notas)).filas();
+    let [a, b] = folium_core::anota::totales(v.iter().filter_map(|f| Some((f.clase, f.mide.as_ref()?)))).map(Option::unwrap_or_default);
+    texto(e, &format!("{a}\t{b}"))
+}
+
 /// Las capas: su número, o cero si es un título, cuánto va metida, si se ve, si no deja tocarla y cómo se llama.
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_capas(e: Env, _: Obj, libro: i64) -> Obj {

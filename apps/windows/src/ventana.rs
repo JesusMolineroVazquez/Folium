@@ -2,15 +2,20 @@
 use crate::anotar::{self, se_coge, Gesto, Util};
 use crate::api::*;
 use crate::app::*;
-use crate::ordenes::{menu_de_boton, menus, orden, tecla, ADELANTE, ATRAS};
+use crate::orden::{ADELANTE, ATRAS};
+use crate::ordenes::{menu_de_boton, orden, tecla};
 use crate::idioma::t;
-use crate::{barra, campos, compartir, fotos, imprime, instala, lateral, organiza, panel, pestanas, portapapeles};
+use crate::ui::cinta::{self, Que};
+use crate::ui::lateral::Lado;
+use crate::ui::pintor::avisa_al_salir;
+use crate::ui::{barra, flotante, lateral, panel};
+use crate::{campos, compartir, fotos, imprime, instala, medir, organiza, pestanas, portapapeles};
 use folium_core::formulario::Tipo;
 use folium_core::indice::Destino;
 use folium_visor::vista::{Ajuste, Vista};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Los puntos que se calculan en cada tesela con muchísimo detalle: tres por lado de píxel. Más casi no se nota, y tarda veinte
@@ -83,19 +88,19 @@ pub fn arranca() {
             icono_peq: icono,
         };
         RegisterClassExW(&c);
-        let (menu, menu_rec) = menus();
-        let v = CreateWindowExW(0x10, clase.as_ptr(), ancho("Folium").as_ptr(), 0x00CF0000 | 0x00200000 | 0x02000000, i32::MIN, i32::MIN, i32::MIN, i32::MIN, null_mut(), menu, inst, null_mut());
+        let v = CreateWindowExW(0x10, clase.as_ptr(), ancho("Folium").as_ptr(), 0x00CF0000 | 0x02000000, i32::MIN, i32::MIN, i32::MIN, i32::MIN, null_mut(), null_mut(), inst, null_mut());
         let dc = GetDC(v);
         let ppp = GetDeviceCaps(dc, 88).max(72);
         ReleaseDC(v, dc);
         pon_iconos(v, ppp);
-        App::pon_en_marcha(v, menu, menu_rec, ppp as f64 / 72.0);
-        // la primera vez, a lo alto de la pantalla
+        App::pon_en_marcha(v, ppp as f64 / 72.0);
+        con(|a| a.al_dia());
+        // al empezar, a lo alto de la pantalla y con sitio para todas las herramientas
         let mut mi = MONITORINFO { tam: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if GetMonitorInfoW(MonitorFromWindow(v, 1), &mut mi) != 0 {
             let (w, h) = (mi.libre.x1 - mi.libre.x0, mi.libre.y1 - mi.libre.y0);
-            let q = (h * 9 / 10).min(w);
-            SetWindowPos(v, null_mut(), mi.libre.x0 + (w - q) / 2, mi.libre.y0 + h / 20, q, h * 9 / 10, 4);
+            let q = (1280 * ppp / 96).min(w * 95 / 100);
+            SetWindowPos(v, null_mut(), mi.libre.x0 + (w - q) / 2, mi.libre.y0 + h / 20, q, h * 9 / 10, 0x24);
         }
         ShowWindow(v, 1);
         DragAcceptFiles(v, 1);
@@ -127,11 +132,112 @@ unsafe fn pon_iconos(v: H, ppp: i32) {
 /// Se ha usado Alt con una flecha y aún no se ha soltado.
 static ALT_GASTADO: AtomicBool = AtomicBool::new(false);
 
+/// El botón de la ventana que se ha apretado, hasta que se suelte.
+static APRETADO: AtomicUsize = AtomicUsize::new(0);
+/// Lo que mide el borde por el que se agranda la ventana.
+fn borde() -> i32 {
+    unsafe { GetSystemMetrics(33) + GetSystemMetrics(92) }
+}
+/// Los botones de la ventana, como los llama Windows.
+fn de_marco(que: usize) -> Option<Que> {
+    match que {
+        8 => Some(Que::Minimiza),
+        9 => Some(Que::Maximiza),
+        20 => Some(Que::Cierra),
+        _ => None,
+    }
+}
+/// La franja del título es nuestra, con las pestañas dentro: aquí se le dice a Windows dónde queda cada parte de la ventana, y los bordes
+/// y los gestos siguen siendo los suyos. Nada si el aviso no era de esto.
+unsafe fn marco(v: H, m: u32, w: usize, l: isize) -> Option<isize> {
+    match m {
+        // cinco puntos, y el cuarto es lo menos que puede medir la ventana
+        WM_GETMINMAXINFO => {
+            let k = con(|a| a.normal * 0.75)?;
+            (*(l as *mut [POINT; 5]))[3] = POINT { x: (cinta::ANCHO_MINIMO * k) as i32, y: (360.0 * k) as i32 };
+            Some(0)
+        }
+        WM_NCCALCSIZE if w != 0 && GetWindowLongPtrW(v, -16) & 0x00C00000 == 0x00C00000 => {
+            let r = &mut *(l as *mut RECT);
+            let y = r.y0;
+            DefWindowProcW(v, m, w, l);
+            // maximizada, la ventana se sale de la pantalla lo que mide el borde
+            r.y0 = y + if IsZoomed(v) != 0 { borde() } else { 0 };
+            Some(0)
+        }
+        WM_NCHITTEST => {
+            let d = DefWindowProcW(v, m, w, l);
+            if d != 1 {
+                return Some(d);
+            }
+            let mut p = POINT { x: (l & 0xffff) as i16 as i32, y: (l >> 16 & 0xffff) as i16 as i32 };
+            ScreenToClient(v, &mut p);
+            let (boton, libre) = cinta::de_la_ventana(p.x, p.y);
+            let mut r = RECT::default();
+            GetClientRect(v, &mut r);
+            let (b, con_marco) = (GetSystemMetrics(33), GetWindowLongPtrW(v, -16) & 0x00040000 != 0);
+            Some(if con_marco && p.y < b && IsZoomed(v) == 0 {
+                // por arriba también se agranda, y por las esquinas
+                if p.x < 2 * b { 13 } else if p.x >= r.x1 - 2 * b { 14 } else { 12 }
+            } else {
+                match boton {
+                    Some(Que::Minimiza) => 8,
+                    Some(Que::Maximiza) => 9,
+                    Some(_) => 20,
+                    None if libre => 2,
+                    None => 1,
+                }
+            })
+        }
+        WM_NCMOUSEMOVE => {
+            cinta::encima(de_marco(w));
+            avisa_al_salir(v, true);
+            None
+        }
+        WM_NCMOUSELEAVE => {
+            cinta::encima(None);
+            None
+        }
+        // si los atendiera él, pintaría los suyos encima
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if de_marco(w).is_some() => {
+            APRETADO.store(w, Ordering::Relaxed);
+            Some(0)
+        }
+        WM_NCLBUTTONUP if de_marco(w).is_some() => {
+            if APRETADO.swap(0, Ordering::Relaxed) == w {
+                let que = match w {
+                    8 => 0xF020,
+                    9 if IsZoomed(v) != 0 => 0xF120,
+                    9 => 0xF030,
+                    _ => 0xF060,
+                };
+                PostMessageW(v, WM_SYSCOMMAND, que, 0);
+            }
+            Some(0)
+        }
+        WM_ACTIVATE => {
+            cinta::activa(w & 0xffff != 0);
+            None
+        }
+        // que no repinte el título de siempre: no lo hay
+        WM_NCACTIVATE => Some(DefWindowProcW(v, m, w, -1)),
+        // la tecla Alt sola sacaba los menús: ahora, «Más opciones»
+        WM_SYSCOMMAND if w & 0xFFF0 == 0xF100 && l == 0 => {
+            cinta::mas(v);
+            Some(0)
+        }
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
+    if let Some(r) = marco(v, m, w, l) {
+        return r;
+    }
     let (lx, ly) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
     // el documento empieza donde acaba el panel
     let (dx, dy) = match m {
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_SETCURSOR | WM_GESTURE => con(|a| (a.izq(), a.arr())).unwrap_or((0, 0)),
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_MBUTTONUP | WM_RBUTTONDOWN | WM_SETCURSOR | WM_GESTURE => con(|a| (a.izq(), a.arr())).unwrap_or((0, 0)),
         _ => (0, 0),
     };
     let (lx, ly) = if matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) { (lx, ly) } else { (lx - dx, ly - dy) };
@@ -208,7 +314,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         HAY_IMAGEN => {
             if let Some((w, h, px, ppp)) = IMAGEN.lock().unwrap().take() {
                 let bien = portapapeles::pon_imagen(v, w, h, &px, ppp);
-                con(|a| a.dice(if bien { "Página copiada como imagen" } else { "No se ha podido copiar" }));
+                con(|a| a.dice(if bien { t("Página copiada como imagen") } else { t("No se ha podido copiar") }));
             }
             return 0;
         }
@@ -232,7 +338,8 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             orden(v, w & 0xffff);
             return 0;
         }
-        WM_KEYDOWN if tecla(v, w) => return 0,
+        WM_KEYDOWN if con(|a| a.deja_solo()) == Some(true) && w == VK_ESCAPE => return 0,
+        WM_KEYDOWN if organiza::tecla_de(v, w) || tecla(v, w) => return 0,
         WM_SYSKEYDOWN if w == VK_F11 => {
             completa(v);
             return 0;
@@ -247,9 +354,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         WM_SYSKEYUP | WM_KEYUP if w == VK_MENU && ALT_GASTADO.swap(false, Ordering::Relaxed) => return 0,
         WM_NOTIFY if l != 0 => {
             let n = &*(l as *const NMHDR);
-            if n.codigo == NM_CLICK {
-                panel::tocado(n.ventana);
-            } else if n.codigo == NM_CUSTOMDRAW {
+            if n.codigo == NM_CUSTOMDRAW {
                 return panel::pinta_fila(l as *mut NMTVCUSTOMDRAW);
             }
         }
@@ -266,9 +371,9 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             con(|a| a.guarda());
             return 0;
         }
-        WM_VSCROLL => {
+        WM_VSCROLL if l != 0 => {
             let mut s = SCROLLINFO { tam: 28, que: 0x17, min: 0, max: 0, pagina: 0, pos: 0, pista: 0 };
-            GetScrollInfo(v, 1, &mut s);
+            GetScrollInfo(l as H, 2, &mut s);
             con(|a| {
                 let alto = a.alto();
                 a.pista = w & 0xffff == 5;
@@ -289,13 +394,16 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            con(|a| a.deja_solo());
             let d = (w >> 16) as u16 as i16 as f64 / 120.0;
             let mut p = POINT { x: lx, y: ly };
             ScreenToClient(v, &mut p);
             (p.x, p.y) = (p.x - dx, p.y - dy);
             let lado = m == WM_MOUSEHWHEEL || w & 4 != 0;
             let ctrl = w & 8 != 0 || GetKeyState(VK_CONTROL as i32) < 0;
-            if p.x < 0 && !ctrl && !lado && lateral::rueda(d) {
+            let w = con(|a| a.hueco().0).unwrap_or(0);
+            let panel = if p.x < 0 { Some(Lado::Izquierdo) } else { (p.x > w).then_some(Lado::Derecho) };
+            if panel.is_some_and(|l| !ctrl && !lado && lateral::rueda(l, d)) {
                 return 0;
             }
             con(|a| {
@@ -323,10 +431,47 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_RBUTTONUP => {
-            menu_de_boton(v, lx, ly);
+            // midiendo punto a punto, es la otra forma de acabar
+            if con(|a| a.por_puntos()) == Some(true) {
+                medir::acaba(v);
+            } else if con(|a| a.flota.is_some()) != Some(true) {
+                menu_de_boton(v, lx, ly);
+            }
             return 0;
         }
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+        // desplazándose con la rueda, cualquier botón lo deja
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MBUTTONDOWN | WM_RBUTTONDOWN if con(|a| a.deja_solo()) == Some(true) => return 0,
+        WM_MBUTTONDOWN => {
+            SetFocus(v);
+            con(|a| a.va_solo(lx, ly));
+            return 0;
+        }
+        WM_MBUTTONUP => {
+            con(|a| a.suelta_rueda(lx, ly));
+            return 0;
+        }
+        WM_TIMER if w == RELOJ_SOLO => {
+            con(|a| a.paso_solo());
+            return 0;
+        }
+        WM_KILLFOCUS => {
+            con(|a| a.deja_solo());
+        }
+        // el borde de un panel: se lleva, y con dos clics vuelve a como venía
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if con(|a| a.coge_borde(lx, ly, m == WM_LBUTTONDBLCLK)) == Some(true) => {
+            SetCapture(v);
+            return 0;
+        }
+        WM_MOUSEMOVE if con(|a| a.lleva_borde(lx + dx)) == Some(true) => return 0,
+        WM_LBUTTONUP if con(|a| a.borde.is_some()) == Some(true) => {
+            ReleaseCapture();
+            return 0;
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if flotante::toca(v, lx, ly) => {
+            SetFocus(v);
+            return 0;
+        }
+        WM_LBUTTONDOWN => {
             SetFocus(v);
             SetCapture(v);
             // sin documento, las fichas de los últimos
@@ -336,20 +481,18 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             });
             if let Some(Some(r)) = ficha {
                 ReleaseCapture();
-                if m == WM_LBUTTONDOWN {
-                    abre(v, r, String::new());
-                }
+                abre(v, r, String::new());
                 return 0;
             }
-            if m == WM_LBUTTONDOWN && anotar::aprieta(lx, ly) {
+            if anotar::aprieta(lx, ly) {
                 return 0;
             }
             con(|a| {
                 a.falta = 0.0;
                 let (x, y) = (lx as f64, ly as f64);
                 // si se suelta sin haberse movido, se sigue; si no, era para seleccionar o arrastrar
-                a.pulsado = a.vista.as_ref().filter(|_| m == WM_LBUTTONDOWN).and_then(|v| v.enlace(x, y)).map(|d| (d, lx, ly));
-                if m == WM_LBUTTONDOWN && a.vista.as_ref().is_some_and(|v| v.hay_letra(x, y)) {
+                a.pulsado = a.vista.as_ref().and_then(|v| v.enlace(x, y)).map(|d| (d, lx, ly));
+                if a.vista.as_ref().is_some_and(|v| v.hay_letra(x, y)) {
                     let mayus = GetKeyState(VK_SHIFT as i32) < 0;
                     let triple = a.doble.take().is_some_and(|d| d.0.elapsed() < Duration::from_millis(GetDoubleClickTime() as u64) && (d.1 - lx).abs() + (d.2 - ly).abs() < 8);
                     a.coge = true;
@@ -365,9 +508,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     });
                     return;
                 }
-                if m == WM_LBUTTONDOWN {
-                    a.mueve(|v| v.suelta());
-                }
+                a.mueve(|v| v.suelta());
                 a.arrastra = Some(POINT { x: lx, y: ly });
             });
             return 0;
@@ -386,10 +527,15 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_MOUSELEAVE => {
-            con(|a| a.apunta_a(None));
+            con(|a| {
+                if a.vista.as_mut().is_some_and(|v| v.deja_de_apuntar()) {
+                    a.repinta();
+                }
+                a.apunta_a(None)
+            });
             return 0;
         }
-        WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Mano | Util::Certificado | Util::Texto)) == Some(true) => {
+        WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Texto)) == Some(true) => {
             // se suelta ya: lo que venga puede sacar otra ventana
             let g = con(|a| std::mem::take(&mut a.anotar.gesto));
             ReleaseCapture();
@@ -397,7 +543,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             anotar::suelta(v, lx, ly);
             return 0;
         }
-        WM_LBUTTONUP | WM_MBUTTONUP => {
+        WM_LBUTTONUP => {
             let d = con(|a| {
                 let (d, x, y) = a.pulsado.take()?;
                 let quieto = ((x - lx).abs() + (y - ly).abs()) as f64 <= 4.0 * a.normal * 0.75;
@@ -407,7 +553,11 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                     d
                 })
             });
+            let cogido = con(|a| a.coge) == Some(true);
             ReleaseCapture();
+            if cogido {
+                anotar::marca_lo_cogido(v);
+            }
             if let Some(Some(d)) = d {
                 sigue(v, &d);
                 con(|a| a.apunta_a(matches!(d, Destino::Fuera(_)).then_some((lx, ly))));
@@ -417,16 +567,18 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         WM_CAPTURECHANGED => {
             con(|a| {
                 a.suelta_raton();
+                a.suelta_borde();
                 // nos lo han quitado a medias
                 if let (true, Some(v)) = (std::mem::take(&mut a.anotar.gesto) != Gesto::Nada, &mut a.vista) {
                     v.deja_trazo();
                     v.deja_figura();
+                    v.deja_hueco();
                 }
             });
             return 0;
         }
         // dibujando, dos clics seguidos son dos trazos
-        WM_LBUTTONDBLCLK if con(|a| a.anotar.util != Util::Nada) == Some(true) || con(|a| a.vista.as_ref().is_some_and(|v| v.campo_en(lx as f64, ly as f64).is_some())) == Some(true) => {
+        WM_LBUTTONDBLCLK if con(|a| !matches!(a.anotar.util, Util::Nada | Util::Marca(_))) == Some(true) || con(|a| a.vista.as_ref().is_some_and(|v| v.campo_en(lx as f64, ly as f64).is_some())) == Some(true) => {
             SetCapture(v);
             anotar::aprieta(lx, ly);
             return 0;
@@ -462,8 +614,14 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             ScreenToClient(v, &mut p);
             (p.x, p.y) = (p.x - dx, p.y - dy);
             let c = con(|a| {
-                if a.inicio.encima.is_some() {
+                if a.borde.is_some() || a.borde_en(p.x, p.y).is_some() {
+                    return Some(32644);
+                }
+                if a.inicio.encima.is_some() || a.flota.is_some_and(|q| q != flotante::Que::Nada) {
                     return Some(32649);
+                }
+                if a.flota.is_some() {
+                    return Some(32512);
                 }
                 let (x, y) = (p.x as f64, p.y as f64);
                 match (&a.vista, a.anotar.util) {
@@ -480,6 +638,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                         }
                         None => {}
                     },
+                    (Some(_), Util::Marca(_)) => {}
                     (Some(_), _) => return Some(32515),
                     _ => {}
                 }
@@ -529,6 +688,10 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         WM_DROPFILES => {
             let rutas = organiza::soltados(w as H);
+            if organiza::activa() {
+                organiza::sueltan(v, rutas);
+                return 0;
+            }
             // las fotos sueltas son para hacer un documento
             let (fotos, docs): (Vec<PathBuf>, Vec<PathBuf>) = rutas.into_iter().partition(|r| fotos::es_foto(r));
             abre_varios(v, docs);
@@ -546,6 +709,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                 if let Some(v) = &mut a.vista {
                     v.normal = a.normal;
                 }
+                a.al_dia();
             });
             if let Some((k, n)) = con(|a| (a.normal * 0.75, a.ajustes.noche)) {
                 barra::pon(k, n);

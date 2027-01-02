@@ -5,7 +5,7 @@ use crate::anotar::{self, elige_donde, mismo, no_se_guarda, Util};
 use crate::api::*;
 use crate::app::*;
 use crate::idioma::{di, t};
-use crate::{campos, mano};
+use crate::campos;
 use folium_core::firma::{self, Certificado, Despues, Estado, Firma, Firmando, Pedido};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -198,8 +198,6 @@ struct Elegido {
     cert: Suyo,
     datos: Certificado,
     motivo: String,
-    /// Con la firma hecha a mano al lado.
-    mano: bool,
 }
 thread_local! {
     static ELEGIDO: RefCell<Option<Elegido>> = const { RefCell::new(None) };
@@ -235,15 +233,15 @@ fn elige(v: H, con_sitio: bool) -> Option<bool> {
     let k = con(|a| a.normal * 0.75).unwrap_or(1.0);
     let d = Box::into_raw(Box::new(Datos::default()));
     // SAFETY: `d` vive hasta que la ventana se destruye, que es antes de recogerlo
-    let (i, ve, a_mano, motivo) = unsafe {
-        let c = std::cell::Cell::new([null_mut(); 4]);
+    let (i, ve, motivo) = unsafe {
+        let c = std::cell::Cell::new([null_mut(); 3]);
         let r = crate::pregunta::dialogo(
             v,
             t("Firmar con certificado"),
             "FoliumCertificado",
             proc_,
             d as isize,
-            (560, 392),
+            (560, 366),
             k,
             |_, pon| {
                 pon("STATIC", t("¿Con qué certificado quieres firmar?"), 0, 0, [18, 14, 508, 22], 0);
@@ -255,23 +253,19 @@ fn elige(v: H, con_sitio: bool) -> Option<bool> {
                 SendMessageW(lista, 0x186, 0, 0);
                 pon("STATIC", t("Motivo, si quieres ponerlo:"), 0, 0, [18, 182, 508, 20], 0);
                 let motivo = pon("EDIT", "", 0x00010080, 0x200, [18, 204, 508, 26], 21);
-                let ve = if con_sitio { pon("BUTTON", t("Que la firma se vea en la página (después haces clic donde la quieras)"), 0x00010003, 0, [18, 242, 508, 24], 22) } else { null_mut() };
-                let a_mano = if mano::guardada().is_some() { pon("BUTTON", t("Con mi firma a mano al lado, si se ve"), 0x00010003, 0, [18, if con_sitio { 268 } else { 242 }, 508, 24], 23) } else { null_mut() };
-                for c in [ve, a_mano] {
-                    if !c.is_null() {
-                        SendMessageW(c, 0xF1, 1, 0);
-                    }
+                let ve = if con_sitio { pon("BUTTON", t("Que la firma se vea en la página (después marcas el recuadro)"), 0x00010003, 0, [18, 242, 508, 24], 22) } else { null_mut() };
+                if !ve.is_null() {
+                    SendMessageW(ve, 0xF1, 1, 0);
                 }
-                pon("BUTTON", t("Firmar"), 0x00010001, 0, [332, 308, 92, 30], 1);
-                pon("BUTTON", t("Cancelar"), 0x00010000, 0, [434, 308, 92, 30], 2);
-                c.set([lista, motivo, ve, a_mano]);
+                pon("BUTTON", t("Firmar"), 0x00010001, 0, [332, 282, 92, 30], 1);
+                pon("BUTTON", t("Cancelar"), 0x00010000, 0, [434, 282, 92, 30], 2);
+                c.set([lista, motivo, ve]);
                 lista
             },
             || (*d).hecho,
             |_| {
-                let [lista, motivo, ve, a_mano] = c.get();
-                let puesta = |c: H| !c.is_null() && SendMessageW(c, 0xF0, 0, 0) == 1;
-                (SendMessageW(lista, 0x188, 0, 0), puesta(ve), puesta(a_mano), crate::pregunta::escrito(motivo))
+                let [lista, motivo, ve] = c.get();
+                (SendMessageW(lista, 0x188, 0, 0), !ve.is_null() && SendMessageW(ve, 0xF0, 0, 0) == 1, crate::pregunta::escrito(motivo))
             },
         );
         if !Box::from_raw(d).vale {
@@ -283,7 +277,7 @@ fn elige(v: H, con_sitio: bool) -> Option<bool> {
         return None;
     }
     let (cert, datos) = hay.swap_remove(i as usize);
-    ELEGIDO.with(|e| *e.borrow_mut() = Some(Elegido { cert, datos, motivo: motivo.trim().into(), mano: a_mano }));
+    ELEGIDO.with(|e| *e.borrow_mut() = Some(Elegido { cert, datos, motivo: motivo.trim().into() }));
     Some(ve)
 }
 /// Se ha pedido firmar con certificado.
@@ -296,7 +290,11 @@ pub fn empieza(v: H) {
         Some(true) => {
             con(|a| {
                 a.anotar.util = Util::Certificado;
-                a.dice(t("Haz clic donde quieras que se vea la firma. Esc para dejarlo"));
+                a.anotar.elegida = None;
+                if let Some(w) = &mut a.vista {
+                    w.marco = None;
+                }
+                a.dice(t("Arrastra para marcar el recuadro de la firma. Esc para dejarlo"));
             });
         }
         Some(false) => firma(v, None, None),
@@ -341,14 +339,12 @@ pub fn firma(v: H, sitio: Option<(usize, [f32; 4])>, campo: Option<u32>) {
     if !e.motivo.is_empty() {
         letrero += &di("\nMotivo: {}", &[&e.motivo]);
     }
-    let mano = mano::guardada().filter(|_| e.mano);
-    let estilo = mano.as_ref().map(|m| m.estilo()).unwrap_or_default();
     let p = Pedido {
         cadena: &cadena,
         campo,
         sitio,
         letrero: &letrero,
-        mano: mano.as_ref().map(|m| (&m.trazos[..], m.forma, &estilo)),
+        mano: None,
         motivo: &e.motivo,
         lugar: "",
         hora: t,

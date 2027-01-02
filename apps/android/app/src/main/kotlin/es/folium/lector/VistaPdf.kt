@@ -110,7 +110,16 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     /** Se ha acabado de dibujar una figura o una medida, o hace falta saber antes la escala. */
     var alHacer: ((Figuras.Hecha) -> Unit)? = null
-    var alFaltarEscala: (() -> Unit)? = null
+    var alFaltarEscala: ((Int) -> Unit)? = null
+
+    /** Se ha dicho en qué recuadro de una página va la firma. */
+    var alEncuadrar: ((Util, Int, FloatArray) -> Unit)? = null
+
+    /** Se ha llevado a otro sitio un punto de algo ya puesto: cuál de ellos es, y a dónde. */
+    var alMoverPunto: ((Int, Nota, Int, FloatArray) -> Unit)? = null
+
+    /** Se han cogido letras con una herramienta de marcar. */
+    var alMarcar: ((Util) -> Unit)? = null
 
     /** Se elige una anotación o se suelta, se está moviendo o se ha dejado en otro sitio. */
     var alElegir: ((Boolean) -> Unit)? = null
@@ -361,8 +370,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
 
     fun encima(i: Int) = encimas?.ya(i)
 
-    /** Lo que mide de ancho la página [i], en puntos, y su lado más corto. */
+    /** Lo que mide la página [i], en puntos, y su lado más corto. */
     fun ancho(i: Int) = w(i)
+    fun alto(i: Int) = h(i)
     fun lado(i: Int) = minOf(w(i), h(i))
 
     /** Dónde acaban los mandos de arriba. */
@@ -412,7 +422,7 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
             return true
         }
         val n = doc?.con { Motor.notaEn(it, i, p[0], p[1], 8 * densidad / escala(i)) }?.takeIf { it >= 0 }?.let { e.nota(it) } ?: return false
-        if (hondo != (n.clase !in Nota.NOTA..Nota.AREA)) return false
+        if (hondo != (n.clase !in Nota.NOTA..Nota.RECORRIDO)) return false
         if (n.clase == Nota.NOTA) {
             playSoundEffect(SoundEffectConstants.CLICK)
             alNota?.invoke(i, n)
@@ -446,6 +456,11 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
     fun seleccionaTodo() = marcas?.todo()
     fun suelta() = marcas?.suelta()
 
+    /** Con una herramienta de marcar en la mano, el dedo coge letras desde que se pone. Al acabar quedan seleccionadas. */
+    fun cogeDesde(x: Float, y: Float) = marcas?.cogeDesde(x, y)
+    fun cogeHasta(x: Float, y: Float) = marcas?.cogeHasta(x, y)
+    fun acabaDeCoger() = marcas?.acabaDeCoger() == true
+
     /** Lo seleccionado, hasta unos [tope] bytes. Llega luego. */
     fun escrito(tope: Int, f: (String) -> Unit) = marcas?.escrito(tope, f)
 
@@ -466,8 +481,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         }
     }
 
-    /** Busca en todo el documento, empezando por la página [desde]. */
-    fun busca(que: String, desde: Int) = marcas?.busca(que, desde)
+    /** Busca en todo el documento, empezando por la página [desde], y [va] a lo primero que haya. */
+    fun busca(que: String, desde: Int, va: Boolean = true) = marcas?.busca(que, desde, va)
     fun salta(adelante: Boolean) = marcas?.salta(adelante)
     fun hallazgos() = marcas?.hallazgos().orEmpty()
     fun ve(h: Hallazgo) = marcas?.ve(h)
@@ -648,6 +663,9 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         val p = plano!!
         val a = p.arribaDe(f) * ancho
         val h = p.altoDe(f) * ancho
+        // entre las barras si cabe entre ellas; si no, en toda la pantalla
+        val entre = libreH - cabecera - pie
+        if (h <= entre + 1) return (a - margen.top - cabecera - (entre - h) / 2).let { it to it }
         if (cabe(f, ancho)) return (a - margen.top - (libreH - h) / 2).let { it to it }
         val y0 = a - margen.top - cabecera
         return y0 to maxOf(y0, a + h + margen.bottom + pie - height)
@@ -1187,8 +1205,8 @@ class VistaPdf(c: Context, a: AttributeSet?) : View(c, a) {
         ponAsa()
         if (!llevando) gestoDeAsa()
         val r = 14 * densidad
-        deAsa.color = context.getColor(if (noche) R.color.pildora_noche else R.color.primario)
-        flechas.color = context.getColor(if (noche) R.color.sobre_noche else R.color.sobre_primario)
+        deAsa.color = context.getColor(if (noche) R.color.rotulo_noche else R.color.tirador)
+        flechas.color = context.getColor(if (noche) R.color.sobre_rotulo_noche else R.color.rotulo)
         c.save()
         c.clipRect(0, 0, width - margen.right, height)
         c.drawRoundRect(asa, r, r, deAsa)

@@ -28,7 +28,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="middle"
             android:singleLine="true"
-            android:textColor="@color/sobre"
+            android:textColor="@color/letra"
             android:textSize="16sp" />
 
         <TextView

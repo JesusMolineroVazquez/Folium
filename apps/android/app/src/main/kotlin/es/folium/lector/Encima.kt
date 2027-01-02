@@ -8,10 +8,12 @@ import java.util.concurrent.Executors
 /** Una anotación de una página. Lo que ocupa, en puntos: izquierda, arriba, derecha y abajo. */
 class Nota(val id: Long, val caja: FloatArray, val clase: Int, val fija: Boolean, val autor: String, val texto: String) {
     /** Se puede llevar a otro sitio. */
-    val suelta get() = !fija && clase in DIBUJO..AREA
+    val suelta get() = !fija && clase in DIBUJO..RECORRIDO
 
     /** Y cambiar de tamaño: una medida no, que dejaría de decir la verdad. */
     val elastica get() = suelta && clase < DISTANCIA
+
+    val mide get() = clase in DISTANCIA..RECORRIDO
 
     /** Tiene un color que se le puede cambiar. */
     val colorida get() = !fija && clase != FIRMA && clase < OTRA
@@ -29,7 +31,8 @@ class Nota(val id: Long, val caja: FloatArray, val clase: Int, val fija: Boolean
         const val NUBE = 9
         const val DISTANCIA = 10
         const val AREA = 11
-        const val OTRA = 12
+        const val RECORRIDO = 12
+        const val OTRA = 13
     }
 }
 

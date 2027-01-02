@@ -3,7 +3,6 @@ package es.folium.lector
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -31,37 +30,22 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import es.folium.lector.ui.Accion
+import es.folium.lector.ui.Opciones
+import es.folium.lector.ui.Temas
+import es.folium.lector.ui.pregunta
 import java.io.File
 import java.io.IOException
 import java.text.DecimalFormatSymbols
 import kotlin.concurrent.thread
 
-/** Todo lo que cambia el documento: la barra de dibujar, las notas, los campos, guardar y firmar. */
+/** Todo lo que cambia el documento: las herramientas de dibujar y de medir, las notas, los campos, guardar y firmar. */
 class Edicion(private val a: Lector, private val vista: VistaPdf) {
     private val aqui = Handler(Looper.getMainLooper())
-    private val barra = a.findViewById<View>(R.id.pinceles)
-    private val guardar = a.findViewById<ImageButton>(R.id.guardar)
-    private val utiles = mapOf(
-        Util.LAPIZ to R.id.lapiz, Util.ROTULADOR to R.id.rotulador, Util.GOMA to R.id.goma, Util.TEXTO to R.id.escribir, Util.NOTA to R.id.nota,
-        Util.MANO to R.id.firmar_mano,
-    )
-    private val cuales = mapOf(
-        Util.FLECHA to R.id.flecha, Util.RECUADRO to R.id.recuadro, Util.NUBE to R.id.nube, Util.DISTANCIA to R.id.distancia, Util.AREA to R.id.area,
-        Util.ESCALA to R.id.escala,
-    )
-
-    /** La última figura y la última medida que se eligieron: su botón vuelve a ellas. */
-    private var figura = Util.FLECHA
-    private var medida = Util.DISTANCIA
+    private val ajustes = a.getSharedPreferences("folium", android.content.Context.MODE_PRIVATE)
 
     /** Lo que se iba a medir cuando hubo que decir la escala. */
     private var luegoMide: Util? = null
-    private val colores = List(5) { muestra { pon(it, null) } }
-    private val gruesos = List(3) { muestra { pon(null, it) } }
-
-    /** Está puesta la barra de dibujar. */
-    var dibujando = false
-        private set
 
     /** Ya se ha dicho que se quiere cambiar aunque esté firmado. */
     private var avisado = false
@@ -70,183 +54,127 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     private var descartado = false
     private var ocupado = false
 
-    /** Las filas de la barra de dibujar. */
-    val filas get() = pluma?.util?.let { if (!dibujando) 1 else if (it.figura >= 0) 3 else if (it.conTinta) 2 else 1 } ?: 1
-
     private val pluma get() = vista.pluma
     private val estado get() = a.doc?.con { Motor.estado(it) } ?: 0
     val sinGuardar get() = estado and 1 != 0
+    val deshacible get() = estado and 2 != 0 || pluma?.figuras?.viva != null
+    val rehacible get() = estado and 4 != 0
+
+    /** Con los colores de lo que se ve, aunque el teléfono vaya con los otros. */
+    private val tema get() = Temas.de(a, vista.noche)
 
     init {
-        for ((u, v) in utiles) a.findViewById<View>(v).setOnClickListener { usa(u) }
-        a.findViewById<View>(R.id.figuras).setOnClickListener { usa(if (pluma?.util in FIGURAS) pluma!!.util else figura) }
-        a.findViewById<View>(R.id.medir).setOnClickListener { usa(if (pluma?.util?.mide == true) pluma!!.util else medida) }
-        for ((u, v) in cuales) a.findViewById<View>(v).setOnClickListener { if (pluma?.util != u) usa(u) }
-        a.findViewById<View>(R.id.deshacer).setOnClickListener { deshace(true) }
-        a.findViewById<View>(R.id.rehacer).setOnClickListener { deshace(false) }
-        a.findViewById<View>(R.id.listo).setOnClickListener { cierra() }
-        a.findViewById<View>(R.id.anotar).setOnClickListener { abre() }
-        guardar.setOnClickListener { guarda() }
-        a.findViewById<LinearLayout>(R.id.tintas).apply {
-            colores.forEach(::addView)
-            addView(View(a), LinearLayout.LayoutParams(0, 1, 0.5f))
-            gruesos.forEach(::addView)
-        }
         vista.alCambiar = ::alDia
         vista.alNoPoder = { di(R.string.no_se_cambia) }
         vista.alCampo = ::campo
         vista.alNota = { i, n -> nota(i, n) }
         vista.alPoner = ::pon
         vista.alHacer = ::hecha
-        vista.alFaltarEscala = {
-            pluma?.util = Util.ESCALA
-            luegoMide = Util.AREA
-            avisa(R.string.falta_escala)
-            alDia()
-        }
+        vista.alFaltarEscala = { i -> eligeEscala(i, null) {} }
+        vista.alEncuadrar = ::firmaEn
+        vista.alMoverPunto = { i, n, k, p -> conPermiso { hecho(cambia { Motor.muevePunto(it, i, n.id, k, p[0], p[1]) }, i) } }
+        vista.alMarcar = ::marca
         vista.alColocar = { i, n, c -> conPermiso { hecho(cambia { Motor.coloca(it, i, n.id, c) }, i) } }
         vista.alElegir = { si ->
-            if (!si) modo?.finish() else if (modo == null) modo = vista.startActionMode(opciones, ActionMode.TYPE_FLOATING)
+            if (!si) modo?.finish() else if (modo == null) modo = vista.startActionMode(menu, ActionMode.TYPE_FLOATING)
             a.vuelve()
         }
         vista.alMoverElegida = { si ->
             modo?.hide(if (si) 3000 else 0)
-            modo?.invalidateContentRect()
+            if (!si) modo?.invalidateContentRect()
         }
     }
 
     private fun di(t: Int) = Toast.makeText(a, t, Toast.LENGTH_SHORT).show()
     private fun avisa(t: Int) = Toast.makeText(a, t, Toast.LENGTH_LONG).show()
 
-    // ---- la barra ----
+    // ---- la herramienta que se tiene en la mano ----
 
-    private fun muestra(f: () -> Unit) = ImageButton(a).apply {
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-        setBackgroundResource(R.drawable.toque)
-        setOnClickListener { f() }
-    }
+    /** Lo que hace el dedo al tocar la página. */
+    val util get() = pluma?.util ?: Util.NADA
 
-    private fun pon(color: Int?, grueso: Int?) {
+    /** Lo que hay que decir y que elegir de ella. */
+    val opciones: Opciones?
+        get() {
+            val u = util
+            val pista = when (u) {
+                Util.NADA -> return null
+                Util.RESALTAR, Util.SUBRAYAR, Util.TACHAR -> R.string.haz_marca
+                Util.LAPIZ, Util.ROTULADOR -> R.string.haz_trazo
+                Util.GOMA -> R.string.haz_goma
+                Util.NOTA -> R.string.toca_nota
+                Util.MANO -> R.string.toca_firma
+                Util.CERTIFICADO -> R.string.toca_certificado
+                Util.TEXTO -> R.string.toca_texto
+                Util.FLECHA, Util.RECUADRO, Util.NUBE -> R.string.haz_figura
+                Util.DISTANCIA -> R.string.haz_distancia
+                Util.AREA -> R.string.haz_area
+                Util.RECORRIDO -> R.string.haz_recorrido
+                Util.ESCALA -> R.string.haz_escala
+            }.let(a::getString) + if (u.mide && u != Util.ESCALA) escalaDicha(vista.pagina).let { if (it.isEmpty()) "" else " · " + a.getString(R.string.escala_n, it) } else ""
+            val t = pluma?.tintas
+            if (t == null || !u.conTinta) return Opciones(pista)
+            val f = pluma?.figuras?.viva
+            // a medio hacer, lo que se puede hacer con los puntos que ya están
+            if (f?.porPuntos == true) return Opciones(pista, acciones = listOf(
+                Accion(R.string.quitar_punto, true, false) { pluma?.figuras?.quitaPunto() },
+                Accion(if (u == Util.AREA) R.string.cerrar_area else R.string.terminar, f.seAcaba, true) { pluma?.figuras?.termina()?.let(::hecha) },
+            ))
+            val (c, g) = t.puesto(u)
+            return Opciones(pista, Tintas.COLORES[t.cual(u)], c, !u.marca, g)
+        }
+
+    fun tinta(color: Int?, grueso: Int?) {
         val p = pluma ?: return
         val (c, g) = p.tintas.puesto(p.util)
         p.tintas.pon(p.util, color ?: c, grueso ?: g)
         alDia()
     }
 
-    fun abre() {
-        if (a.doc == null || dibujando) return
-        conPermiso {
-            vista.suelta()
-            dibujando = true
-            pluma?.util = Util.LAPIZ
-            a.barras()
-            alDia()
-        }
-    }
-
+    /** Deja lo que se tuviera en la mano. */
     fun cierra() {
+        luegoMide = null
         pluma?.util = Util.NADA
-        if (!dibujando) return
-        dibujando = false
-        a.barras()
         alDia()
     }
 
     /** Cambia lo que se hace con el dedo; lo que ya estaba puesto, se quita. */
-    private fun usa(u: Util) {
+    fun usa(u: Util) {
         val p = pluma ?: return
+        // lo que ya está seleccionado se marca y ya está
+        if (u.marca && vista.seleccion != null) return marca(u)
         vista.suelta()
-        if (p.util == u) p.util = Util.NADA
-        else if (u == Util.MANO && Mano.guardada(a) == null) return dibujaMano { usa(u) }
-        else {
-            p.util = u
-            luegoMide = null
-            if (u in FIGURAS) figura = u
-            if (u == Util.DISTANCIA || u == Util.AREA) medida = u
-            when (u) {
-                Util.NOTA -> di(R.string.toca_nota)
-                Util.MANO -> di(R.string.toca_firma)
-                Util.TEXTO -> di(R.string.toca_texto)
-                Util.FLECHA, Util.RECUADRO, Util.NUBE -> di(R.string.haz_figura)
-                Util.DISTANCIA -> avisa(R.string.haz_distancia)
-                Util.AREA -> avisa(R.string.haz_area)
-                Util.ESCALA -> avisa(R.string.haz_escala)
-                else -> Unit
+        if (p.util == u) return cierra()
+        conPermiso {
+            fun pon(m: Mano? = null) {
+                luegoMide = null
+                p.util = u
+                p.hueco.mano = m
+                p.figuras.iman = iman
+                if (u.mide) p.figuras.prepara(vista.pagina)
+                alDia()
             }
-        }
-        alDia()
-    }
-
-    /** Pone los mandos como está el documento. */
-    fun alDia() {
-        val p = pluma
-        val e = estado
-        a.vuelve()
-        a.margenes()
-        guardar.visibility = if (e and 1 != 0) View.VISIBLE else View.GONE
-        for (v in intArrayOf(R.id.deshacer, R.id.rehacer, R.id.listo)) a.findViewById<View>(v).visibility = if (dibujando) View.VISIBLE else View.GONE
-        for (v in intArrayOf(R.id.ver_indice, R.id.buscar)) a.findViewById<View>(v).visibility = if (dibujando) View.GONE else View.VISIBLE
-        val noche = vista.noche
-        val sobre = a.getColor(if (noche) R.color.sobre_noche else R.color.sobre)
-        val acento = a.getColor(if (noche) R.color.tirador_noche else R.color.primario)
-        barra.backgroundTintList = ColorStateList.valueOf(a.getColor(if (noche) R.color.pildora_noche else R.color.superficie_alta))
-        val botones = utiles.map { (u, v) -> v to (p?.util == u) } + (R.id.figuras to (p?.util in FIGURAS)) + (R.id.medir to (p?.util?.mide == true))
-        for ((v, puesto) in botones) a.findViewById<ImageButton>(v).apply {
-            isSelected = puesto
-            setBackgroundResource(if (puesto) R.drawable.segmento else R.drawable.toque)
-            backgroundTintList = if (puesto) ColorStateList.valueOf(acento) else null
-            imageTintList = ColorStateList.valueOf(if (!puesto) sobre else a.getColor(if (noche) R.color.indice_noche else R.color.sobre_primario))
-        }
-        a.findViewById<View>(R.id.cuales).visibility = if (p != null && p.util.figura >= 0) View.VISIBLE else View.GONE
-        for ((u, v) in cuales) a.findViewById<TextView>(v).apply {
-            val puesto = p?.util == u
-            visibility = if (p != null && p.util.mide == u.mide) View.VISIBLE else View.GONE
-            isSelected = puesto
-            backgroundTintList = ColorStateList.valueOf(if (puesto) acento else 0)
-            setTextColor(if (!puesto) sobre else a.getColor(if (noche) R.color.indice_noche else R.color.sobre_primario))
-        }
-        for ((v, si) in listOf(R.id.deshacer to (e and 2 != 0 || p?.figuras?.viva != null), R.id.rehacer to (e and 4 != 0), R.id.listo to true)) a.findViewById<ImageButton>(v).apply {
-            isEnabled = si
-            imageTintList = ColorStateList.valueOf(sobre)
-            imageAlpha = if (si) 255 else 90
-        }
-        val conTinta = p?.util?.conTinta == true
-        a.findViewById<View>(R.id.tintas).visibility = if (conTinta) View.VISIBLE else View.GONE
-        if (p == null || !conTinta) return
-        val (c, g) = p.tintas.puesto(p.util)
-        val d = a.resources.displayMetrics.density
-        colores.forEachIndexed { i, b ->
-            b.setImageDrawable(redondo(0xFF000000.toInt() or Tintas.COLORES[p.tintas.cual(p.util)][i], 24 * d, if (i == c) acento else null))
-            b.isSelected = i == c
-            b.contentDescription = a.getString(R.string.color_n, i + 1)
-        }
-        gruesos.forEachIndexed { i, b ->
-            b.setImageDrawable(redondo(sobre, (6 + 5 * i) * d, if (i == g) acento else null))
-            b.isSelected = i == g
-            b.contentDescription = a.getString(intArrayOf(R.string.fino, R.string.medio, R.string.grueso)[i])
+            if (u == Util.MANO) cualMano(::pon) else pon()
         }
     }
 
-    /** Un punto de un color, con un aro alrededor si es el que está puesto. */
-    private fun redondo(color: Int, lado: Float, aro: Int?): LayerDrawable {
-        val d = a.resources.displayMetrics.density
-        val punto = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-            // el negro, de noche, no se vería
-            if (vista.noche) setStroke(d.toInt(), 0x66FFFFFF)
-        }
-        val borde = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(0)
-            if (aro != null) setStroke((2 * d).toInt(), aro)
-        }
-        return LayerDrawable(arrayOf(borde, punto)).apply {
-            setLayerSize(0, (34 * d).toInt(), (34 * d).toInt())
-            setLayerSize(1, lado.toInt(), lado.toInt())
-            setLayerGravity(0, Gravity.CENTER)
-            setLayerGravity(1, Gravity.CENTER)
-        }
+    /** El documento, o lo que se hace con él, ha cambiado. */
+    fun alDia() = a.alDia()
+
+    private fun muestra(f: () -> Unit) = ImageButton(tema).apply {
+        setBackgroundResource(R.drawable.toque)
+        setOnClickListener { f() }
+    }
+
+    /** Un punto de un color. */
+    private fun redondo(color: Int, lado: Float) = LayerDrawable(arrayOf(GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+        // el negro, de noche, no se vería
+        if (vista.noche) setStroke(a.resources.displayMetrics.density.toInt(), 0x66FFFFFF)
+    })).apply {
+        setLayerSize(0, lado.toInt(), lado.toInt())
+        setLayerGravity(0, Gravity.CENTER)
     }
 
     // ---- cambiar ----
@@ -272,7 +200,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
             avisado = true
             return f()
         }
-        AlertDialog.Builder(a).setTitle(R.string.esta_firmado).setMessage(if (p == 1) R.string.firmado_cerrado else R.string.firmado_cambia)
+        AlertDialog.Builder(tema).setTitle(R.string.esta_firmado).setMessage(if (p == 1) R.string.firmado_cerrado else R.string.firmado_cambia)
             .setNegativeButton(R.string.cancelar, null).setPositiveButton(R.string.cambiarlo) { _, _ ->
                 avisado = true
                 f()
@@ -287,11 +215,12 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     /** Resalta, subraya o tacha lo seleccionado. */
-    fun marca(que: Int) {
+    fun marca(con: Util) {
+        val que = if (con == Util.RESALTAR) Nota.RESALTADO else if (con == Util.SUBRAYAR) Nota.SUBRAYADO else Nota.TACHADO
         val (x, y) = vista.seleccion ?: return
         val t = pluma?.tintas ?: return
         conPermiso {
-            val tinta = t.tinta(if (que == Nota.RESALTADO) Util.ROTULADOR else Util.LAPIZ)
+            val tinta = t.tinta(con)
             val bien = a.doc?.con { Motor.marca(it, que, x.pagina, x.letra, y.pagina, y.letra, tinta) } == true
             vista.suelta()
             hecho(if (bien) 0 else -1)
@@ -320,23 +249,18 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
                     if (t.isNotBlank()) conPermiso { hecho(cambia { Motor.ponNota(it, i, p[0], p[1], t.trim().toByteArray(), tinta) }) }
                 }
             }
-            Util.MANO -> {
-                val m = Mano.guardada(a) ?: return
-                // unos cinco centímetros de ancho
-                val w = minOf(150f, 60 * m.forma)
-                pluma?.util = Util.NADA
-                conPermiso {
-                    val id = cambia { Motor.ponMano(it, i, m.puntos, m.largos, vista.cuadroEn(i, p, w, w / m.forma), Mano.TINTA, Mano.GROSOR) }
-                    if (hecho(id, i)) di(R.string.puedes_moverla)
-                }
-                alDia()
-            }
-            Util.CERTIFICADO -> {
-                pluma?.util = Util.NADA
-                alDia()
-                firmando?.let { firma(it, -1, i, vista.cuadroEn(i, p, 210f, 64f)) }
-            }
             else -> Unit
+        }
+    }
+
+    /** Se ha dicho en qué recuadro va la firma. */
+    private fun firmaEn(u: Util, i: Int, c: FloatArray) {
+        val m = pluma?.hueco?.mano
+        pluma?.util = Util.NADA
+        alDia()
+        if (u == Util.CERTIFICADO) firmando?.let { firma(it, -1, i, c) }
+        else if (m != null) conPermiso {
+            if (hecho(cambia { Motor.ponMano(it, i, m.puntos, m.largos, c, Mano.TINTA, Hueco.grosor(m, c)) }, i)) di(R.string.puedes_moverla)
         }
     }
 
@@ -348,7 +272,6 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     /** Los últimos textos cortos, que suelen ser el nombre o el DNI de quien rellena el papel. */
-    private val ajustes = a.getSharedPreferences("folium", android.content.Context.MODE_PRIVATE)
     private val ultimos get() = ajustes.getString("textos", "")!!.lines().filter { it.isNotEmpty() }
 
     private fun recuerda(t: String) {
@@ -366,7 +289,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         texto(titulo, ini, quita, "", if (ini.isEmpty()) listOf(hoy, "X") + ultimos.take(3) else emptyList()) { t ->
             val mal = Motor.sinLetra(t.toByteArray())
             if (mal == 0) return@texto si(t.trimEnd())
-            AlertDialog.Builder(a).setMessage(a.getString(R.string.sin_esa_letra, String(Character.toChars(mal)))).setPositiveButton(R.string.aceptar) { _, _ ->
+            AlertDialog.Builder(tema).setMessage(a.getString(R.string.sin_esa_letra, String(Character.toChars(mal)))).setPositiveButton(R.string.aceptar) { _, _ ->
                 pideLetrero(titulo, t, quita, si)
             }.show()
         }
@@ -375,8 +298,9 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     // ---- figuras y medidas ----
 
     private fun hecha(f: Figuras.Hecha) {
-        val falta = f.util == Util.ESCALA || f.util.mide && a.doc?.con { Motor.hayEscala(it, f.pagina, f.puntos[0][0], f.puntos[0][1]) } != true
-        if (falta) pideEscala(f, "") else pon(f)
+        if (f.util == Util.ESCALA) pideEscala(f, "")
+        else if (f.util.mide && a.doc?.con { Motor.hayEscala(it, f.pagina, f.puntos[0][0], f.puntos[0][1]) } != true) eligeEscala(f.pagina, f) { pon(f) }
+        else pon(f)
     }
 
     private fun pon(f: Figuras.Hecha) {
@@ -385,9 +309,72 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         hecho(id)
     }
 
+    /** Si lo que se mide se engancha a las esquinas y a las líneas del plano. */
+    var iman = ajustes.getBoolean("iman", true)
+        set(v) {
+            field = v
+            ajustes.edit().putBoolean("iman", v).apply()
+            pluma?.figuras?.iman = v
+            di(if (v) R.string.con_iman else R.string.sin_iman)
+            alDia()
+        }
+
+    private fun escalaDicha(i: Int) = a.doc?.con { Motor.escala(it, i) }?.let { String(it, Charsets.UTF_8) }.orEmpty()
+
+    /** Cambia la escala de la página que se está viendo. */
+    fun cambiaEscala() {
+        pluma?.figuras?.deja()
+        eligeEscala(vista.pagina, null) { if (!util.mide) usa(Util.DISTANCIA) }
+    }
+
+    /**
+     * Ofrece las escalas corrientes para la página [i], escribir otra, o sacarla de una cota: de la [linea] que se acaba de hacer, o de
+     * otra que habrá que dibujar. Cuando se sabe, [luego].
+     */
+    private fun eligeEscala(i: Int, linea: Figuras.Hecha?, luego: () -> Unit) {
+        val ya = escalaDicha(i).ifEmpty { ajustes.getString("escala", "")!! }
+        val v = ESCALAS + listOfNotNull(ya.takeIf { it.isNotEmpty() && it !in ESCALAS })
+        val que = v + listOf(a.getString(R.string.otra_escala), a.getString(if (linea != null) R.string.escala_de_linea else R.string.escala_de_cota))
+        val no = { if (linea != null) pluma?.figuras?.deja() }
+        AlertDialog.Builder(tema).setTitle(R.string.a_que_escala).setSingleChoiceItems(que.toTypedArray(), v.indexOf(ya)) { d, k ->
+            d.dismiss()
+            when {
+                k < v.size -> ponEscala(i, v[k], luego)
+                k == v.size -> escribeEscala(i, "1:", { no() }, luego)
+                linea != null -> pideEscala(linea, "")
+                else -> {
+                    val u = util.takeIf { it.mide }
+                    pluma?.util = Util.ESCALA
+                    luegoMide = u
+                    pluma?.figuras?.prepara(i)
+                    alDia()
+                }
+            }
+        }.setNegativeButton(R.string.cancelar) { _, _ -> no() }.setOnCancelListener { no() }.show()
+    }
+
+    private fun ponEscala(i: Int, dice: String, luego: () -> Unit): Boolean {
+        val coma = DecimalFormatSymbols.getInstance().decimalSeparator == ','
+        // de una así da igual la línea
+        if (dice.none { it == ':' || it == '/' } || a.doc?.con { Motor.ponEscala(it, i, floatArrayOf(0f, 0f, 1f, 1f), dice.toByteArray(), coma) } != true) return false
+        val e = escalaDicha(i).ifEmpty { dice }
+        ajustes.edit().putString("escala", e).apply()
+        Toast.makeText(a, a.getString(R.string.escala_comprueba, e), Toast.LENGTH_LONG).show()
+        luego()
+        alDia()
+        return true
+    }
+
+    private fun escribeEscala(i: Int, ini: String, no: () -> Unit, luego: () -> Unit): Unit = tema.pregunta(R.string.escala_titulo, a.getString(R.string.escala_otra_pide), false, no, "1:75", ini) { t ->
+        if (!ponEscala(i, t, luego)) {
+            avisa(R.string.escala_otra_mal)
+            escribeEscala(i, t, no, luego)
+        }
+    }
+
     /** Pregunta lo que mide de verdad la línea que se acaba de hacer. Ella misma se queda puesta, ya con su medida. */
     private fun pideEscala(f: Figuras.Hecha, ini: String) {
-        a.pregunta(R.string.escala_titulo, a.getString(R.string.escala_pide), false, { pluma?.figuras?.deja() }, a.getString(R.string.escala_pista), ini) { t ->
+        tema.pregunta(R.string.escala_titulo, a.getString(R.string.escala_pide), false, { pluma?.figuras?.deja() }, a.getString(R.string.escala_pista), ini) { t ->
             if (a.doc?.con { Motor.ponEscala(it, f.pagina, f.todos, t.toByteArray(), DecimalFormatSymbols.getInstance().decimalSeparator == ',') } != true) {
                 avisa(R.string.escala_mal)
                 return@pregunta pideEscala(f, t)
@@ -403,7 +390,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         val v = Tintas.COLORES[if (n.clase == Nota.RESALTADO || n.clase == Nota.NOTA) 1 else 0]
         var d: AlertDialog? = null
         val d1 = a.resources.displayMetrics.density
-        val fila = LinearLayout(a).apply {
+        val fila = LinearLayout(tema).apply {
             val aire = resources.getDimensionPixelSize(R.dimen.dialogo)
             setPadding(aire, aire / 2, aire, aire / 2)
             v.forEachIndexed { k, color ->
@@ -412,24 +399,24 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
                     conPermiso { hecho(cambia { Motor.pinta(it, i, n.id, color) }, i) }
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, (56 * d1).toInt(), 1f)
-                    setImageDrawable(redondo(0xFF000000.toInt() or color, 32 * d1, null))
+                    setImageDrawable(redondo(0xFF000000.toInt() or color, 32 * d1))
                     contentDescription = a.getString(R.string.color_n, k + 1)
                 })
             }
         }
-        d = AlertDialog.Builder(a).setTitle(R.string.color).setView(fila).setNegativeButton(R.string.cancelar, null).show()
+        d = AlertDialog.Builder(tema).setTitle(R.string.color).setView(fila).setNegativeButton(R.string.cancelar, null).show()
     }
 
     // ---- lo elegido ----
 
     private var modo: ActionMode? = null
-    private val opciones = object : ActionMode.Callback2() {
+    private val menu = object : ActionMode.Callback2() {
         override fun onCreateActionMode(m: ActionMode, menu: Menu): Boolean {
             val (_, n) = pluma?.elegida ?: return false
             if (!n.fija) menu.add(0, R.string.quitar, 0, R.string.quitar).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             if (n.colorida) menu.add(0, R.string.color, 2, R.string.color).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             // lo que dice una medida es suyo, y no un comentario
-            if (n.clase == Nota.DISTANCIA || n.clase == Nota.AREA) return true
+            if (n.mide) return true
             if (n.clase == Nota.LETRERO && !n.fija) {
                 menu.add(0, R.string.cambiar_texto, 1, R.string.cambiar_texto).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                 return true
@@ -477,7 +464,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     /** Enseña lo que dice una nota, para cambiarlo o quitarla. */
     private fun nota(i: Int, n: Nota) {
         if (n.fija) {
-            AlertDialog.Builder(a).setTitle(n.autor.ifBlank { a.getString(R.string.nota) }).setMessage(n.texto).setPositiveButton(R.string.cerrar, null).show()
+            AlertDialog.Builder(tema).setTitle(n.autor.ifBlank { a.getString(R.string.nota) }).setMessage(n.texto).setPositiveButton(R.string.cerrar, null).show()
             return
         }
         val titulo = if (n.clase == Nota.NOTA) R.string.nota else R.string.comentario
@@ -488,7 +475,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
 
     /** Pide un texto largo. */
     private fun texto(titulo: Int, ini: String, quita: (() -> Unit)?, autor: String = "", rapidos: List<String> = emptyList(), si: (String) -> Unit) {
-        val c = EditText(a).apply {
+        val c = EditText(tema).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 3
             maxLines = 10
@@ -499,10 +486,10 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         val t = a.getString(titulo) + if (autor.isBlank()) "" else " · $autor"
         var v: AlertDialog? = null
         // lo que más se escribe, con un toque
-        val fila = HorizontalScrollView(a).apply {
+        val fila = HorizontalScrollView(tema).apply {
             isHorizontalScrollBarEnabled = false
-            addView(LinearLayout(a).apply {
-                for (x in rapidos) addView(Button(a, null, android.R.attr.borderlessButtonStyle).apply {
+            addView(LinearLayout(tema).apply {
+                for (x in rapidos) addView(Button(tema, null, android.R.attr.borderlessButtonStyle).apply {
                     text = x
                     isAllCaps = false
                     setOnClickListener {
@@ -512,14 +499,14 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
                 })
             })
         }
-        val d = AlertDialog.Builder(a).setTitle(t).setView(if (rapidos.isEmpty()) caja(c) else caja(c, fila)).setPositiveButton(R.string.aceptar) { _, _ -> si(c.text.toString()) }
+        val d = AlertDialog.Builder(tema).setTitle(t).setView(if (rapidos.isEmpty()) caja(c) else caja(c, fila)).setPositiveButton(R.string.aceptar) { _, _ -> si(c.text.toString()) }
             .setNegativeButton(R.string.cancelar, null)
         if (quita != null) d.setNeutralButton(R.string.quitar) { _, _ -> quita() }
         v = d.create()
         conTeclado(v, c)
     }
 
-    private fun caja(vararg v: View) = LinearLayout(a).apply {
+    private fun caja(vararg v: View) = LinearLayout(tema).apply {
         orientation = LinearLayout.VERTICAL
         val aire = resources.getDimensionPixelSize(R.dimen.dialogo)
         setPadding(aire, aire / 3, aire, 0)
@@ -550,7 +537,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
             Campo.CASILLA -> puesto(c, null, if (c.puesto) 0 else 1, null)
             Campo.REDONDO -> if (!c.puesto || c.suelto) puesto(c, null, if (c.puesto) 0 else 1, null)
             Campo.LISTA -> {
-                val d = AlertDialog.Builder(a).setTitle(c.nombre).setNegativeButton(R.string.cancelar, null)
+                val d = AlertDialog.Builder(tema).setTitle(c.nombre).setNegativeButton(R.string.cancelar, null)
                 val v = c.opciones.toTypedArray()
                 if (c.varias) {
                     val si = BooleanArray(v.size) { it in c.elegidas }
@@ -569,7 +556,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     private fun escribe(i: Int, c: Campo) {
-        val e = EditText(a).apply {
+        val e = EditText(tema).apply {
             inputType = InputType.TYPE_CLASS_TEXT or if (c.clave) InputType.TYPE_TEXT_VARIATION_PASSWORD
             else InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or if (c.varios) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
             if (c.varios) {
@@ -587,7 +574,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
             acaba()
             vista.encima(i)?.campos?.firstOrNull { it.id == tras }?.let { escribe(i, it) }
         }
-        val d = AlertDialog.Builder(a).setTitle(c.nombre).setView(caja(e)).setPositiveButton(R.string.aceptar) { _, _ -> acaba() }.setNegativeButton(R.string.cancelar, null)
+        val d = AlertDialog.Builder(tema).setTitle(c.nombre).setView(caja(e)).setPositiveButton(R.string.aceptar) { _, _ -> acaba() }.setNegativeButton(R.string.cancelar, null)
         if (tras != null) d.setNeutralButton(R.string.siguiente) { _, _ -> sigue() }
         val v = d.create()
         if (!c.varios) {
@@ -651,7 +638,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
                 luego?.invoke()
             } else {
                 val t = intArrayOf(0, R.string.guardar_otro, R.string.guardar_no_deja, R.string.guardar_motor)[r.ordinal]
-                AlertDialog.Builder(a).setTitle(R.string.no_se_guarda).setMessage(t).setNegativeButton(R.string.cancelar, null)
+                AlertDialog.Builder(tema).setTitle(R.string.no_se_guarda).setMessage(t).setNegativeButton(R.string.cancelar, null)
                     .setPositiveButton(R.string.guardar_copia) { _, _ -> guardaCopia(luego) }.show()
             }
         }
@@ -687,7 +674,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
 
     private fun bien(r: Pega): Boolean {
         if (r == Pega.NO) return true
-        AlertDialog.Builder(a).setTitle(R.string.no_se_guarda).setMessage(if (r == Pega.OTRO) R.string.es_el_mismo else R.string.copia_mal)
+        AlertDialog.Builder(tema).setTitle(R.string.no_se_guarda).setMessage(if (r == Pega.OTRO) R.string.es_el_mismo else R.string.copia_mal)
             .setPositiveButton(R.string.cerrar, null).show()
         return false
     }
@@ -720,7 +707,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     /** Antes de dejar el documento: si hay cambios, pregunta qué hacer con ellos. */
     fun deja(f: () -> Unit) {
         if (!sinGuardar) return f()
-        AlertDialog.Builder(a).setTitle(R.string.guardar_cambios).setMessage(a.nombre)
+        AlertDialog.Builder(tema).setTitle(R.string.guardar_cambios).setMessage(a.nombre)
             .setPositiveButton(R.string.guardar) { _, _ -> guarda(f) }.setNeutralButton(R.string.cancelar, null)
             .setNegativeButton(R.string.no_guardar) { _, _ ->
                 descartado = true
@@ -793,31 +780,34 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
 
     // ---- firmar ----
 
-    fun menuFirmar() {
-        if (a.doc == null) return
-        val v = arrayListOf(R.string.firma_mano, R.string.firma_certificado, R.string.ver_firmas)
-        if (Mano.guardada(a) != null) v.add(R.string.cambiar_mano)
-        AlertDialog.Builder(a).setTitle(R.string.firmar).setItems(v.map { a.getString(it) }.toTypedArray()) { _, i ->
-            when (v[i]) {
-                R.string.firma_mano -> ponMano()
-                R.string.firma_certificado -> conCertificado(-1)
-                R.string.ver_firmas -> verFirmas()
-                R.string.cambiar_mano -> dibujaMano {}
-            }
-        }.show()
-    }
-
-    private fun ponMano() = conPermiso { if (pluma?.util != Util.MANO) usa(Util.MANO) }
-
-    /** Dibuja la firma y la guarda en el teléfono. */
-    private fun dibujaMano(luego: () -> Unit) {
-        val p = Papel(a)
-        val t = TextView(a).apply {
-            setText(R.string.mano_texto)
+    /** La firma a mano que se va a poner: la guardada, o una nueva. Si no hay ninguna guardada, se dibuja. */
+    private fun cualMano(luego: (Mano) -> Unit) {
+        val m = Mano.guardada(a) ?: return dibujaMano(false, luego)
+        val t = TextView(tema).apply {
+            setText(R.string.usar_guardada)
             setPadding(0, 0, 0, resources.getDimensionPixelSize(R.dimen.dialogo) / 2)
         }
-        val d = AlertDialog.Builder(a).setTitle(R.string.tu_firma).setView(caja(t, p)).setPositiveButton(R.string.aceptar) { _, _ ->
-            if (p.mano?.guarda(a) == true) luego()
+        AlertDialog.Builder(tema).setTitle(R.string.firma_mano).setView(caja(t, Papel(tema).apply { ensena(m) }))
+            .setPositiveButton(R.string.la_guardada) { _, _ -> luego(m) }
+            .setNegativeButton(R.string.una_nueva) { _, _ -> dibujaMano(true, luego) }
+            .setNeutralButton(R.string.cancelar, null).show()
+    }
+
+    /** Dibuja la firma y la guarda en el teléfono. Con [pregunta], solo si se dice: si no, es para esta vez y la guardada sigue como está. */
+    fun dibujaMano(pregunta: Boolean, luego: (Mano) -> Unit) {
+        val p = Papel(tema)
+        val t = TextView(tema).apply {
+            setText(if (pregunta) R.string.mano_nueva else R.string.mano_texto)
+            setPadding(0, 0, 0, resources.getDimensionPixelSize(R.dimen.dialogo) / 2)
+        }
+        val guarda = CheckBox(tema).apply {
+            setText(R.string.mano_guarda)
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        val d = AlertDialog.Builder(tema).setTitle(R.string.tu_firma).setView(if (pregunta) caja(t, p, guarda) else caja(t, p)).setPositiveButton(R.string.aceptar) { _, _ ->
+            val m = p.mano ?: return@setPositiveButton
+            if (!pregunta || guarda.isChecked) m.guarda(a)
+            luego(m)
         }.setNegativeButton(R.string.cancelar, null).setNeutralButton(R.string.borrar, null).create()
         d.show()
         // borrar no cierra
@@ -827,13 +817,13 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     /** Con qué se va a firmar cuando se diga dónde. */
-    private class Firmando(val llave: Llave, val motivo: String, val mano: Mano?)
+    private class Firmando(val llave: Llave, val motivo: String)
 
     private var firmando: Firmando? = null
 
-    private fun conCertificado(campo: Int) {
+    fun conCertificado(campo: Int = -1) {
         if (a.doc?.con { Motor.permiso(it) } == 1) {
-            AlertDialog.Builder(a).setMessage(R.string.no_deja_firmar).setPositiveButton(R.string.cerrar, null).show()
+            AlertDialog.Builder(tema).setMessage(R.string.no_deja_firmar).setPositiveButton(R.string.cerrar, null).show()
             return
         }
         try {
@@ -843,7 +833,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
                     if (alias == null) return@post sinCertificado()
                     aparte({ Llave.de(a, alias) }) { l ->
                         val mal = if (l == null) R.string.certificado_mal else if (!l.vigente) R.string.certificado_caducado else if (!l.firma) R.string.certificado_no_firma else null
-                        if (l != null && mal == null) preguntaFirma(l, campo) else AlertDialog.Builder(a).setMessage(mal!!).setPositiveButton(R.string.cerrar, null).show()
+                        if (l != null && mal == null) preguntaFirma(l, campo) else AlertDialog.Builder(tema).setMessage(mal!!).setPositiveButton(R.string.cerrar, null).show()
                     }
                 }
             }, arrayOf("RSA", "EC"), null, null, -1, null)
@@ -853,7 +843,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     private fun sinCertificado() {
-        AlertDialog.Builder(a).setTitle(R.string.firma_certificado).setMessage(R.string.sin_certificado).setNegativeButton(R.string.cerrar, null)
+        AlertDialog.Builder(tema).setTitle(R.string.firma_certificado).setMessage(R.string.sin_certificado).setNegativeButton(R.string.cerrar, null)
             .setPositiveButton(R.string.instalar) { _, _ ->
                 try {
                     a.startActivity(KeyChain.createInstallIntent())
@@ -864,32 +854,28 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     private fun preguntaFirma(l: Llave, campo: Int) {
-        val m = Mano.guardada(a)
-        val quien = TextView(a).apply {
+        val quien = TextView(tema).apply {
             text = a.getString(R.string.firmas_como, l.quien, l.emisor)
             setPadding(0, 0, 0, resources.getDimensionPixelSize(R.dimen.dialogo) / 2)
         }
-        val motivo = EditText(a).apply {
+        val motivo = EditText(tema).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setHint(R.string.motivo)
         }
-        fun casilla(t: Int) = CheckBox(a).apply {
-            setText(t)
+        val seVe = CheckBox(tema).apply {
+            setText(R.string.que_se_vea)
             isChecked = true
             minHeight = (48 * resources.displayMetrics.density).toInt()
         }
-        val seVe = casilla(R.string.que_se_vea)
-        val conMano = casilla(R.string.con_mano)
-        val v = listOfNotNull(quien, motivo, seVe.takeIf { campo < 0 }, conMano.takeIf { m != null })
-        AlertDialog.Builder(a).setTitle(R.string.firma_certificado).setView(ScrollView(a).apply { addView(caja(*v.toTypedArray())) })
+        val v = listOfNotNull(quien, motivo, seVe.takeIf { campo < 0 })
+        AlertDialog.Builder(tema).setTitle(R.string.firma_certificado).setView(ScrollView(tema).apply { addView(caja(*v.toTypedArray())) })
             .setNegativeButton(R.string.cancelar, null).setPositiveButton(R.string.firmar) { _, _ ->
-                val f = Firmando(l, motivo.text.toString().trim(), m.takeIf { conMano.isChecked })
+                val f = Firmando(l, motivo.text.toString().trim())
                 if (campo >= 0 || !seVe.isChecked) firma(f, campo, 0, null)
                 else {
                     firmando = f
                     pluma?.util = Util.CERTIFICADO
                     alDia()
-                    Toast.makeText(a, R.string.toca_certificado, Toast.LENGTH_LONG).show()
                 }
             }.show()
     }
@@ -902,7 +888,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         dondeVa(if (n.endsWith("($s)")) "${n.dropLast(1)} 2).pdf" else "$n ($s).pdf") { u ->
             aparte({ haz(f, campo, pagina, caja, u) }) { mal ->
                 if (mal == null) sigueCon(u, R.string.firmado_bien, null)
-                else AlertDialog.Builder(a).setTitle(R.string.no_se_firma).setMessage(mal).setPositiveButton(R.string.cerrar, null).show()
+                else AlertDialog.Builder(tema).setTitle(R.string.no_se_firma).setMessage(mal).setPositiveButton(R.string.cerrar, null).show()
             }
         }
     }
@@ -919,8 +905,8 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         try {
             val cola = d.con { l ->
                 val p = Motor.prepara(
-                    l, c.fold(ByteArray(0)) { x, y -> x + y }, IntArray(c.size) { c[it].size }, campo, pagina, caja, letrero.toByteArray(), f.mano?.puntos,
-                    f.mano?.largos, f.mano?.forma ?: 1f, Mano.TINTA, Mano.GROSOR, f.motivo.toByteArray(), t, Certificados.huso(t),
+                    l, c.fold(ByteArray(0)) { x, y -> x + y }, IntArray(c.size) { c[it].size }, campo, pagina, caja, letrero.toByteArray(), null,
+                    null, 1f, Mano.TINTA, Mano.GROSOR, f.motivo.toByteArray(), t, Certificados.huso(t),
                 )
                 if (p == 0L) return@con null
                 val s = try {
@@ -951,7 +937,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         }) { (v, c) ->
             val t = if (v.isEmpty()) a.getString(R.string.sin_firmas) else v.indices.joinToString("\n\n") { cuenta(v[it], c[it]) } +
                 if (v.all { it.soloHora }) "" else "\n\n" + a.getString(R.string.sin_revocar)
-            AlertDialog.Builder(a).setTitle(if (v.any { it.mal }) R.string.firmas_mal else R.string.firmas).setMessage(t).setPositiveButton(R.string.cerrar, null).show()
+            AlertDialog.Builder(tema).setTitle(if (v.any { it.mal }) R.string.firmas_mal else R.string.firmas).setMessage(t).setPositiveButton(R.string.cerrar, null).show()
         }
     }
 
@@ -979,7 +965,9 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
 
     private companion object {
         const val SITIO = 2
-        val FIGURAS = setOf(Util.FLECHA, Util.RECUADRO, Util.NUBE)
+
+        /** Las escalas corrientes de un plano. */
+        val ESCALAS = listOf(10, 20, 50, 100, 200, 500, 1000).map { "1:$it" }
 
         /** Lo que se guardan unos cambios a medias: dos meses. */
         const val GUARDA = 60L * 24 * 3_600_000

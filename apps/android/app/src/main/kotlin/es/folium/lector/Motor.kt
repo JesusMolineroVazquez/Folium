@@ -155,9 +155,27 @@ object Motor {
     /** Deja puesta una figura o una medida, que necesita una escala. */
     external fun figura(libro: Long, pagina: Int, que: Int, puntos: FloatArray, tinta: Int, grosor: Float): Long
 
-    /** Lo que mide, para decirlo mientras se hace; vacío si faltan puntos o no hay escala. */
-    external fun medido(libro: Long, pagina: Int, que: Int, puntos: FloatArray): ByteArray
+    /**
+     * Lo que mide, para decirlo mientras se hace; vacío si faltan puntos o no hay escala. Con [modo] 0, entera; con 1, el tramo que se
+     * lleva y lo que va sumando, y con 2, lo mismo de un cuadro.
+     */
+    external fun medido(libro: Long, pagina: Int, que: Int, puntos: FloatArray, modo: Int): ByteArray
     external fun hayEscala(libro: Long, pagina: Int, x: Float, y: Float): Boolean
+
+    /** A cuánto está una página, como «1:100». Vacío si no se sabe. */
+    external fun escala(libro: Long, pagina: Int): ByteArray
+
+    /**
+     * La esquina o la línea del plano que hay a menos de [cerca] de un punto: su sitio, y un 1 si es una esquina. Vacío si no hay nada, o
+     * si la página aún no se ha leído con [preparaIman], que puede tardar. [desde] es el punto del que se viene.
+     */
+    external fun engancha(libro: Long, pagina: Int, x: Float, y: Float, cerca: Float, desde: FloatArray?): FloatArray
+    external fun hayIman(libro: Long, pagina: Int): Boolean
+    external fun preparaIman(libro: Long, pagina: Int)
+
+    /** Los puntos que se le pueden mover a una flecha o a una medida, y llevar uno de ellos a otro sitio. */
+    external fun puntas(libro: Long, pagina: Int, id: Long): FloatArray
+    external fun muevePunto(libro: Long, pagina: Int, id: Long, cual: Int, x: Float, y: Float): Long
 
     /** Pone la escala de una página con lo que de verdad mide una línea: «5,20 m», «340 cm» o «1:100». Falso si no se entiende. */
     external fun ponEscala(libro: Long, pagina: Int, linea: FloatArray, dice: ByteArray, coma: Boolean): Boolean
@@ -192,6 +210,9 @@ object Motor {
 
     /** Empieza a leer en segundo plano todo lo que hay puesto en el documento, así que no tarda; se devuelve con [sueltaNotas]. */
     external fun notas(libro: Long): Long
+
+    /** Lo que suman las medidas leídas: lo largo y, tras un tabulador, lo que encierran. */
+    external fun totalesNotas(notas: Long): ByteArray
     external fun sueltaNotas(notas: Long)
     external fun estanNotas(notas: Long): Boolean
 

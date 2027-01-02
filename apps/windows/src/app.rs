@@ -4,16 +4,21 @@ use crate::api::*;
 use crate::apuntes::{Apuntes, Marca};
 use crate::idioma::{di, t};
 use crate::imprime;
-use crate::inicio::{self, Inicio};
-use crate::lateral::{self, Ficha, Hoja, Renglon};
-use crate::lienzo::Lienzo;
-use crate::ordenes::*;
-use crate::panel::Panel;
+use crate::orden::*;
 use crate::portapapeles;
 use crate::pregunta::pregunta;
-use crate::{barra, campos, pestanas, tinta};
+use crate::ui::catalogo::Tarea;
+use crate::ui::cinta::{self, Estado};
+use crate::ui::inicio::{self, Inicio};
+use crate::ui::lateral::{self, Ficha, Hoja, Lado, Renglon};
+use crate::ui::lienzo::Lienzo;
+use crate::ui::panel::Panel;
+use crate::ui::pintor::{avisa_al_salir, Pintor, CENTRO};
+use crate::ui::{barra, flotante, tema};
+use crate::medir::{self, Medir};
+use crate::{anotar, campos, instala, organiza, pestanas};
 use crate::recientes::{Ajustes, Recientes, Uno};
-use folium_core::anota::Clase;
+use folium_core::anota::{totales, Clase};
 use folium_core::capas::Capa;
 use folium_core::hoja::Formato;
 use folium_core::indice::Destino;
@@ -50,14 +55,21 @@ pub const RELOJ_ORILLA: usize = 2;
 pub const RELOJ_AVISO: usize = 3;
 /// Ha llegado un documento mientras se preguntaba otra cosa.
 pub const RELOJ_LIBRO: usize = 4;
+pub const RELOJ_SOLO: usize = 5;
 /// El lado mayor de una página copiada como imagen, en píxeles, y los puntos por pulgada si cabe.
 const LADO_IMAGEN: f64 = 5000.0;
 const PPP_IMAGEN: f64 = 200.0;
 
 pub struct App {
     pub v: H,
-    pub menu: H,
-    menu_rec: H,
+    /// La barra de desplazamiento del documento.
+    pub pista_v: H,
+    /// A qué se está.
+    pub tarea: Tarea,
+    /// Se ha pedido el panel de la derecha aunque la ventana sea pequeña.
+    derecha_pedida: bool,
+    /// Al medir, a la derecha van las capas en vez de las medidas.
+    ver_capas: bool,
     pub vista: Option<Vista>,
     pub ruta: PathBuf,
     /// Su contraseña, para volver a abrirlo cuando se guarde en otro sitio.
@@ -77,6 +89,10 @@ pub struct App {
     pasada: Instant,
     /// Por dónde va el ratón al arrastrar la página.
     pub arrastra: Option<POINT>,
+    /// El borde de un panel que se está llevando: de cuál es, dónde se cogió y lo que medía.
+    pub borde: Option<(Lado, i32, i32)>,
+    /// Desde dónde se desplaza solo el documento, tras pulsar la rueda, y cuándo dio el último paso.
+    solo: Option<(POINT, Instant)>,
     /// Se está seleccionando con el ratón.
     pub coge: bool,
     /// Cuándo y dónde fue el último doble clic: otro más coge la línea.
@@ -94,8 +110,11 @@ pub struct App {
     pub pulsado: Option<(Destino, i32, i32)>,
     /// Cuándo se ha seguido el último: un segundo clic ya no iba para lo que hay ahora ahí.
     pub seguido: Option<Instant>,
-    /// El enlace que tiene el ratón encima.
+    /// El enlace que tiene el ratón encima, o lo que flota.
     encima: Option<Destino>,
+    pub flota: Option<flotante::Que>,
+    /// El sitio que se ha elegido en el buscador, hasta que la búsqueda llegue a él.
+    al_hallar: Option<Vez>,
     /// Se está arrastrando la barra de desplazamiento.
     pub pista: bool,
     /// Cuándo se apuntó por última vez por dónde se va, y qué página era.
@@ -106,11 +125,16 @@ pub struct App {
     /// Cuántos se están abriendo.
     abriendo: usize,
     pub anotar: Anotar,
+    pub medir: Medir,
     /// La nota que tiene el ratón encima.
     nota: Option<String>,
     /// Las notas del documento, que se leen cuando se pide la lista, y lo que se lleva leído.
     notas: Option<Notas>,
     filas: Vec<Fila>,
+    /// De esas, las que son medidas.
+    medidas: Vec<Fila>,
+    /// Lo que suman: lo largo de unas y lo que encierran otras, si hay más de una.
+    totales: Vec<(&'static str, String, usize)>,
     /// Lo que se ha encontrado, para la lista, y cómo iba la búsqueda al mirarlo.
     halladas: (Marcha, Vec<(Vez, [String; 3])>),
     /// Se quiere ver la lista de lo encontrado, en vez de lo que hubiera en el panel.
@@ -144,7 +168,7 @@ pub fn abre(v: H, ruta: PathBuf, clave: String) {
     let ruta = std::path::absolute(&ruta).unwrap_or(ruta);
     match con(|a| a.abierto(&ruta)).flatten() {
         Some((i, otro)) => {
-            pestanas::ve_a(i);
+            pestanas::ve_a(v, i);
             // ha cambiado en el disco
             if otro {
                 let clave = con(|a| a.clave.clone()).unwrap_or(clave);
@@ -193,10 +217,11 @@ pub fn llega(v: H) {
         let Some((ruta, clave, en, l)) = ABIERTOS.lock().unwrap().pop_front() else { break };
         con(|a| a.abriendo = a.abriendo.saturating_sub(1));
         match l {
+            // con las páginas a medio organizar, se queda como está
+            Ok(_) if !organiza::sale(v) => {}
             Ok(l) => {
                 campos::acaba(true);
                 cierra_barra();
-                tinta::esconde();
                 con(|a| a.pon(ruta, l, clave, en));
             }
             Err(Fallo::Clave) => {
@@ -300,8 +325,8 @@ pub fn ve_a_ficha(h: Hoja, i: usize) {
         let p = match h {
             Hoja::Marcadores => a.marcas.get(i).map(|m| m.pagina),
             Hoja::Paginas => Some(i),
-            Hoja::Notas => {
-                if let Some(f) = a.filas.get(i).cloned() {
+            Hoja::Notas | Hoja::Medidas => {
+                if let Some(f) = a.fila(h, i).cloned() {
                     a.mueve(|v| {
                         if !v.juntas().contains(&f.pagina) {
                             v.salta_a(f.pagina);
@@ -381,6 +406,35 @@ pub fn buscar(que: &str) {
         a.al_dia();
     });
 }
+/// Busca con la barra y va a uno de los sitios, o al primero.
+pub fn busca_y_ve(v: H, que: &str, sitio: Option<Vez>) {
+    con(|a| {
+        if let (Some(z), Some(v)) = (sitio, &mut a.vista) {
+            // se empieza a buscar por la página que se está viendo
+            v.salta_a(z.0);
+        }
+    });
+    let Some((k, noche)) = con(|a| (a.normal * 0.75, a.ajustes.noche)) else { return };
+    barra::abre(v, k, noche, que);
+    con(|a| a.al_hallar = sitio);
+    unsafe { SetFocus(v) };
+}
+/// Pasa a otra tarea. Lo que se estuviera haciendo, se deja.
+pub fn pon_tarea(v: H, s: Tarea) {
+    if con(|a| a.tarea) == Some(s) || !organiza::sale(v) {
+        return;
+    }
+    anotar::deja(v);
+    if s == Tarea::Paginas {
+        return organiza::abre(v);
+    }
+    con(|a| {
+        if a.vista.is_some() {
+            a.tarea = s;
+        }
+        a.al_dia();
+    });
+}
 /// Va a donde lleva un enlace o un renglón del índice.
 pub fn sigue(v: H, d: &Destino) {
     match d {
@@ -402,18 +456,21 @@ pub fn va_a_entrada(v: H, i: usize) {
 /// Ha llegado un `COLOCA`.
 pub fn coloca() {
     campos::coloca();
-    tinta::coloca();
 }
 pub fn salta(adelante: bool) {
     con(|a| a.mueve(|v| v.salta(adelante)));
 }
 
 impl App {
-    pub fn pon_en_marcha(v: H, menu: H, menu_rec: H, normal: f64) {
+    pub fn pon_en_marcha(v: H, normal: f64) {
+        // en un control aparte, y no en el borde de la ventana: a su derecha puede ir un panel
+        let pista_v = unsafe { CreateWindowExW(0, ancho("SCROLLBAR").as_ptr(), null(), 0x44000001, 0, 0, 10, 10, v, 21 as H, GetModuleHandleW(null()), null_mut()) };
         let mut app = App {
             v,
-            menu,
-            menu_rec,
+            pista_v,
+            tarea: Tarea::Leer,
+            derecha_pedida: false,
+            ver_capas: false,
             vista: None,
             ruta: PathBuf::new(),
             clave: String::new(),
@@ -426,6 +483,8 @@ impl App {
             empuje: 0.0,
             pasada: Instant::now(),
             arrastra: None,
+            borde: None,
+            solo: None,
             coge: false,
             doble: None,
             recientes: Recientes::lee(),
@@ -438,6 +497,8 @@ impl App {
             pulsado: None,
             seguido: None,
             encima: None,
+            flota: None,
+            al_hallar: None,
             pista: false,
             apuntado: (Instant::now(), 0),
             con_portada: true,
@@ -445,17 +506,20 @@ impl App {
             abriendo: 0,
             pellizco: 0.0,
             anotar: Anotar::default(),
+            medir: Medir::default(),
             nota: None,
             notas: None,
             filas: vec![],
+            medidas: vec![],
+            totales: vec![],
             halladas: Default::default(),
             lista: false,
             capas: vec![],
             al_abrir: None,
         };
         app.lee_pinceles();
-        app.pon_recientes();
         APP.with(|a| *a.borrow_mut() = Some(app));
+        con(|a| a.viste());
     }
     /// Lo que se lleva encontrado, para la barra.
     fn cuenta(&self) {
@@ -488,23 +552,145 @@ impl App {
             });
         }
     }
+    /// De qué panel es el borde que hay ahí, en píxeles del documento: un poco a cada lado de la raya.
+    pub fn borde_en(&self, x: i32, y: i32) -> Option<Lado> {
+        let ancho = (lateral::BORDE * self.normal * 0.75) as i32;
+        let derecha = self.hueco().0 + self.corre();
+        if y < 0 {
+            None
+        } else if self.panel.abierto && (-2..ancho).contains(&x) {
+            Some(Lado::Izquierdo)
+        } else {
+            (self.hoja_derecha().is_some() && (derecha - 1..derecha + ancho).contains(&x)).then_some(Lado::Derecho)
+        }
+    }
+    /// Cuál de los anchos que se recuerdan es el de ese panel, tal como está.
+    fn cual_ancho(&self, l: Lado) -> usize {
+        if l == Lado::Derecho { 2 } else { self.en_tira() as usize }
+    }
+    /// Falso si ahí no hay ningún borde. Con `vuelve`, le pone su ancho de siempre.
+    pub fn coge_borde(&mut self, x: i32, y: i32, vuelve: bool) -> bool {
+        let Some(l) = self.borde_en(x, y) else { return false };
+        if vuelve {
+            let i = self.cual_ancho(l);
+            self.ajustes.anchos[i] = tema::ANCHOS[i];
+            self.ajustes.guarda();
+            self.al_dia();
+        } else {
+            self.borde = Some((l, x + self.izq(), if l == Lado::Derecho { self.der() } else { self.izq() }));
+        }
+        true
+    }
+    /// El ratón va por `x`, en píxeles de la ventana.
+    pub fn lleva_borde(&mut self, x: i32) -> bool {
+        let Some((l, x0, ancho)) = self.borde else { return false };
+        let (i, w) = (self.cual_ancho(l), self.cliente().0);
+        let barra = if i == 1 { unsafe { GetSystemMetrics(2) } } else { 0 };
+        let tope = if l == Lado::Derecho { (w - self.izq()) / 2 } else { w / 2 };
+        let quiere = (if l == Lado::Derecho { ancho - x + x0 } else { ancho + x - x0 }).min(tope) - barra;
+        let quiere = (quiere as f64 / (self.normal * 0.75)).max(tema::MINIMOS[i]);
+        if (quiere - self.ajustes.anchos[i]).abs() >= 0.5 {
+            self.ajustes.anchos[i] = quiere;
+            self.al_dia();
+            self.repinta();
+        }
+        true
+    }
+    pub fn suelta_borde(&mut self) {
+        if self.borde.take().is_some() {
+            self.ajustes.guarda();
+        }
+    }
+    /// Se ha pulsado la rueda: el documento se va moviendo solo hacia donde se lleve el ratón, más deprisa cuanto más lejos.
+    pub fn va_solo(&mut self, x: i32, y: i32) {
+        let (w, h) = self.hueco();
+        if self.vista.is_some() && (0..w).contains(&x) && (0..h).contains(&y) {
+            self.falta = 0.0;
+            self.solo = Some((POINT { x, y }, Instant::now()));
+            unsafe { SetTimer(self.v, RELOJ_SOLO, 10, null()) };
+            self.repinta();
+        }
+    }
+    /// Falso si no se estaba en ello.
+    pub fn deja_solo(&mut self) -> bool {
+        if self.solo.take().is_none() {
+            return false;
+        }
+        unsafe { KillTimer(self.v, RELOJ_SOLO) };
+        self.repinta();
+        true
+    }
+    /// Si se ha movido con la rueda apretada, al soltarla se para; si solo se ha pulsado, sigue hasta que se pulse algo.
+    pub fn suelta_rueda(&mut self, x: i32, y: i32) {
+        if self.solo.is_some_and(|(p, _)| self.tiron(x - p.x) != 0.0 || self.tiron(y - p.y) != 0.0) {
+            self.deja_solo();
+        }
+    }
+    /// A cuántos píxeles por segundo se va con el ratón a `d` de donde se pulsó.
+    fn tiron(&self, d: i32) -> f64 {
+        let k = self.normal * 0.75;
+        let lejos = (d.abs() as f64 / k - 10.0).max(0.0);
+        1.5 * lejos.powf(1.45) * k * (d as f64).signum()
+    }
+    pub fn paso_solo(&mut self) {
+        let Some((o, antes)) = self.solo else { return };
+        let mut p = POINT::default();
+        unsafe {
+            GetCursorPos(&mut p);
+            ScreenToClient(self.v, &mut p);
+        }
+        let ahora = Instant::now();
+        self.solo = Some((o, ahora));
+        let t = (ahora - antes).as_secs_f64().min(0.1);
+        let (x, y) = (self.tiron(p.x - self.izq() - o.x) * t, self.tiron(p.y - self.arr() - o.y) * t);
+        if y != 0.0 && self.vista.as_ref().is_some_and(|v| v.al_borde(y > 0.0)) {
+            self.empuja(y);
+        } else if x != 0.0 || y != 0.0 {
+            self.mueve(|v| v.desplaza(x, y));
+        }
+    }
     pub fn repinta(&self) {
         unsafe { InvalidateRect(self.v, null(), 0) };
     }
-    /// Lo que ocupa el panel del índice, por la izquierda.
+    /// Lo que ocupan los paneles: el de la izquierda, el de la derecha y la barra de desplazamiento.
     pub fn izq(&self) -> i32 {
         if !self.panel.abierto {
             return 0;
         }
+        let (k, w) = (self.normal * 0.75, self.cliente().0);
+        if self.en_tira() {
+            ((self.ajustes.anchos[1] * k) as i32 + unsafe { GetSystemMetrics(2) }).min(w / 2)
+        } else {
+            ((self.ajustes.anchos[0] * k) as i32).min(w / 2)
+        }
+    }
+    fn der(&self) -> i32 {
+        if self.hoja_derecha().is_some() {
+            ((self.ajustes.anchos[2] * self.normal * 0.75) as i32).min((self.cliente().0 - self.izq()) / 2)
+        } else {
+            0
+        }
+    }
+    fn corre(&self) -> i32 {
+        if self.vista.is_some() && self.antes.is_none() {
+            unsafe { GetSystemMetrics(2) }
+        } else {
+            0
+        }
+    }
+    /// Lo que ocupa la franja de arriba.
+    pub fn arr(&self) -> i32 {
+        cinta::alto(self)
+    }
+    fn cliente(&self) -> (i32, i32) {
         let mut r = RECT::default();
         unsafe { GetClientRect(self.v, &mut r) };
-        Panel::ancho(self.normal * 0.75, r.x1)
+        (r.x1, r.y1)
     }
     /// Lo que queda para el documento: ancho y alto.
     pub fn hueco(&self) -> (i32, i32) {
-        let mut r = RECT::default();
-        unsafe { GetClientRect(self.v, &mut r) };
-        ((r.x1 - self.izq()).max(1), (r.y1 - self.arr()).max(1))
+        let (w, h) = self.cliente();
+        ((w - self.izq() - self.der() - self.corre()).max(1), (h - self.arr()).max(1))
     }
     fn ruta_abierta(&self) -> Option<PathBuf> {
         self.vista.as_ref().map(|_| self.ruta.clone())
@@ -520,26 +706,129 @@ impl App {
         unsafe { KillTimer(self.v, RELOJ_AVISO) };
         self.repinta();
     }
+    /// Lo que enseña el panel de la izquierda.
     pub fn hoja(&self) -> Hoja {
-        let h = Hoja::TODAS[self.ajustes.hoja];
-        match h {
-            _ if self.lista => Hoja::Resultados,
-            // de otro documento
-            Hoja::Capas if self.capas.is_empty() => Hoja::Indice,
-            h => h,
+        if self.lista {
+            Hoja::Resultados
+        } else if self.tarea == Tarea::Leer {
+            Hoja::TODAS[self.ajustes.hoja]
+        } else {
+            Hoja::Paginas
         }
     }
-    /// Abre el panel por esa hoja, o lo cierra si ya la enseñaba.
+    /// Fuera de leer, a la izquierda solo van las páginas, en una tira.
+    fn en_tira(&self) -> bool {
+        self.tarea != Tarea::Leer && !self.lista
+    }
+    /// Lo que enseña el de la derecha: las notas al anotar, y las medidas o las capas al medir.
+    pub fn hoja_derecha(&self) -> Option<Hoja> {
+        let holgada = self.cliente().0 as f64 >= tema::HOLGADA * self.normal * 0.75;
+        if self.vista.is_none() || self.antes.is_some() || !self.ajustes.derecha || !(holgada || self.derecha_pedida) {
+            return None;
+        }
+        match self.tarea {
+            Tarea::Anotar => Some(Hoja::Notas),
+            Tarea::Medir if self.capas.is_empty() || !self.ver_capas => Some(Hoja::Medidas),
+            Tarea::Medir => Some(Hoja::Capas),
+            _ => None,
+        }
+    }
+    /// Abre un panel por esa hoja, o lo cierra si ya la enseñaba.
     pub fn alterna_panel(&mut self, h: Hoja) {
-        if h == Hoja::Resultados {
-            self.lista = !self.lista;
-        } else {
-            self.ajustes.indice = !(self.panel.abierto && self.hoja() == h);
-            self.ajustes.hoja = h as usize;
-            self.ajustes.guarda();
-            self.lista = false;
+        let puesta = self.hoja_derecha() == Some(h) || self.panel.abierto && self.hoja() == h;
+        match h {
+            Hoja::Resultados => self.lista = !self.lista,
+            Hoja::Notas | Hoja::Medidas | Hoja::Capas => {
+                self.tarea = if h == Hoja::Notas { Tarea::Anotar } else { Tarea::Medir };
+                if h != Hoja::Notas {
+                    self.ver_capas = h == Hoja::Capas;
+                }
+                self.ajustes.derecha = !puesta;
+                self.derecha_pedida = !puesta;
+                self.ajustes.guarda();
+            }
+            _ => {
+                self.ajustes.indice = !puesta;
+                // las páginas en pequeño salen se esté a lo que se esté
+                if h != Hoja::Paginas || self.tarea == Tarea::Leer {
+                    self.tarea = Tarea::Leer;
+                    self.ajustes.hoja = h as usize;
+                }
+                self.ajustes.guarda();
+                self.lista = false;
+            }
         }
         self.al_dia();
+    }
+    /// Cómo está algo que se puede pedir, para enseñarlo apagado o puesto.
+    pub fn estado(&self, id: usize) -> Estado {
+        if let Some(e) = organiza::estado(id) {
+            return e;
+        }
+        let v = self.vista.as_ref();
+        let hay = v.is_some();
+        let doc = |f: &dyn Fn(&Vista) -> bool| v.is_some_and(f);
+        let usa = |u: Util| Estado { vale: hay, puesta: self.anotar.util == u };
+        let panel = |h: Hoja, vale: bool| Estado { vale, puesta: self.panel.abierto && self.hoja() == h || self.hoja_derecha() == Some(h) };
+        let si = |vale: bool| Estado { vale, puesta: false };
+        match id {
+            ABRIR | FOTOS | UNIR | POR_DEFECTO | ACERCA | NUEVA_MANO | SALIR => si(true),
+            INSTALAR => si(instala::se_puede()),
+            NOCHE => Estado { vale: true, puesta: self.ajustes.noche },
+            COMPLETA => Estado { vale: true, puesta: self.antes.is_some() },
+            DE_UNA => Estado { vale: hay, puesta: self.ajustes.de_una },
+            DOBLE => Estado { vale: hay, puesta: self.ajustes.doble },
+            PORTADA => Estado { vale: hay && self.ajustes.doble, puesta: self.ajustes.portada },
+            ANCHO => Estado { vale: hay, puesta: doc(&|v| v.ajuste() == Ajuste::Ancho) },
+            PAGINA => Estado { vale: hay, puesta: doc(&|v| v.ajuste() == Ajuste::Pagina) },
+            RECORTAR => Estado { vale: hay, puesta: doc(&|v| v.recorta()) },
+            MARCAR => Estado { vale: hay, puesta: doc(&|v| self.marcas.iter().any(|m| v.juntas().contains(&m.pagina))) },
+            INDICE => panel(Hoja::Indice, doc(&|v| v.indice().is_some_and(|i| !i.is_empty()))),
+            MINIATURAS => panel(Hoja::Paginas, hay),
+            MARCADORES => panel(Hoja::Marcadores, hay),
+            LISTA => panel(Hoja::Resultados, hay),
+            NOTAS => panel(Hoja::Notas, hay),
+            MEDIDAS => panel(Hoja::Medidas, hay),
+            CAPAS => panel(Hoja::Capas, !self.capas.is_empty()),
+            ATRAS => si(doc(&|v| v.hay_atras())),
+            ADELANTE => si(doc(&|v| v.hay_adelante())),
+            COPIAR => si(doc(&|v| v.seleccion().is_some())),
+            GUARDAR => si(doc(&|v| v.libro.sin_guardar())),
+            DESHACER => si(doc(&|v| v.libro.doc().puede_deshacer())),
+            REHACER => si(doc(&|v| v.libro.doc().puede_rehacer())),
+            ESCALA => Estado { vale: hay, puesta: self.anotar.util == Util::Escala },
+            IMAN => Estado { vale: hay, puesta: self.ajustes.iman },
+            _ => anotar::util_de(id).map_or(si(hay), usa),
+        }
+    }
+    /// Lo que hay que hacer con la herramienta puesta y, midiendo, a qué escala.
+    pub fn pista(&self) -> String {
+        let p = anotar::pista(self.anotar.util);
+        let e = self.vista.as_ref().filter(|_| medir::mide(self.anotar.util) && self.anotar.util != Util::Escala).map(|v| v.libro.escala_dicha(v.pagina()));
+        match e {
+            Some(Some(e)) => format!("{p} · {}", di("Escala {}", &[&e])),
+            _ => p.into(),
+        }
+    }
+    /// Deja la herramienta que se estuviera usando.
+    pub fn deja_util(&mut self) {
+        self.anotar.util = Util::Nada;
+        if let Some(w) = &mut self.vista {
+            w.deja_trazo();
+            w.deja_figura();
+            w.deja_hueco();
+        }
+    }
+    /// Le pone a los controles de Windows los colores de día o los de noche.
+    pub fn viste(&self) {
+        unsafe {
+            lateral::viste_de(self.pista_v, self.ajustes.noche);
+            // el borde de la ventana
+            if let Some(p) = de_dll("dwmapi.dll", "DwmSetWindowAttribute") {
+                let f: extern "system" fn(H, u32, *const i32, u32) -> i32 = std::mem::transmute(p);
+                f(self.v, 20, &(self.ajustes.noche as i32), 4);
+            }
+        }
     }
     /// Cambia cómo se reparten las páginas, aquí y en lo que se abra luego.
     pub fn reparte(&mut self, f: impl FnOnce(&mut Ajustes)) {
@@ -603,32 +892,35 @@ impl App {
     }
     /// Pone al día las listas del panel, si se están viendo.
     fn lee_listas(&mut self) {
-        let Some(v) = self.vista.as_ref().filter(|_| self.panel.abierto) else { return };
-        match self.hoja() {
-            Hoja::Notas => {
-                let cambia = self.notas.as_ref().is_some_and(|n| n.al_dia());
-                if self.notas.is_none() {
-                    let w = self.v as usize;
-                    self.notas = Some(Notas::nuevas(v.libro.clone(), Arc::new(move || unsafe {
-                        PostMessageW(w as H, HAY_NOTAS, 0, 0);
-                    })));
-                } else if cambia {
-                    self.lee_notas();
-                }
+        let derecha = self.hoja_derecha();
+        let Some(v) = &self.vista else { return };
+        if self.panel.abierto && self.hoja() == Hoja::Resultados {
+            let m = v.cuenta().map_or(Marcha::default(), |c| c.1);
+            if (m.total, m.fin) != (self.halladas.0.total, self.halladas.0.fin) || m.miradas < self.halladas.0.miradas {
+                self.halladas = (m, v.encontradas());
             }
-            Hoja::Resultados => {
-                let m = v.cuenta().map_or(Marcha::default(), |c| c.1);
-                if (m.total, m.fin) != (self.halladas.0.total, self.halladas.0.fin) || m.miradas < self.halladas.0.miradas {
-                    self.halladas = (m, v.encontradas());
-                }
+        }
+        if matches!(derecha, Some(Hoja::Notas | Hoja::Medidas)) {
+            let cambia = self.notas.as_ref().is_some_and(|n| n.al_dia());
+            if self.notas.is_none() {
+                let w = self.v as usize;
+                self.notas = Some(Notas::nuevas(v.libro.clone(), Arc::new(move || unsafe {
+                    PostMessageW(w as H, HAY_NOTAS, 0, 0);
+                })));
+            } else if cambia {
+                self.lee_notas();
             }
-            _ => {}
         }
     }
     /// Lo que se lleva leído de las notas. Lo que no se sabe qué es no dice nada en una lista.
     pub fn lee_notas(&mut self) {
         self.filas = self.notas.as_ref().map(|n| n.filas()).unwrap_or_default();
         self.filas.retain(|f| f.clase != Clase::Otra || !f.texto.is_empty());
+        self.medidas = self.filas.iter().filter(|f| f.clase.mide()).cloned().collect();
+        let suman = totales(self.medidas.iter().filter_map(|f| Some((f.clase, f.mide.as_ref()?))));
+        let cuantas = |area: bool| self.medidas.iter().filter(|f| (f.clase == Clase::Area) == area).count();
+        let v = [(t("Largo total"), false), (t("Superficie total"), true)].into_iter().zip(suman);
+        self.totales = v.filter_map(|((n, area), s)| Some((n, s?, cuantas(area)))).filter(|t| t.2 > 1).collect();
     }
     fn pon_capa(&mut self, c: &Capa) {
         let mut bien = false;
@@ -640,26 +932,67 @@ impl App {
             self.dice(t("El documento no deja cambiar esta capa"));
         }
     }
+    /// Las notas que salen en esa hoja.
+    fn de_la_lista(&self, h: Hoja) -> &[Fila] {
+        if h == Hoja::Medidas {
+            &self.medidas
+        } else {
+            &self.filas
+        }
+    }
+    /// Cuántos renglones van antes: encima de las medidas, los totales.
+    fn encima_de(&self, h: Hoja) -> usize {
+        if h == Hoja::Medidas { self.totales.len() } else { 0 }
+    }
+    /// La que hay en un renglón.
+    fn fila(&self, h: Hoja, i: usize) -> Option<&Fila> {
+        self.de_la_lista(h).get(i.checked_sub(self.encima_de(h))?)
+    }
+    /// Las medidas, una en cada renglón y con sus columnas separadas como las quiere una hoja de cálculo.
+    pub fn medidas_para_copiar(&self) -> String {
+        let una = |f: &Fila| [(f.pagina + 1).to_string(), nombre_de(f.clase).into()].into_iter().chain(f.texto.split('\n').map(String::from)).collect::<Vec<_>>().join("\t");
+        let suma = |s: &(&str, String, usize)| format!("\t{}\t{}", s.0, s.1);
+        self.medidas.iter().map(una).chain(self.totales.iter().map(suma)).collect::<Vec<_>>().join("\n")
+    }
     /// Cuál de las notas de la lista.
-    pub fn nota_de_fila(&self, i: usize) -> Option<(usize, u64, Clase)> {
-        self.filas.get(i).map(|f| (f.pagina, f.id, f.clase))
+    pub fn nota_de_fila(&self, h: Hoja, i: usize) -> Option<(usize, u64, Clase)> {
+        self.fila(h, i).map(|f| (f.pagina, f.id, f.clase))
     }
     /// Lo que hay que escribir en los renglones `r` de una lista, o por qué está vacía.
     pub fn renglones(&self, h: Hoja, r: std::ops::Range<usize>) -> Result<Vec<Renglon>, &'static str> {
         let pagina = |p: usize| di("Página {}", &[&(p + 1)]);
         let v = self.vista.as_ref().ok_or("")?;
         Ok(match h {
-            Hoja::Notas if self.filas.is_empty() => return Err(if self.notas.as_ref().is_some_and(|n| n.fin()) { t("Aquí salen las notas, los subrayados y todo lo que se ponga encima del documento. Este no tiene nada.") } else { t("Buscando…") }),
-            Hoja::Notas => self.filas[r.start.min(self.filas.len())..r.end.min(self.filas.len())]
-                .iter()
-                .map(|f| Renglon {
-                    cabeza: if f.autor.trim().is_empty() { pagina(f.pagina) } else { format!("{} · {}", pagina(f.pagina), f.autor.trim()) },
-                    dice: ["".into(), if f.texto.is_empty() { nombre_de(f.clase).into() } else { f.texto.replace('\n', " ") }, "".into()],
-                    color: f.color,
-                    elegido: self.anotar.elegida == Some((f.pagina, f.id)),
-                    ..Default::default()
-                })
-                .collect(),
+            Hoja::Notas | Hoja::Medidas if self.de_la_lista(h).is_empty() => return Err(match h {
+                _ if !self.notas.as_ref().is_some_and(|n| n.fin()) => t("Buscando…"),
+                Hoja::Medidas => t("Aquí sale lo que midas, y lo que suma."),
+                _ => t("Aquí salen las notas, los subrayados y todo lo que se ponga encima del documento. Este no tiene nada."),
+            }),
+            Hoja::Notas | Hoja::Medidas => {
+                let f = self.de_la_lista(h);
+                let de = |f: &Fila| {
+                    let que = nombre_de(f.clase);
+                    // de una medida, primero lo que mide, y debajo el perímetro o los tramos
+                    let (dice, mas) = match f.texto.split_once('\n') {
+                        Some((a, b)) if h == Hoja::Medidas && f.clase == Clase::Area => (a.into(), format!("{que} · {}", di("{} de perímetro", &[&b]))),
+                        Some((a, b)) if h == Hoja::Medidas => (a.into(), format!("{que} · {b}")),
+                        _ => (f.texto.replace('\n', " "), que.into()),
+                    };
+                    Renglon {
+                        cabeza: if h == Hoja::Medidas { dice.clone() } else if f.autor.trim().is_empty() { que.into() } else { format!("{que} · {}", f.autor.trim()) },
+                        pie: di("Pág. {}", &[&(f.pagina + 1)]),
+                        dice: ["".into(), if h == Hoja::Medidas { mas } else { dice }, "".into()],
+                        color: f.color,
+                        elegido: self.anotar.elegida == Some((f.pagina, f.id)),
+                        ..Default::default()
+                    }
+                };
+                let n = self.encima_de(h);
+                let suma = |s: &(&str, String, usize)| Renglon { cabeza: s.1.clone(), dice: ["".into(), di("{} de {} medidas", &[&s.0, &s.2]), "".into()], ..Default::default() };
+                let suman = self.totales[..n].iter().skip(r.start).take(r.len()).map(suma);
+                let (desde, hasta) = (r.start.saturating_sub(n).min(f.len()), r.end.saturating_sub(n).min(f.len()));
+                suman.chain(f[desde..hasta].iter().map(de)).collect()
+            }
             Hoja::Resultados if self.halladas.1.is_empty() => return Err(if v.cuenta().is_some_and(|c| !c.1.fin) { t("Buscando…") } else { t("Aquí sale cada sitio en el que esté lo que busques.") }),
             Hoja::Resultados => {
                 let actual = v.actual();
@@ -675,32 +1008,39 @@ impl App {
     }
     /// Pone el panel si se quiere, hay qué enseñar en él y no se está a pantalla completa; si no, lo quita.
     pub fn pon_panel(&mut self) {
-        let quiere = (self.ajustes.indice || self.lista) && self.antes.is_none();
+        let quiere = (self.ajustes.indice || self.lista) && self.antes.is_none() && !organiza::activa();
         let hay = self.vista.as_ref().and_then(|v| v.indice()).filter(|i| !i.is_empty());
-        let (hoja, k, hay_indice) = (self.hoja(), self.normal * 0.75, hay.is_some());
+        let (hoja, k, hay_indice, noche) = (self.hoja(), self.normal * 0.75, hay.is_some(), self.ajustes.noche);
         self.panel.arbol = false;
         if let (true, Hoja::Indice, Some(i)) = (quiere, hoja, hay) {
             self.panel.llena(self.v, i);
-            self.panel.viste(k, self.ajustes.noche);
+            self.panel.viste(k, noche);
             self.panel.arbol = true;
         }
         self.panel.abierto = self.panel.arbol || quiere && hoja != Hoja::Indice && self.vista.is_some();
         let (w, h) = self.hueco();
-        // una raya lo separa del documento
-        let (izq, arr) = (self.izq() - 1, self.arr());
-        let hojas: Vec<(Hoja, bool)> = Hoja::TODAS
-            .into_iter()
-            .chain([Hoja::Resultados])
-            .filter(|h| match h {
-                Hoja::Capas => !self.capas.is_empty(),
-                Hoja::Resultados => self.lista,
-                _ => true,
-            })
-            .map(|h| (h, h != Hoja::Indice || hay_indice))
-            .collect();
-        lateral::coloca(self.v, (arr, izq, h), self.panel.abierto, hoja, hojas, k, self.ajustes.noche);
-        self.panel.coloca(izq, arr + lateral::alto(k), arr + h);
-        pestanas::coloca(self, izq + 1 + w);
+        let (izq, arr, corre, derecha) = (self.izq(), self.arr(), self.corre(), self.hoja_derecha());
+        // una raya los separa del documento
+        let (x, con_pestanas) = (izq - 1, !self.en_tira());
+        let hojas = if self.lista { vec![(Hoja::Resultados, true)] } else { Hoja::TODAS.iter().map(|h| (*h, *h != Hoja::Indice || hay_indice)).collect() };
+        lateral::coloca(self.v, Lado::Izquierdo, lateral::Sitio { x: 0, y: arr, w: x, h, abierto: self.panel.abierto, hoja, con_pestanas }, hojas, k, noche);
+        self.panel.coloca(x, arr + lateral::alto(k), arr + h);
+        let x = izq + w + corre;
+        let hojas = match derecha {
+            Some(Hoja::Medidas | Hoja::Capas) if !self.capas.is_empty() => vec![(Hoja::Medidas, true), (Hoja::Capas, true)],
+            Some(h) => vec![(h, true)],
+            None => vec![],
+        };
+        lateral::coloca(self.v, Lado::Derecho, lateral::Sitio { x: x + 1, y: arr, w: self.der() - 1, h, abierto: derecha.is_some(), hoja: derecha.unwrap_or(Hoja::Notas), con_pestanas: true }, hojas, k, noche);
+        organiza::coloca(RECT { x0: 0, y0: arr, x1: self.cliente().0, y1: arr + h }, k, noche);
+        cinta::coloca(self, self.cliente().0);
+        unsafe {
+            let se_ve = corre > 0 && !organiza::activa();
+            SetWindowPos(self.pista_v, null_mut(), izq + w, arr, corre.max(1), h, 0x14);
+            if (IsWindowVisible(self.pista_v) != 0) != se_ve {
+                ShowWindow(self.pista_v, if se_ve { 8 } else { 0 });
+            }
+        }
         if let Some(v) = &mut self.vista {
             v.medida(w as usize, h as usize);
         }
@@ -717,7 +1057,6 @@ impl App {
         self.recientes.olvida(r);
         inicio::olvida_portada(r);
         self.inicio.olvida();
-        self.pon_recientes();
         self.repinta();
     }
     /// Hace la portada cuando ya no queda nada que dibujar.
@@ -729,6 +1068,18 @@ impl App {
     }
     /// El ratón está en (x, y) del documento: qué hay debajo.
     pub fn apunta_a(&mut self, p: Option<(i32, i32)>) {
+        let arrastrando = self.coge || self.arrastra.is_some() || self.anotar.gesto != Gesto::Nada;
+        let flota = p.filter(|_| !arrastrando).and_then(|(x, y)| flotante::de(self)?.en(x, y));
+        if flota != self.flota {
+            self.flota = flota;
+            match flota.and_then(flotante::letrero) {
+                Some(t) => self.dice(&t),
+                None => self.calla(),
+            }
+            avisa_al_salir(self.v, false);
+        }
+        // lo que flota tapa lo de debajo
+        let p = p.filter(|_| flota.is_none());
         let e = match (&self.vista, p) {
             (Some(v), Some((x, y))) if !self.coge && self.arrastra.is_none() => v.enlace(x as f64, y as f64),
             _ => None,
@@ -738,7 +1089,7 @@ impl App {
             (Some(v), Some((x, y))) if !self.coge && self.arrastra.is_none() && self.anotar.gesto == Gesto::Nada => v.nota_en(x as f64, y as f64).map(|n| n.1),
             _ => None,
         };
-        let nota = nota.map(|n| [n.autor.trim(), n.texto.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ").replace('\n', " ")).filter(|t| !t.is_empty());
+        let nota = nota.map(|n| [n.autor.trim(), n.texto.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ").replace('\n', if n.clase.mide() { " · " } else { " " })).filter(|t| !t.is_empty());
         let f = match p {
             Some((x, y)) if self.vista.is_none() && self.abriendo == 0 => self.inicio.en(&self.recientes, self.normal * 0.75, self.hueco().0, x, y),
             _ => None,
@@ -747,8 +1098,7 @@ impl App {
             self.nota = nota;
             self.encima = e;
             self.inicio.encima = f;
-            let mut t = TRACKMOUSEEVENT { tam: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, que: 2, v: self.v, ms: 0 };
-            unsafe { TrackMouseEvent(&mut t) };
+            avisa_al_salir(self.v, false);
             self.repinta();
         }
     }
@@ -805,6 +1155,7 @@ impl App {
         let (p, f, zoom) = self.recientes.donde(&ruta).unwrap_or((0, 0.0, None));
         vista.vuelve_a(p.min(vista.paginas() - 1), f, zoom);
         self.capas = vista.libro.capas();
+        self.tarea = Tarea::Leer;
         self.vista = Some(vista);
         self.fecha = pestanas::fecha(&ruta);
         self.ruta = ruta;
@@ -816,9 +1167,8 @@ impl App {
             inicio::olvida_portada(&self.ruta);
         }
         self.guarda();
-        self.pon_recientes();
         self.al_dia();
-        if let Some(t) = self.al_abrir.take().or_else(|| self.vista.as_ref().filter(|v| v.libro.firmado()).map(|_| t("Este documento está firmado: mira sus firmas en el menú Firmar").into())) {
+        if let Some(t) = self.al_abrir.take().or_else(|| self.vista.as_ref().filter(|v| v.libro.firmado()).map(|_| t("Este documento está firmado: mira sus firmas en la pestaña Firmar").into())) {
             self.dice(&t);
         }
     }
@@ -838,6 +1188,10 @@ impl App {
         self.nota = None;
         self.notas = None;
         self.filas.clear();
+        self.medidas.clear();
+        self.totales.clear();
+        self.flota = None;
+        self.al_hallar = None;
         self.halladas = Default::default();
         self.lista = false;
         self.capas.clear();
@@ -848,27 +1202,14 @@ impl App {
         self.inicio.olvida();
         self.falta = 0.0;
     }
-    pub fn pon_recientes(&mut self) {
-        unsafe {
-            while GetMenuItemCount(self.menu_rec) > 0 {
-                RemoveMenu(self.menu_rec, 0, 0x400);
-            }
-            for (i, u) in self.recientes.v.iter().take(10).enumerate() {
-                AppendMenuW(self.menu_rec, 0, RECIENTE + i, ancho(&nombre(&u.ruta).replace('&', "&&")).as_ptr());
-            }
-            if self.recientes.v.is_empty() {
-                AppendMenuW(self.menu_rec, 1, 0, ancho(t("(ninguno)")).as_ptr());
-            }
-        }
-    }
     /// Título, barra de desplazamiento, marcas del menú y a pintar.
     pub fn al_dia(&mut self) {
         // rango, página y posición, y si cabe todo la barra se apaga pero no se quita
         let mut s = SCROLLINFO { tam: 28, que: 0xF, min: 0, max: 0, pagina: 0, pos: 0, pista: 0 };
         let mut t = "Folium".to_string();
-        let mut marca = 0;
-        let (mut atras, mut adelante, mut indice) = (false, false, false);
-        let (mut recorta, mut marcada) = (false, false);
+        if self.vista.is_none() && !organiza::activa() {
+            self.tarea = Tarea::Leer;
+        }
         self.pon_panel();
         self.lee_listas();
         if let Some(v) = &self.vista {
@@ -881,25 +1222,18 @@ impl App {
             let j = v.juntas();
             let p = if j.len() > 1 { format!("{}-{}", j.start + 1, j.end) } else { (v.pagina() + 1).to_string() };
             t = format!("{}{} — {p} / {} — {:.0} % — Folium", if v.libro.sin_guardar() { "● " } else { "" }, nombre(&self.ruta), v.paginas(), 100.0 * v.escala() / v.normal);
-            marca = match v.ajuste() {
-                Ajuste::Ancho => ANCHO,
-                Ajuste::Pagina => PAGINA,
-                Ajuste::Libre => 0,
-            };
-            (atras, adelante) = (v.hay_atras(), v.hay_adelante());
-            indice = v.indice().is_some_and(|i| !i.is_empty());
-            (recorta, marcada) = (v.recorta(), self.marcas.iter().any(|m| j.contains(&m.pagina)));
             if self.panel.abierto {
                 let (cuantas, actual) = match self.hoja() {
                     Hoja::Marcadores => (self.marcas.len(), 0),
-                    Hoja::Notas => (self.filas.len(), 0),
-                    Hoja::Capas => (self.capas.len(), 0),
                     Hoja::Resultados => (self.halladas.1.len(), v.actual().and_then(|z| self.halladas.1.iter().position(|h| h.0 == z)).unwrap_or(0)),
                     _ => (v.paginas(), v.pagina()),
                 };
-                lateral::al_dia(cuantas, actual);
+                lateral::al_dia(Lado::Izquierdo, cuantas, actual);
                 let e = v.entrada_actual();
                 self.panel.marca(e);
+            }
+            if let Some(h) = self.hoja_derecha() {
+                lateral::al_dia(Lado::Derecho, if h == Hoja::Capas { self.capas.len() } else { self.de_la_lista(h).len() + self.encima_de(h) }, 0);
             }
             // de vez en cuando, por si el ordenador se apaga de golpe
             if v.pagina() != self.apuntado.1 && self.apuntado.0.elapsed() > Duration::from_secs(20) {
@@ -907,46 +1241,8 @@ impl App {
             }
         }
         unsafe {
-            // a pantalla completa no hay barra, y tocarla la volvería a sacar
-            if self.antes.is_none() {
-                SetScrollInfo(self.v, 1, &s, 1);
-            }
+            SetScrollInfo(self.pista_v, 2, &s, 1);
             SetWindowTextW(self.v, ancho(&t).as_ptr());
-            let (a, hoja) = (&self.ajustes, |h| self.panel.abierto && self.hoja() == h);
-            for (id, si) in [
-                (ANCHO, marca == ANCHO),
-                (PAGINA, marca == PAGINA),
-                (NOCHE, a.noche),
-                (INDICE, hoja(Hoja::Indice)),
-                (MINIATURAS, hoja(Hoja::Paginas)),
-                (MARCADORES, hoja(Hoja::Marcadores)),
-                (NOTAS, hoja(Hoja::Notas)),
-                (CAPAS, hoja(Hoja::Capas)),
-                (DE_UNA, a.de_una),
-                (DOBLE, a.doble),
-                (PORTADA, a.portada),
-                (RECORTAR, recorta),
-                (MARCAR, marcada),
-                (LAPIZ, self.anotar.util == Util::Lapiz),
-                (ROTULADOR, self.anotar.util == Util::Rotulador),
-                (GOMA, self.anotar.util == Util::Goma),
-                (TEXTO, self.anotar.util == Util::Texto),
-                (FLECHA, self.anotar.util == Util::Figura(Clase::Flecha)),
-                (RECUADRO, self.anotar.util == Util::Figura(Clase::Recuadro)),
-                (NUBE, self.anotar.util == Util::Figura(Clase::Nube)),
-                (DISTANCIA, self.anotar.util == Util::Figura(Clase::Distancia)),
-                (AREA, self.anotar.util == Util::Figura(Clase::Area)),
-                (ESCALA, self.anotar.util == Util::Escala),
-            ] {
-                CheckMenuItem(self.menu, id as u32, if si { 8 } else { 0 });
-            }
-            let hay = self.vista.is_some();
-            let cambios = self.vista.as_ref().map(|v| (v.libro.sin_guardar(), v.libro.doc().puede_deshacer(), v.libro.doc().puede_rehacer(), v.seleccion().is_some())).unwrap_or_default();
-            let solo = [IMPRIMIR, COPIAR_FICHERO, ENSENAR, COPIAR_PAGINA, MINIATURAS, MARCADORES, GIRAR, GIRAR_ATRAS, RECORTAR, MARCAR, GUARDAR_COMO, ANOTAR, NOTA, LAPIZ, ROTULADOR, GOMA, TEXTO, FLECHA, RECUADRO, NUBE, DISTANCIA, AREA, ESCALA, FIRMA_MANO, FIRMAR, VER_FIRMAS, NOTAS, ORGANIZAR, COMPARTIR].map(|i| (i, hay));
-            let solo = solo.into_iter().chain([(GUARDAR, cambios.0), (DESHACER, cambios.1), (REHACER, cambios.2), (RESALTAR, cambios.3), (SUBRAYAR, cambios.3), (TACHAR, cambios.3)]);
-            for (id, si) in [(ATRAS, atras), (ADELANTE, adelante), (INDICE, indice), (PORTADA, a.doble), (CAPAS, !self.capas.is_empty())].into_iter().chain(solo) {
-                EnableMenuItem(self.menu, id as u32, if si { 0 } else { 1 });
-            }
         }
         self.cuenta();
         self.repinta();
@@ -956,6 +1252,9 @@ impl App {
     pub fn mueve(&mut self, f: impl FnOnce(&mut Vista)) {
         if let Some(v) = &mut self.vista {
             f(v);
+            if self.al_hallar.is_some_and(|z| v.encontradas().iter().any(|h| h.0 == z)) {
+                v.ve_a_vez(self.al_hallar.take().unwrap());
+            }
             self.al_dia();
             // el enlace que había debajo del ratón puede haberse ido
             if self.encima.is_some() {
@@ -1019,9 +1318,9 @@ impl App {
     pub fn pinta(&mut self, dc: H) {
         let (izq, arr, k, noche) = (self.izq(), self.arr(), self.normal * 0.75, self.ajustes.noche);
         let medida = self.medida();
-        let aviso = self.aviso();
+        let (aviso, flota, corre) = (self.aviso(), flotante::de(self), self.corre());
         let (w, h) = self.hueco();
-        let mut r = RECT { x0: 0, y0: 0, x1: w, y1: h };
+        let r = RECT { x0: 0, y0: 0, x1: w, y1: h };
         let (w, h) = (w as usize, h as usize);
         if self.lienzo.as_ref().is_none_or(|l| (l.w, l.h) != (w, h)) {
             self.lienzo = None;
@@ -1029,57 +1328,63 @@ impl App {
         }
         let Some(l) = &mut self.lienzo else { return };
         unsafe { GdiFlush() };
-        let mut texto = "";
+        let c = tema::tema(noche);
         match &mut self.vista {
             Some(v) => {
                 v.medida(w, h);
                 v.pinta(l.px());
             }
             None => {
-                l.px().fill(if noche { 0x17181A } else { 0xF3F3F5 });
+                let mut p = Pintor { z: l, k };
+                p.limpia(c.mesa);
                 if self.abriendo > 0 {
-                    texto = t("Abriendo…");
-                } else if self.recientes.v.is_empty() {
-                    texto = t("Arrastra aquí un PDF o ábrelo con Ctrl+O");
+                    p.texto(t("Abriendo…"), 17.0, 400, c.floja, r, CENTRO);
                 } else {
-                    let dc = l.dc;
-                    self.inicio.pinta(dc, l.px(), (w, h), &self.recientes, k, noche);
+                    self.inicio.pinta(&mut p, &self.recientes, noche);
                 }
             }
         }
-        unsafe {
-            if !texto.is_empty() {
-                let f = CreateFontW(-(self.normal * 13.0) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
-                let viejo = SelectObject(l.dc, f);
-                SetBkMode(l.dc, 1);
-                SetTextColor(l.dc, 0x808080);
-                DrawTextW(l.dc, ancho(texto).as_ptr(), -1, &mut r, 0x25);
-                SelectObject(l.dc, viejo);
-                DeleteObject(f);
-            }
-            if let Some((t, en_la_barra)) = aviso {
-                let (w, h, a) = (w as i32, h as i32, (28.0 * k) as i32);
-                if en_la_barra {
-                    // a la altura de lo que se arrastra
-                    let (y, ve, todo) = self.vista.as_ref().map_or((0.0, 0.0, 1.0), |v| v.barra());
-                    let y = (y / (todo - ve).max(1.0)).clamp(0.0, 1.0) * (h - a) as f64;
-                    inicio::letrero(l.dc, &t, (w - a / 3, y as i32), true, w * 2 / 3, k, noche);
-                } else {
-                    inicio::letrero(l.dc, &t, (0, h - a), false, w * 9 / 10, k, noche);
+        let barra = self.vista.as_ref().map_or((0.0, 0.0, 1.0), |v| v.barra());
+        let mut p = Pintor { z: l, k };
+        if let Some((o, _)) = self.solo {
+            // de dónde se tira: un redondel con una flecha para cada lado
+            let (r, g) = (p.e(15.0), p.e(5.0).max(3));
+            p.con_borde(RECT { x0: o.x - r, y0: o.y - r, x1: o.x + r, y1: o.y + r }, 15.0, c.barra, c.floja, 1.0);
+            p.redonda(RECT { x0: o.x - g / 2, y0: o.y - g / 2, x1: o.x - g / 2 + g, y1: o.y - g / 2 + g }, 2.5, c.letra, 255);
+            for i in 0..g {
+                let y = p.e(11.0) - i;
+                for y in [o.y - y, o.y + y] {
+                    p.caja(RECT { x0: o.x - i, y0: y, x1: o.x + i + 1, y1: y + 1 }, c.letra);
                 }
             }
-            if let Some((t, (x, y))) = medida {
-                let e = |x: f64| (x * k) as i32;
-                let (x, y) = (x + e(16.0), (y + e(16.0)).min(h as i32 - e(28.0)));
-                let a_la_izquierda = x + e(150.0) > w as i32;
-                inicio::letrero(l.dc, &t, (if a_la_izquierda { x - e(32.0) } else { x }, y.max(0)), a_la_izquierda, w as i32 / 2, k, noche);
+        }
+        if let Some(f) = &flota {
+            f.pinta(&mut p, self.flota);
+        }
+        let (w, h, a) = (w as i32, h as i32, (30.0 * k) as i32);
+        if let Some((t, en_la_barra)) = aviso {
+            if en_la_barra {
+                // a la altura de lo que se arrastra
+                let y = (barra.0 / (barra.2 - barra.1).max(1.0)).clamp(0.0, 1.0) * (h - a) as f64;
+                inicio::letrero(&mut p, &t, (w - a / 3, y as i32), true, w * 2 / 3, noche);
+            } else {
+                inicio::letrero(&mut p, &t, (a / 3, h - a - a / 3), false, w * 9 / 10, noche);
             }
-            if izq > 0 {
-                let p = CreateSolidBrush(if noche { 0x3A3634 } else { 0xD0CCC8 });
-                FillRect(dc, &RECT { x0: izq - 1, y0: arr, x1: izq, y1: arr + h as i32 }, p);
-                DeleteObject(p);
+        }
+        if let Some((t, (x, y))) = medida {
+            let (x, y) = (x + p.e(16.0), (y + p.e(16.0)).min(h - a));
+            let a_la_izquierda = x + p.e(150.0) > w;
+            let x = if a_la_izquierda { x - p.e(32.0) } else { x };
+            inicio::letrero(&mut p, &t, (x, y.max(0)), a_la_izquierda, w / 2, noche);
+        }
+        unsafe {
+            let raya = CreateSolidBrush(tema::gdi(c.raya));
+            for x in [izq - 1, izq + w + corre].into_iter().filter(|x| *x >= 0) {
+                FillRect(dc, &RECT { x0: x, y0: arr, x1: x + 1, y1: arr + h }, raya);
             }
-            BitBlt(dc, izq, arr, w as i32, h as i32, l.dc, 0, 0, 0x00CC0020);
+            DeleteObject(raya);
+            GdiFlush();
+            BitBlt(dc, izq, arr, w, h, l.dc, 0, 0, 0x00CC0020);
         }
     }
     fn completa(&mut self) -> Option<(isize, Option<WINDOWPLACEMENT>)> {
@@ -1113,6 +1418,7 @@ pub fn nombre_de(c: Clase) -> &'static str {
         Clase::Nube => t("Nube"),
         Clase::Distancia => t("Distancia"),
         Clase::Area => t("Área"),
+        Clase::Recorrido => t("Recorrido"),
         Clase::Otra => "",
     }
 }
@@ -1128,9 +1434,6 @@ pub fn completa(v: H) {
         match vuelve {
             Some((e, p)) => {
                 SetWindowLongPtrW(v, -16, e);
-                if let Some(m) = con(|a| a.menu) {
-                    SetMenu(v, m);
-                }
                 if let Some(p) = p {
                     SetWindowPlacement(v, &p);
                 }
@@ -1139,8 +1442,7 @@ pub fn completa(v: H) {
             None => {
                 let mut mi = MONITORINFO { tam: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 GetMonitorInfoW(MonitorFromWindow(v, 2), &mut mi);
-                SetMenu(v, null_mut());
-                SetWindowLongPtrW(v, -16, GetWindowLongPtrW(v, -16) & !(0x00CF0000 | 0x00200000));
+                SetWindowLongPtrW(v, -16, GetWindowLongPtrW(v, -16) & !0x00CF0000);
                 SetWindowPos(v, null_mut(), mi.todo.x0, mi.todo.y0, mi.todo.x1 - mi.todo.x0, mi.todo.y1 - mi.todo.y0, 0x24);
             }
         }
