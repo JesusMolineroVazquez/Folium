@@ -109,3 +109,5 @@ faltan los documentos que PDF Arena no enseña.
    un solo hilo) y 0,9 de dibujo; lo siguiente sería empezar a dibujar antes de acabar de leer, que es un cambio grande.
 5. En Android, el chino, japonés o coreano que no viene dentro del documento sale en blanco: las fuentes del teléfono son CFF y
    `sistema.rs` solo sabe usar las TrueType.
+6. Con la máquina muy cargada, una de las páginas corrientes, la `p393`, sale a veces con unos 200 píxeles distintos,
+   un 17 % de las veces. Ya pasaba en la 0.4.1: algo depende del reparto entre hilos. Si `compara.py` lo señala, repetirlo suelto.
