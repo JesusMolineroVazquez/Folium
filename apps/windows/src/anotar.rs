@@ -135,7 +135,7 @@ pub fn alterna_barra(v: H) {
     if tinta::abierta() {
         deja(v);
     } else if con(|a| a.vista.is_some()) == Some(true) {
-        tinta::abre(v);
+        usa(v, Util::Lapiz);
     }
 }
 /// Vuelve a leer y quita la barra.
