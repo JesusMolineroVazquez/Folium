@@ -197,6 +197,7 @@ impl Vista {
         let Some(v) = v else { return false };
         self.trazos.clear();
         self.figura = None;
+        self.hueco = None;
         self.marco = None;
         if let Some(i) = v.first().filter(|i| **i < self.paginas()) {
             if self.visibles().iter().all(|q| q.0 != *i) {
@@ -231,13 +232,15 @@ impl Vista {
                 self.traza(sal, &Trazo { pagina: f.pagina, puntos, estilo: f.estilo.clone(), desde: None });
             }
         }
+        self.pinta_hueco(sal, ven_el);
         if let Some((i, c)) = self.marco {
             let c = self.en_ventana(i, c);
-            self.enmarca(sal, c);
+            // sin tirador si no se puede estirar
+            self.enmarca(sal, c, !self.marco_fijo);
         }
     }
     /// Colorea un cuadro dejando ver lo de debajo.
-    fn tinta(&self, sal: &mut [u32], c: [f64; 4], color: [u32; 3]) {
+    pub(super) fn tinta(&self, sal: &mut [u32], c: [f64; 4], color: [u32; 3]) {
         let gira = if self.noche { 0xFF } else { 0 };
         let (x0, x1) = (c[0].round().clamp(0.0, self.w as f64) as usize, c[2].round().clamp(0.0, self.w as f64) as usize);
         for y in c[1].round().clamp(0.0, self.h as f64) as usize..c[3].round().clamp(0.0, self.h as f64) as usize {
@@ -247,7 +250,7 @@ impl Vista {
             }
         }
     }
-    fn traza(&self, sal: &mut [u32], t: &Trazo) {
+    pub(super) fn traza(&self, sal: &mut [u32], t: &Trazo) {
         let e = self.plano.esquina(t.pagina);
         let m = self.mira(t.pagina).matriz(self.libro.medidas(t.pagina));
         let v: Vec<(f64, f64)> = t
@@ -302,7 +305,7 @@ impl Vista {
     fn tirador(&self) -> f64 {
         (9.0 * self.normal).round()
     }
-    fn enmarca(&self, sal: &mut [u32], c: [f64; 4]) {
+    pub(super) fn enmarca(&self, sal: &mut [u32], c: [f64; 4], tirador: bool) {
         let g = (1.5 * self.normal).round().max(1.0);
         let k = self.tirador() / 2.0;
         let azul = [0x1F, 0x6F, 0xEB];
@@ -313,8 +316,7 @@ impl Vista {
             }
         };
         let [x0, y0, x1, y1] = c;
-        // sin tirador si no se puede estirar
-        let k = if self.marco_fijo { 0.0 } else { k };
+        let k = if tirador { k } else { 0.0 };
         for b in [[x0 - g, y0 - g, x1 + g, y0], [x0 - g, y1, x1 + g, y1 + g], [x0 - g, y0, x0, y1], [x1, y0, x1 + g, y1], [x1 - k, y1 - k, x1 + k, y1 + k]] {
             llena(b);
         }

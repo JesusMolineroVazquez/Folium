@@ -695,6 +695,7 @@ impl App {
         if let Some(w) = &mut self.vista {
             w.deja_trazo();
             w.deja_figura();
+            w.deja_hueco();
         }
     }
     /// Le pone a los controles de Windows los colores de día o los de noche.

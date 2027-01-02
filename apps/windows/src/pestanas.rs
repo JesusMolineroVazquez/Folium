@@ -57,6 +57,7 @@ impl App {
             vista.busca("");
             vista.deja_trazo();
             vista.deja_figura();
+            vista.deja_hueco();
             vista.marco = None;
             vista.descansa(TOPE_QUIETO);
             let g = Guardado { vista, ruta: std::mem::take(&mut self.ruta), clave: std::mem::take(&mut self.clave), fecha: self.fecha, marcas: std::mem::take(&mut self.marcas), con_portada: self.con_portada, avisado };

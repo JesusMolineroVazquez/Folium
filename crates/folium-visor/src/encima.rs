@@ -28,6 +28,28 @@ pub fn endereza(a: Punto, b: Punto, pedido: bool) -> Punto {
     [a[0] + l * c, a[1] + l * s]
 }
 
+/// Lo que mide de ancho una firma a mano si no se dice: unos cinco centímetros.
+pub fn ancho_de_mano(forma: f32) -> f32 {
+    150f32.min(60.0 * forma)
+}
+/// El cuadro más grande de esa forma, ancho entre alto, que cabe en medio de otro.
+pub fn encaja(c: [f32; 4], forma: f32) -> [f32; 4] {
+    let (w, h) = (c[2] - c[0], c[3] - c[1]);
+    let (w2, h2) = if w / forma <= h { (w, w / forma) } else { (h * forma, h) };
+    let (x, y) = (c[0] + (w - w2) / 2.0, c[1] + (h - h2) / 2.0);
+    [x, y, x + w2, y + h2]
+}
+/// El mismo cuadro, con al menos ese ancho y ese alto y sin salirse de una página que mide `hoja`.
+pub fn al_menos(c: [f32; 4], minimo: [f32; 2], hoja: [f32; 2]) -> [f32; 4] {
+    let lado = |a: f32, b: f32, m: f32, l: f32| {
+        let t = (b - a).max(m).min(l);
+        let a = ((a + b - t) / 2.0).clamp(0.0, l - t);
+        (a, a + t)
+    };
+    let ((x0, x1), (y0, y1)) = (lado(c[0], c[2], minimo[0], hoja[0]), lado(c[1], c[3], minimo[1], hoja[1]));
+    [x0, y0, x1, y1]
+}
+
 /// Lo que se puede tocar de una página.
 #[derive(Default)]
 pub struct Encima {
@@ -165,5 +187,20 @@ impl Libro {
         let v = a_salvo(|| con_pila(|| f(&self.doc))).flatten()?;
         self.cambian(&v);
         Some(v)
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    #[test]
+    fn el_hueco_de_una_firma() {
+        // en medio y sin deformarla, sobre a lo ancho o a lo alto
+        assert_eq!(encaja([10.0, 10.0, 110.0, 110.0], 2.0), [10.0, 35.0, 110.0, 85.0]);
+        assert_eq!(encaja([0.0, 0.0, 300.0, 50.0], 2.0), [100.0, 0.0, 200.0, 50.0]);
+        // el que ya vale no se toca; el que se queda en nada crece sin salirse
+        assert_eq!(al_menos([10.0, 20.0, 210.0, 90.0], [60.0, 20.0], [595.0, 842.0]), [10.0, 20.0, 210.0, 90.0]);
+        assert_eq!(al_menos([590.0, 838.0, 595.0, 842.0], [60.0, 20.0], [595.0, 842.0]), [535.0, 822.0, 595.0, 842.0]);
+        assert_eq!(al_menos([0.0, 0.0, 5.0, 5.0], [60.0, 20.0], [30.0, 10.0]), [0.0, 0.0, 30.0, 10.0]);
     }
 }

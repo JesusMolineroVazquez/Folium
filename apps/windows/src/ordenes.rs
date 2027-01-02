@@ -198,9 +198,7 @@ pub fn orden(v: H, id: usize) {
         }
         INSTALAR => instala::pregunta(v),
         POR_DEFECTO => instala::por_defecto(v),
-        NUEVA_MANO => {
-            anotar::nueva_mano(v);
-        }
+        NUEVA_MANO => anotar::nueva_mano(v),
         FIRMAR | VER_FIRMAS => {
             pon_tarea(v, Tarea::Firmar);
             if con(|a| a.tarea) != Some(Tarea::Firmar) {

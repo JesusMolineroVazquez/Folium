@@ -503,7 +503,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             con(|a| a.apunta_a(None));
             return 0;
         }
-        WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Mano | Util::Certificado | Util::Texto)) == Some(true) => {
+        WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Texto)) == Some(true) => {
             // se suelta ya: lo que venga puede sacar otra ventana
             let g = con(|a| std::mem::take(&mut a.anotar.gesto));
             ReleaseCapture();
@@ -539,6 +539,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                 if let (true, Some(v)) = (std::mem::take(&mut a.anotar.gesto) != Gesto::Nada, &mut a.vista) {
                     v.deja_trazo();
                     v.deja_figura();
+                    v.deja_hueco();
                 }
             });
             return 0;

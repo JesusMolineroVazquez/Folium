@@ -10,8 +10,9 @@ use crate::pregunta::{pregunta, pregunta_larga, pregunta_letrero};
 use crate::{campos, certificado, mano, recientes};
 use folium_core::anota::{self, Clase, Escala, Estilo, Punto, CUERPO, LETRA};
 use folium_core::formulario::{Campo, Tipo, Valor};
+use folium_visor::encima::ancho_de_mano;
 use folium_visor::guardar::Pega;
-use folium_visor::vista::Vista;
+use folium_visor::vista::{grosor_de_mano, Vista};
 use std::fs::File;
 use std::path::PathBuf;
 
@@ -33,9 +34,9 @@ pub enum Util {
     Figura(Clase),
     /// Una línea encima de una cota, para decir a qué escala está el plano.
     Escala,
-    /// El siguiente clic pone la firma hecha a mano.
+    /// Se arrastra el recuadro donde va la firma hecha a mano.
     Mano,
-    /// El siguiente clic dice dónde se ve la firma con certificado.
+    /// Y este, el de la firma con certificado.
     Certificado,
 }
 
@@ -48,6 +49,8 @@ pub enum Gesto {
     Borra,
     /// Una figura: dónde se ha apretado.
     Figura { x: i32, y: i32 },
+    /// El recuadro de una firma: dónde se ha apretado.
+    Hueco { x: i32, y: i32 },
     /// Se ha pulsado en algo que se puede mover: dónde, y si ya se está moviendo.
     Coge { pagina: usize, id: u64, caja: [f32; 4], x: i32, y: i32, esquina: bool, va: bool },
     Campo { pagina: usize, id: u32, x: i32, y: i32 },
@@ -70,6 +73,8 @@ pub struct Anotar {
     escala: Option<Escala>,
     /// Lo que se iba a medir cuando hubo que decir la escala.
     luego: Option<Clase>,
+    /// La firma a mano que se va a poner: la guardada, o una hecha solo para ahora.
+    mano: Option<mano::Mano>,
 }
 const TINTAS: [[u8; 3]; 5] = [[0x20, 0x20, 0x20], [0x1F, 0x4F, 0xC8], [0xD0, 0x20, 0x20], [0x12, 0x80, 0x3C], [0xE0, 0x70, 0x00]];
 /// Los colores de cada cosa.
@@ -172,8 +177,7 @@ pub fn pista(u: Util) -> &'static str {
         Util::Figura(Clase::Area) => t("Haz clic en cada esquina. Para acabar, vuelve a la primera o haz doble clic"),
         Util::Figura(_) => t("Arrastra para dibujarla"),
         Util::Escala => t("Dibuja una línea sobre una cota que conozcas"),
-        Util::Mano => t("Haz clic donde quieras poner la firma"),
-        Util::Certificado => t("Haz clic donde quieras que se vea la firma. Esc para dejarlo"),
+        Util::Mano | Util::Certificado => t("Arrastra para marcar el recuadro de la firma"),
         Util::Nota => t("Haz clic donde quieras poner la nota"),
     }
 }
@@ -189,10 +193,12 @@ pub fn usa(v: H, u: Util) {
     if let (Util::Marca(c), Some(true)) = (u, con(|a| a.vista.as_ref().is_some_and(|v| v.seleccion().is_some()))) {
         return marca(v, c);
     }
-    if u == Util::Mano && mano::guardada().is_none() && !nueva_mano(v) {
+    let firma = if u == Util::Mano { mano::cual(v, k()) } else { None };
+    if u == Util::Mano && firma.is_none() {
         return;
     }
     con(|a| {
+        a.anotar.mano = firma;
         a.anotar.util = u;
         a.anotar.elegida = None;
         a.anotar.luego = None;
@@ -200,6 +206,7 @@ pub fn usa(v: H, u: Util) {
             w.marco = None;
             w.deja_trazo();
             w.deja_figura();
+            w.deja_hueco();
         }
         if let Some(s) = tarea_de(u) {
             a.tarea = s;
@@ -330,7 +337,15 @@ pub fn aprieta(x: i32, y: i32) -> bool {
                 v.borra_en(fx, fy);
                 Gesto::Borra
             }
-            Util::Nota | Util::Mano | Util::Certificado | Util::Texto => return true,
+            Util::Nota | Util::Texto => return true,
+            Util::Mano | Util::Certificado => {
+                let r = a.anotar.mano.as_ref().filter(|_| util == Util::Mano).map(|m| (m.trazos.clone(), m.forma, m.estilo()));
+                if !v.empieza_hueco(fx, fy, r) {
+                    a.dice(t("Empieza dentro de una página"));
+                    return true;
+                }
+                Gesto::Hueco { x, y }
+            }
             Util::Figura(_) | Util::Escala => return a.aprieta_figura(x, y),
             // se selecciona como siempre, y al soltar se marca
             Util::Marca(_) => return false,
@@ -372,6 +387,7 @@ pub fn arrastra(x: i32, y: i32) -> bool {
             Gesto::Nada => return false,
             Gesto::Campo { .. } | Gesto::Figura { .. } => return true,
             Gesto::Traza => v.sigue_trazo(x as f64, y as f64),
+            Gesto::Hueco { .. } => v.sigue_hueco(x as f64, y as f64),
             Gesto::Borra => {
                 v.borra_en(x as f64, y as f64);
             }
@@ -426,6 +442,7 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
         Gesto::Borra => {
             con(|a| a.al_dia());
         }
+        Gesto::Hueco { x: x0, y: y0 } => suelta_hueco(v, x, y, (x - x0).abs() + (y - y0).abs()),
         Gesto::Figura { x: x0, y: y0 } => suelta_figura(v, x, y, (x - x0).abs() + (y - y0).abs()),
         Gesto::Coge { pagina, id, va, .. } => {
             let marco = con(|a| a.vista.as_ref().and_then(|v| v.marco)).flatten();
@@ -460,22 +477,6 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
         Gesto::Nada => match util {
             Util::Nota => pon_nota(v, x, y),
             Util::Texto => pon_letrero(v, x, y),
-            Util::Mano => pon_mano(v, x, y),
-            Util::Certificado => {
-                let c = con(|a| {
-                    a.anotar.util = Util::Nada;
-                    a.vista.as_ref().and_then(|v| v.cuadro_en(x as f64, y as f64, 210.0, 64.0))
-                });
-                match c.flatten() {
-                    Some(c) => certificado::firma(v, Some(c), None),
-                    None => {
-                        con(|a| {
-                            a.anotar.util = Util::Certificado;
-                            a.dice(t("Haz clic dentro de una página"));
-                        });
-                    }
-                }
-            }
             _ => return false,
         },
     }
@@ -680,16 +681,39 @@ fn pide_escala(v: H) -> Option<Escala> {
     }
 }
 
-fn pon_mano(v: H, x: i32, y: i32) {
-    let Some(m) = mano::guardada() else { return };
+/// Se ha soltado el recuadro de una firma, a `lejos` píxeles de donde se apretó. Con un clic suelto va ahí, del tamaño de siempre.
+fn suelta_hueco(v: H, x: i32, y: i32, lejos: i32) {
+    let sitio = con(|a| {
+        let tope = (4.0 * a.normal * 0.75) as i32;
+        let (w, h) = match &a.anotar.mano {
+            Some(m) if a.anotar.util == Util::Mano => (ancho_de_mano(m.forma), ancho_de_mano(m.forma) / m.forma),
+            _ => (210.0, 64.0),
+        };
+        let v = a.vista.as_mut()?;
+        v.sigue_hueco(x as f64, y as f64);
+        let c = if lejos <= tope { v.cuadro_en(x as f64, y as f64, w, h) } else { v.hueco() };
+        v.deja_hueco();
+        a.repinta();
+        c
+    });
+    let (Some(Some((i, c))), Some(util)) = (sitio, con(|a| a.anotar.util)) else { return };
+    if util == Util::Mano {
+        return pon_mano(v, i, c);
+    }
+    // se ha dejado con Esc sin soltar el botón
+    if util == Util::Certificado {
+        deja(v);
+        certificado::firma(v, Some((i, c)), None);
+    }
+}
+fn pon_mano(v: H, i: usize, c: [f32; 4]) {
     con(|a| {
-        // unos cinco centímetros de ancho
-        let w = 150.0f32.min(60.0 * m.forma);
-        let Some((i, c)) = a.vista.as_ref().and_then(|v| v.cuadro_en(x as f64, y as f64, w, w / m.forma)) else { return };
-        let e = m.estilo();
+        a.anotar.util = Util::Nada;
+        let Some(m) = a.anotar.mano.take() else { return };
+        let mut e = m.estilo();
+        e.grosor = grosor_de_mano(&e, m.forma, c);
         let mut id = None;
         a.mueve(|v| id = v.cambia(|d| anota::firma(d, i, &m.trazos, c, &e)));
-        a.anotar.util = Util::Nada;
         match id {
             Some(id) => {
                 a.elige(i, id);
@@ -700,9 +724,11 @@ fn pon_mano(v: H, x: i32, y: i32) {
     });
     unsafe { SetFocus(v) };
 }
-/// Dibuja la firma a mano y la guarda. Falso si se ha dejado.
-pub fn nueva_mano(v: H) -> bool {
-    mano::dibuja(v, k())
+/// Dibuja otra firma a mano y la guarda en lugar de la que hubiera.
+pub fn nueva_mano(v: H) {
+    if let Some(m) = mano::dibuja(v, k(), false) {
+        con(|a| a.anotar.mano = Some(m));
+    }
 }
 
 // ---- campos ----
