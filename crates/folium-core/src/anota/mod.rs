@@ -17,7 +17,7 @@ mod letrero;
 mod medidas;
 pub use figuras::{figura, lineas, mide, LETRA};
 pub use letrero::{pon_texto, sin_letra, CUERPO};
-pub use medidas::{medida, totales, tramo, Escala};
+pub use medidas::{medida, midiendo, totales, Escala};
 
 pub type Punto = [f32; 2];
 

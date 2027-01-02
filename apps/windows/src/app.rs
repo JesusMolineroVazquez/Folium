@@ -15,9 +15,10 @@ use crate::ui::lienzo::Lienzo;
 use crate::ui::panel::Panel;
 use crate::ui::pintor::{avisa_al_salir, Pintor, CENTRO};
 use crate::ui::{barra, flotante, tema};
+use crate::medir::{self, Medir};
 use crate::{anotar, campos, instala, organiza, pestanas};
 use crate::recientes::{Ajustes, Recientes, Uno};
-use folium_core::anota::Clase;
+use folium_core::anota::{totales, Clase};
 use folium_core::capas::Capa;
 use folium_core::hoja::Formato;
 use folium_core::indice::Destino;
@@ -124,6 +125,7 @@ pub struct App {
     /// Cuántos se están abriendo.
     abriendo: usize,
     pub anotar: Anotar,
+    pub medir: Medir,
     /// La nota que tiene el ratón encima.
     nota: Option<String>,
     /// Las notas del documento, que se leen cuando se pide la lista, y lo que se lleva leído.
@@ -131,6 +133,8 @@ pub struct App {
     filas: Vec<Fila>,
     /// De esas, las que son medidas.
     medidas: Vec<Fila>,
+    /// Lo que suman: lo largo de unas y lo que encierran otras, si hay más de una.
+    totales: Vec<(&'static str, String, usize)>,
     /// Lo que se ha encontrado, para la lista, y cómo iba la búsqueda al mirarlo.
     halladas: (Marcha, Vec<(Vez, [String; 3])>),
     /// Se quiere ver la lista de lo encontrado, en vez de lo que hubiera en el panel.
@@ -322,7 +326,7 @@ pub fn ve_a_ficha(h: Hoja, i: usize) {
             Hoja::Marcadores => a.marcas.get(i).map(|m| m.pagina),
             Hoja::Paginas => Some(i),
             Hoja::Notas | Hoja::Medidas => {
-                if let Some(f) = a.de_la_lista(h).get(i).cloned() {
+                if let Some(f) = a.fila(h, i).cloned() {
                     a.mueve(|v| {
                         if !v.juntas().contains(&f.pagina) {
                             v.salta_a(f.pagina);
@@ -502,10 +506,12 @@ impl App {
             abriendo: 0,
             pellizco: 0.0,
             anotar: Anotar::default(),
+            medir: Medir::default(),
             nota: None,
             notas: None,
             filas: vec![],
             medidas: vec![],
+            totales: vec![],
             halladas: Default::default(),
             lista: false,
             capas: vec![],
@@ -790,7 +796,18 @@ impl App {
             GUARDAR => si(doc(&|v| v.libro.sin_guardar())),
             DESHACER => si(doc(&|v| v.libro.doc().puede_deshacer())),
             REHACER => si(doc(&|v| v.libro.doc().puede_rehacer())),
+            ESCALA => Estado { vale: hay, puesta: self.anotar.util == Util::Escala },
+            IMAN => Estado { vale: hay, puesta: self.ajustes.iman },
             _ => anotar::util_de(id).map_or(si(hay), usa),
+        }
+    }
+    /// Lo que hay que hacer con la herramienta puesta y, midiendo, a qué escala.
+    pub fn pista(&self) -> String {
+        let p = anotar::pista(self.anotar.util);
+        let e = self.vista.as_ref().filter(|_| medir::mide(self.anotar.util) && self.anotar.util != Util::Escala).map(|v| v.libro.escala_dicha(v.pagina()));
+        match e {
+            Some(Some(e)) => format!("{p} · {}", di("Escala {}", &[&e])),
+            _ => p.into(),
         }
     }
     /// Deja la herramienta que se estuviera usando.
@@ -899,7 +916,11 @@ impl App {
     pub fn lee_notas(&mut self) {
         self.filas = self.notas.as_ref().map(|n| n.filas()).unwrap_or_default();
         self.filas.retain(|f| f.clase != Clase::Otra || !f.texto.is_empty());
-        self.medidas = self.filas.iter().filter(|f| matches!(f.clase, Clase::Distancia | Clase::Area)).cloned().collect();
+        self.medidas = self.filas.iter().filter(|f| f.clase.mide()).cloned().collect();
+        let suman = totales(self.medidas.iter().filter_map(|f| Some((f.clase, f.mide.as_ref()?))));
+        let cuantas = |area: bool| self.medidas.iter().filter(|f| (f.clase == Clase::Area) == area).count();
+        let v = [(t("Largo total"), false), (t("Superficie total"), true)].into_iter().zip(suman);
+        self.totales = v.filter_map(|((n, area), s)| Some((n, s?, cuantas(area)))).filter(|t| t.2 > 1).collect();
     }
     fn pon_capa(&mut self, c: &Capa) {
         let mut bien = false;
@@ -919,9 +940,23 @@ impl App {
             &self.filas
         }
     }
+    /// Cuántos renglones van antes: encima de las medidas, los totales.
+    fn encima_de(&self, h: Hoja) -> usize {
+        if h == Hoja::Medidas { self.totales.len() } else { 0 }
+    }
+    /// La que hay en un renglón.
+    fn fila(&self, h: Hoja, i: usize) -> Option<&Fila> {
+        self.de_la_lista(h).get(i.checked_sub(self.encima_de(h))?)
+    }
+    /// Las medidas, una en cada renglón y con sus columnas separadas como las quiere una hoja de cálculo.
+    pub fn medidas_para_copiar(&self) -> String {
+        let una = |f: &Fila| [(f.pagina + 1).to_string(), nombre_de(f.clase).into()].into_iter().chain(f.texto.split('\n').map(String::from)).collect::<Vec<_>>().join("\t");
+        let suma = |s: &(&str, String, usize)| format!("\t{}\t{}", s.0, s.1);
+        self.medidas.iter().map(una).chain(self.totales.iter().map(suma)).collect::<Vec<_>>().join("\n")
+    }
     /// Cuál de las notas de la lista.
     pub fn nota_de_fila(&self, h: Hoja, i: usize) -> Option<(usize, u64, Clase)> {
-        self.de_la_lista(h).get(i).map(|f| (f.pagina, f.id, f.clase))
+        self.fila(h, i).map(|f| (f.pagina, f.id, f.clase))
     }
     /// Lo que hay que escribir en los renglones `r` de una lista, o por qué está vacía.
     pub fn renglones(&self, h: Hoja, r: std::ops::Range<usize>) -> Result<Vec<Renglon>, &'static str> {
@@ -930,23 +965,33 @@ impl App {
         Ok(match h {
             Hoja::Notas | Hoja::Medidas if self.de_la_lista(h).is_empty() => return Err(match h {
                 _ if !self.notas.as_ref().is_some_and(|n| n.fin()) => t("Buscando…"),
-                Hoja::Medidas => t("Aquí salen las distancias y las áreas que midas."),
+                Hoja::Medidas => t("Aquí sale lo que midas, y lo que suma."),
                 _ => t("Aquí salen las notas, los subrayados y todo lo que se ponga encima del documento. Este no tiene nada."),
             }),
             Hoja::Notas | Hoja::Medidas => {
                 let f = self.de_la_lista(h);
                 let de = |f: &Fila| {
-                    let (que, dice) = (nombre_de(f.clase), f.texto.replace('\n', " "));
+                    let que = nombre_de(f.clase);
+                    // de una medida, primero lo que mide, y debajo el perímetro o los tramos
+                    let (dice, mas) = match f.texto.split_once('\n') {
+                        Some((a, b)) if h == Hoja::Medidas && f.clase == Clase::Area => (a.into(), format!("{que} · {}", di("{} de perímetro", &[&b]))),
+                        Some((a, b)) if h == Hoja::Medidas => (a.into(), format!("{que} · {b}")),
+                        _ => (f.texto.replace('\n', " "), que.into()),
+                    };
                     Renglon {
                         cabeza: if h == Hoja::Medidas { dice.clone() } else if f.autor.trim().is_empty() { que.into() } else { format!("{que} · {}", f.autor.trim()) },
                         pie: di("Pág. {}", &[&(f.pagina + 1)]),
-                        dice: ["".into(), if h == Hoja::Medidas { que.into() } else { dice }, "".into()],
+                        dice: ["".into(), if h == Hoja::Medidas { mas } else { dice }, "".into()],
                         color: f.color,
                         elegido: self.anotar.elegida == Some((f.pagina, f.id)),
                         ..Default::default()
                     }
                 };
-                f[r.start.min(f.len())..r.end.min(f.len())].iter().map(de).collect()
+                let n = self.encima_de(h);
+                let suma = |s: &(&str, String, usize)| Renglon { cabeza: s.1.clone(), dice: ["".into(), di("{} de {} medidas", &[&s.0, &s.2]), "".into()], ..Default::default() };
+                let suman = self.totales[..n].iter().skip(r.start).take(r.len()).map(suma);
+                let (desde, hasta) = (r.start.saturating_sub(n).min(f.len()), r.end.saturating_sub(n).min(f.len()));
+                suman.chain(f[desde..hasta].iter().map(de)).collect()
             }
             Hoja::Resultados if self.halladas.1.is_empty() => return Err(if v.cuenta().is_some_and(|c| !c.1.fin) { t("Buscando…") } else { t("Aquí sale cada sitio en el que esté lo que busques.") }),
             Hoja::Resultados => {
@@ -1044,7 +1089,7 @@ impl App {
             (Some(v), Some((x, y))) if !self.coge && self.arrastra.is_none() && self.anotar.gesto == Gesto::Nada => v.nota_en(x as f64, y as f64).map(|n| n.1),
             _ => None,
         };
-        let nota = nota.map(|n| [n.autor.trim(), n.texto.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ").replace('\n', " ")).filter(|t| !t.is_empty());
+        let nota = nota.map(|n| [n.autor.trim(), n.texto.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ").replace('\n', if n.clase.mide() { " · " } else { " " })).filter(|t| !t.is_empty());
         let f = match p {
             Some((x, y)) if self.vista.is_none() && self.abriendo == 0 => self.inicio.en(&self.recientes, self.normal * 0.75, self.hueco().0, x, y),
             _ => None,
@@ -1144,6 +1189,7 @@ impl App {
         self.notas = None;
         self.filas.clear();
         self.medidas.clear();
+        self.totales.clear();
         self.flota = None;
         self.al_hallar = None;
         self.halladas = Default::default();
@@ -1187,7 +1233,7 @@ impl App {
                 self.panel.marca(e);
             }
             if let Some(h) = self.hoja_derecha() {
-                lateral::al_dia(Lado::Derecho, if h == Hoja::Capas { self.capas.len() } else { self.de_la_lista(h).len() }, 0);
+                lateral::al_dia(Lado::Derecho, if h == Hoja::Capas { self.capas.len() } else { self.de_la_lista(h).len() + self.encima_de(h) }, 0);
             }
             // de vez en cuando, por si el ordenador se apaga de golpe
             if v.pagina() != self.apuntado.1 && self.apuntado.0.elapsed() > Duration::from_secs(20) {

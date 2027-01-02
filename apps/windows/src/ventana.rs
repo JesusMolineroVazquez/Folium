@@ -9,7 +9,7 @@ use crate::ui::cinta::{self, Que};
 use crate::ui::lateral::Lado;
 use crate::ui::pintor::avisa_al_salir;
 use crate::ui::{barra, flotante, lateral, panel};
-use crate::{campos, compartir, fotos, imprime, instala, organiza, pestanas, portapapeles};
+use crate::{campos, compartir, fotos, imprime, instala, medir, organiza, pestanas, portapapeles};
 use folium_core::formulario::Tipo;
 use folium_core::indice::Destino;
 use folium_visor::vista::{Ajuste, Vista};
@@ -431,7 +431,10 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_RBUTTONUP => {
-            if con(|a| a.flota.is_some()) != Some(true) {
+            // midiendo punto a punto, es la otra forma de acabar
+            if con(|a| a.por_puntos()) == Some(true) {
+                medir::acaba(v);
+            } else if con(|a| a.flota.is_some()) != Some(true) {
                 menu_de_boton(v, lx, ly);
             }
             return 0;
@@ -524,7 +527,12 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_MOUSELEAVE => {
-            con(|a| a.apunta_a(None));
+            con(|a| {
+                if a.vista.as_mut().is_some_and(|v| v.deja_de_apuntar()) {
+                    a.repinta();
+                }
+                a.apunta_a(None)
+            });
             return 0;
         }
         WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Texto)) == Some(true) => {

@@ -7,12 +7,12 @@ use crate::ordenes::elige_de;
 use crate::ui::catalogo::Tarea;
 use crate::ui::cinta;
 use crate::pregunta::{pregunta, pregunta_larga, pregunta_letrero};
-use crate::{campos, certificado, mano, recientes};
-use folium_core::anota::{self, Clase, Escala, Estilo, Punto, CUERPO, LETRA};
+use crate::{campos, certificado, mano, medir, recientes};
+use folium_core::anota::{self, Clase, Estilo, Punto, CUERPO};
 use folium_core::formulario::{Campo, Tipo, Valor};
 use folium_visor::encima::ancho_de_mano;
 use folium_visor::guardar::Pega;
-use folium_visor::vista::{grosor_de_mano, Vista};
+use folium_visor::vista::{grosor_de_mano, puntas, Vista};
 use std::fs::File;
 use std::path::PathBuf;
 
@@ -47,8 +47,12 @@ pub enum Gesto {
     Nada,
     Traza,
     Borra,
-    /// Una figura: dónde se ha apretado.
-    Figura { x: i32, y: i32 },
+    /// Una figura: dónde se ha apretado, y si es lo primero que se hace con ella.
+    Figura { x: i32, y: i32, primera: bool },
+    /// Un punto de una ya puesta.
+    Punta { x: i32, y: i32 },
+    /// Se ha ido a medir en una página sin escala.
+    SinEscala { pagina: usize, x: i32, y: i32 },
     /// El recuadro de una firma: dónde se ha apretado.
     Hueco { x: i32, y: i32 },
     /// Se ha pulsado en algo que se puede mover: dónde, y si ya se está moviendo.
@@ -69,10 +73,6 @@ pub struct Anotar {
     /// las medidas.
     pub color: [usize; 4],
     pub grueso: [usize; 4],
-    /// La escala de lo que se está midiendo.
-    escala: Option<Escala>,
-    /// Lo que se iba a medir cuando hubo que decir la escala.
-    luego: Option<Clase>,
     /// La firma a mano que se va a poner: la guardada, o una hecha solo para ahora.
     mano: Option<mano::Mano>,
 }
@@ -81,8 +81,6 @@ const TINTAS: [[u8; 3]; 5] = [[0x20, 0x20, 0x20], [0x1F, 0x4F, 0xC8], [0xD0, 0x2
 pub const COLORES: [[[u8; 3]; 5]; 4] = [TINTAS, [[0xFF, 0xE0, 0x3D], [0x9B, 0xE8, 0x7A], [0x8F, 0xD3, 0xFF], [0xFF, 0xA8, 0xD2], [0xFF, 0xBE, 0x66]], TINTAS, TINTAS];
 /// Lo que mide la línea, o la letra en un folio.
 pub const GRUESOS: [[f32; 3]; 4] = [[1.2, 2.4, 5.0], [8.0, 14.0, 22.0], [CUERPO * 0.75, CUERPO, CUERPO * 1.5], [1.2, 2.4, 5.0]];
-/// La letra de una medida, en la pantalla y sin escalar.
-const LETRA_MEDIDA: [f64; 3] = [11.0, 14.0, 20.0];
 
 impl Anotar {
     pub fn estilo(&self, cual: usize) -> Estilo {
@@ -150,8 +148,8 @@ pub fn util_de(id: usize) -> Option<Util> {
         RECUADRO => Util::Figura(Clase::Recuadro),
         NUBE => Util::Figura(Clase::Nube),
         DISTANCIA => Util::Figura(Clase::Distancia),
+        RECORRIDO => Util::Figura(Clase::Recorrido),
         AREA => Util::Figura(Clase::Area),
-        ESCALA => Util::Escala,
         FIRMA_MANO => Util::Mano,
         _ => return None,
     })
@@ -160,7 +158,7 @@ pub fn util_de(id: usize) -> Option<Util> {
 fn tarea_de(u: Util) -> Option<Tarea> {
     match u {
         Util::Nada => None,
-        Util::Figura(Clase::Distancia | Clase::Area) | Util::Escala => Some(Tarea::Medir),
+        u if medir::mide(u) => Some(Tarea::Medir),
         Util::Mano | Util::Certificado => Some(Tarea::Firmar),
         _ => Some(Tarea::Anotar),
     }
@@ -173,8 +171,9 @@ pub fn pista(u: Util) -> &'static str {
         Util::Lapiz | Util::Rotulador => t("Dibuja en la página"),
         Util::Goma => t("Pasa por encima de lo que quieras borrar"),
         Util::Texto => t("Haz clic donde quieras escribir"),
-        Util::Figura(Clase::Distancia) => t("Arrastra de un punto a otro"),
-        Util::Figura(Clase::Area) => t("Haz clic en cada esquina. Para acabar, vuelve a la primera o haz doble clic"),
+        Util::Figura(Clase::Distancia) => t("Haz clic en un punto y en otro, o arrastra"),
+        Util::Figura(Clase::Area) => t("Haz clic en cada esquina y vuelve a la primera, o arrastra para medir un rectángulo"),
+        Util::Figura(Clase::Recorrido) => t("Haz clic en cada punto. Para acabar, Intro o doble clic"),
         Util::Figura(_) => t("Arrastra para dibujarla"),
         Util::Escala => t("Dibuja una línea sobre una cota que conozcas"),
         Util::Mano | Util::Certificado => t("Arrastra para marcar el recuadro de la firma"),
@@ -201,7 +200,7 @@ pub fn usa(v: H, u: Util) {
         a.anotar.mano = firma;
         a.anotar.util = u;
         a.anotar.elegida = None;
-        a.anotar.luego = None;
+        a.deja_de_medir();
         if let Some(w) = &mut a.vista {
             w.marco = None;
             w.deja_trazo();
@@ -266,6 +265,10 @@ pub fn marca(v: H, clase: Clase) {
 }
 pub fn deshace(v: H, atras: bool) {
     campos::acaba(true);
+    // a medio medir, lo último es el último punto
+    if atras && medir::quita_punto() {
+        return;
+    }
     if atras || se_puede(v) {
         con(|a| {
             a.anotar.elegida = None;
@@ -306,7 +309,7 @@ pub fn abre_nota(v: H, i: usize, id: u64) {
         return cambia_letrero(v, i, id, &n.texto);
     }
     // lo que dice una medida sale de lo que mide
-    if matches!(n.clase, Clase::Distancia | Clase::Area) {
+    if n.clase.mide() {
         return con(|a| a.dice(&n.texto.replace('\n', " · "))).unwrap_or_default();
     }
     let titulo = if n.autor.trim().is_empty() { t("Nota").to_string() } else { di("Nota de {}", &[&n.autor.trim()]) };
@@ -350,6 +353,11 @@ pub fn aprieta(x: i32, y: i32) -> bool {
             // se selecciona como siempre, y al soltar se marca
             Util::Marca(_) => return false,
             Util::Nada => {
+                if a.aprieta_punta(x, y) {
+                    a.repinta();
+                    return true;
+                }
+                let Some(v) = &mut a.vista else { return false };
                 if let (Some(esquina), Some((i, id)), Some((_, caja))) = (v.marco_en(fx, fy), a.anotar.elegida, v.marco) {
                     Gesto::Coge { pagina: i, id, caja, x, y, esquina, va: false }
                 } else {
@@ -376,16 +384,15 @@ pub fn aprieta(x: i32, y: i32) -> bool {
 pub fn arrastra(x: i32, y: i32) -> bool {
     con(|a| {
         let tope = 4.0 * a.normal * 0.75;
-        let Some(v) = &mut a.vista else { return false };
         // una figura sigue al ratón aunque no se esté apretando
-        if v.figura().is_some() {
-            v.sigue_figura(x as f64, y as f64, unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
-            a.repinta();
+        if a.lleva_figura(x, y) {
             return true;
         }
+        a.apunta_medida(x, y);
+        let Some(v) = &mut a.vista else { return false };
         match &mut a.anotar.gesto {
             Gesto::Nada => return false,
-            Gesto::Campo { .. } | Gesto::Figura { .. } => return true,
+            Gesto::Campo { .. } | Gesto::Figura { .. } | Gesto::Punta { .. } | Gesto::SinEscala { .. } => return true,
             Gesto::Traza => v.sigue_trazo(x as f64, y as f64),
             Gesto::Hueco { .. } => v.sigue_hueco(x as f64, y as f64),
             Gesto::Borra => {
@@ -396,6 +403,7 @@ pub fn arrastra(x: i32, y: i32) -> bool {
                     return true;
                 }
                 *va = true;
+                v.puntas = None;
                 v.marco = Some((*pagina, movida(v, *pagina, *caja, ((x - *x0) as f64, (y - *y0) as f64), *esquina)));
             }
         }
@@ -443,7 +451,9 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
             con(|a| a.al_dia());
         }
         Gesto::Hueco { x: x0, y: y0 } => suelta_hueco(v, x, y, (x - x0).abs() + (y - y0).abs()),
-        Gesto::Figura { x: x0, y: y0 } => suelta_figura(v, x, y, (x - x0).abs() + (y - y0).abs()),
+        Gesto::Figura { x: x0, y: y0, .. } => medir::suelta(v, x, y, (x - x0).abs() + (y - y0).abs()),
+        Gesto::Punta { x: x0, y: y0 } => medir::suelta_punta(v, (x - x0).abs() + (y - y0).abs()),
+        Gesto::SinEscala { pagina, x, y } => medir::sin_escala(v, pagina, x, y),
         Gesto::Coge { pagina, id, va, .. } => {
             let marco = con(|a| a.vista.as_ref().and_then(|v| v.marco)).flatten();
             if let (true, Some((_, caja))) = (va, marco) {
@@ -498,7 +508,7 @@ fn pon_nota(v: H, x: i32, y: i32) {
     });
 }
 
-// ---- escribir, dibujar figuras y medir ----
+// ---- escribir ----
 
 /// Los últimos textos que se han escrito, para volver a ponerlos.
 const TEXTOS: &str = "textos.txt";
@@ -570,114 +580,6 @@ fn cambia_letrero(v: H, i: usize, id: u64, dice: &str) {
                 a.dice(t("Este texto no se puede cambiar"));
             }
         });
-    }
-}
-
-impl App {
-    /// Empieza una figura, o sigue con la que se dejó a medias al soltar sin arrastrar.
-    fn aprieta_figura(&mut self, x: i32, y: i32) -> bool {
-        let (fx, fy) = (x as f64, y as f64);
-        let (px, mut e) = (self.normal * 0.75, self.anotar.estilo(3));
-        let Some(v) = &mut self.vista else { return false };
-        if v.figura().is_some() {
-            v.sigue_figura(fx, fy, unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
-        } else {
-            let mut clase = match self.anotar.util {
-                Util::Figura(c) => c,
-                _ => Clase::Distancia,
-            };
-            let mide = matches!(clase, Clase::Distancia | Clase::Area);
-            if mide {
-                let Some((i, c)) = v.cuadro_en(fx, fy, 0.01, 0.01) else { return true };
-                self.anotar.escala = v.libro.escala_en(i, [c[0], c[1]]).filter(|_| self.anotar.util != Util::Escala);
-                if self.anotar.escala.is_none() && clase == Clase::Area {
-                    self.anotar.util = Util::Escala;
-                    self.anotar.luego = Some(Clase::Area);
-                    clase = Clase::Distancia;
-                    self.dice(t("Falta la escala: dibuja antes una línea sobre una cota que conozcas"));
-                }
-                let Some(v) = &self.vista else { return false };
-                // que lo que dice se lea bien a como se está viendo
-                e.grosor = (LETRA_MEDIDA[self.anotar.grueso[3]] * px / v.escala() / LETRA as f64) as f32;
-            }
-            let Some(v) = &mut self.vista else { return false };
-            if !v.empieza_figura(fx, fy, clase, &e) {
-                return true;
-            }
-        }
-        self.anotar.gesto = Gesto::Figura { x, y };
-        self.repinta();
-        true
-    }
-    /// Lo que va midiendo lo que se está haciendo, y dónde decirlo.
-    pub fn medida(&self) -> Option<(String, (i32, i32))> {
-        let v = self.vista.as_ref()?;
-        let (i, clase, p) = v.figura()?;
-        let t = anota::medida(v.libro.doc(), i, clase, p, self.anotar.escala.as_ref()?)?;
-        let u = p.last()?;
-        let c = v.en_ventana(i, [u[0], u[1], u[0], u[1]]);
-        Some((t.replace('\n', " · "), (c[0] as i32, c[1] as i32)))
-    }
-}
-/// Se ha soltado el botón haciendo una figura, a `lejos` píxeles de donde se apretó.
-fn suelta_figura(v: H, x: i32, y: i32, lejos: i32) {
-    let acaba = con(|a| {
-        let tope = (4.0 * a.normal * 0.75) as i32;
-        let Some(w) = &mut a.vista else { return false };
-        w.sigue_figura(x as f64, y as f64, unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
-        let sigue = match w.figura() {
-            Some((_, Clase::Area, _)) => w.fija_punto(),
-            // se ha hecho clic en vez de arrastrar: el otro punto lo dirá otro clic
-            Some((_, _, p)) => lejos <= tope && en_el_sitio(w, p),
-            None => return false,
-        };
-        a.repinta();
-        !sigue
-    }) == Some(true);
-    if !acaba {
-        return;
-    }
-    let (mide, escala) = con(|a| (a.vista.as_ref().and_then(|v| v.figura()).is_some_and(|f| matches!(f.1, Clase::Distancia | Clase::Area)), a.anotar.escala.clone())).unwrap_or_default();
-    let escala = if mide && escala.is_none() {
-        let Some(e) = pide_escala(v) else {
-            con(|a| a.mueve(|v| v.deja_figura()));
-            return;
-        };
-        Some(e)
-    } else {
-        escala.filter(|_| mide)
-    };
-    con(|a| {
-        let mut id = None;
-        a.mueve(|v| id = v.pon_figura(escala.as_ref()));
-        if id.is_none() {
-            a.dice(t("Aquí no se puede dibujar"));
-        }
-    });
-}
-/// ¿Sigue la figura donde empezó?
-fn en_el_sitio(v: &Vista, p: &[Punto]) -> bool {
-    let (a, b) = (p[0], p[p.len() - 1]);
-    (a[0] - b[0]).hypot(a[1] - b[1]) as f64 * v.escala() <= 6.0 * v.normal
-}
-/// Pregunta lo que mide de verdad la línea que se acaba de hacer, y se queda con la escala.
-fn pide_escala(v: H) -> Option<Escala> {
-    let (l, i, a, b) = con(|x| {
-        let w = x.vista.as_ref()?;
-        let f = w.figura()?;
-        Some((w.libro.clone(), f.0, f.2[0], f.2[1]))
-    }).flatten()?;
-    let mut ini = String::new();
-    loop {
-        ini = pregunta(v, t("Escala del plano"), t("¿Cuánto mide esta línea de verdad? 5,20 m, 340 cm, o 1:100"), &ini, false, false, k())?;
-        if let Some(e) = l.pon_escala(i, [a, b], &ini, crate::idioma::coma()) {
-            con(|a| {
-                a.anotar.util = Util::Figura(a.anotar.luego.take().unwrap_or(Clase::Distancia));
-                a.dice(t("Escala puesta. Ya puedes medir en esta página"));
-            });
-            return Some(e);
-        }
-        avisa(v, t("No se entiende esa medida. Escribe, por ejemplo, 5,20 m, 340 cm o 1:100."), 0x30);
     }
 }
 
@@ -903,11 +805,12 @@ impl App {
         self.elige(i, id);
     }
     /// Le pone el marco a una anotación.
-    fn elige(&mut self, i: usize, id: u64) {
+    pub fn elige(&mut self, i: usize, id: u64) {
         let Some(v) = &mut self.vista else { return };
         let n = v.nota(i, id).filter(|n| !n.fija && se_coge(n.clase) && n.clase != Clase::Nota);
         // una medida más grande mediría otra cosa
-        v.marco_fijo = n.as_ref().is_some_and(|n| matches!(n.clase, Clase::Distancia | Clase::Area));
+        v.marco_fijo = n.as_ref().is_some_and(|n| n.clase.mide());
+        v.puntas = n.as_ref().map(|n| (i, puntas(n))).filter(|p| !p.1.is_empty());
         v.marco = n.as_ref().map(|n| (i, n.caja));
         self.anotar.elegida = n.map(|_| (i, id));
         self.repinta();

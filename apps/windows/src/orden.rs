@@ -92,6 +92,10 @@ pub const NUBE: usize = 717;
 pub const DISTANCIA: usize = 718;
 pub const AREA: usize = 719;
 pub const ESCALA: usize = 722;
+pub const RECORRIDO: usize = 723;
+/// Que las medidas se enganchen al plano, o no.
+pub const IMAN: usize = 724;
+pub const COPIA_MEDIDAS: usize = 725;
 
 // con las páginas sueltas encima de la mesa
 pub const PAG_TODAS: usize = 800;

@@ -138,8 +138,10 @@ pub const ORDENES: &[Orden] = {
         // ---- medir ----
         o(DISTANCIA, "Medir una distancia", "Distancia", I::Medir, Barra(Medir, 0), k(C | M, b'M'), "longitud metros largo regla"),
         o(AREA, "Medir un área", "Área", I::Area, Barra(Medir, 0), None, "superficie metros cuadrados"),
+        o(RECORRIDO, "Medir un recorrido", "Recorrido", I::Recorrido, Barra(Medir, 0), None, "longitud tramos suma perímetro"),
         o(ESCALA, "Escala del plano", "Escala", I::Escala, Barra(Medir, 1), None, "cota"),
         o(CAPAS, "Capas", "", I::Capas, Barra(Medir, 1), Some((0, F1 + 7)), "ocultar muebles cotas plano"),
+        o(IMAN, "Enganchar las medidas al plano", "Imán", I::Iman, Barra(Medir, 1), None, "esquinas líneas ajustar"),
         o(MEDIDAS, "Ver medidas", "", I::Indice, Barra(Medir, 1), None, "lista áreas distancias"),
         // ---- páginas ----
         o(PAG_TODAS, "Elegir todas las páginas", "Elegir todas", I::Listo, Barra(Paginas, 0), None, "seleccionar"),

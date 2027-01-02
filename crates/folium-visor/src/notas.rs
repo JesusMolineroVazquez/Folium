@@ -1,6 +1,6 @@
 //! La lista de notas, subrayados y demás cosas puestas en el documento, para ir de una a otra.
 use crate::libro::{a_salvo, Libro};
-use folium_core::anota::{anotaciones, Clase};
+use folium_core::anota::{anotaciones, Clase, Escala};
 use folium_core::hoja::con_pila;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +18,8 @@ pub struct Fila {
     pub autor: String,
     pub color: Option<[u8; 3]>,
     pub caja: [f32; 4],
+    /// Si es una medida, cuánto es y a qué escala.
+    pub mide: Option<(f64, Escala)>,
 }
 /// Lo que se lee de cada una, en letras.
 const LARGO: usize = 300;
@@ -36,7 +38,7 @@ impl Libro {
                 if dice.is_empty() && !a.trozos.is_empty() {
                     dice = texto.get_or_insert_with(|| self.texto_de_paso(i)).bajo(&a.trozos);
                 }
-                Fila { pagina: i, id: a.id, clase: a.clase, texto: dice.chars().take(LARGO).collect(), autor: a.autor, color: a.color, caja: a.caja }
+                Fila { pagina: i, id: a.id, clase: a.clase, texto: dice.chars().take(LARGO).collect(), autor: a.autor, color: a.color, caja: a.caja, mide: a.mide }
             })
             .collect();
         v.sort_by(|a, b| (a.caja[1], a.caja[0]).partial_cmp(&(b.caja[1], b.caja[0])).unwrap_or(std::cmp::Ordering::Equal));

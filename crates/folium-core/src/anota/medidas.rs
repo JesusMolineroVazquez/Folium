@@ -149,10 +149,19 @@ pub fn totales<'a>(v: impl Iterator<Item = (Clase, &'a (f64, Escala))> + Clone) 
         Some(e.escribe(s, area))
     })
 }
-/// Lo que hay entre dos puntos de la página, escrito.
-pub fn tramo(doc: &Doc, pagina: usize, a: Punto, b: Punto, e: &Escala) -> Option<String> {
+/// Lo que se va diciendo mientras se mide: el tramo que se lleva y lo que va sumando o encerrando. De un `cuadro`, sus dos lados.
+pub fn midiendo(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], cuadro: bool, e: &Escala) -> Option<String> {
     let s = sobre(doc, pagina)?;
-    Some(medidas(&[s.punto(a), s.punto(b)], Clase::Distancia, e).remove(0))
+    let v: Vec<(f64, f64)> = p.iter().map(|p| s.punto(*p)).collect();
+    let n = v.len();
+    let largo = |i: usize| e.escribe(valores(&v[i..i + 2], Clase::Distancia, e).0, false);
+    Some(match clase {
+        _ if n < 2 => return None,
+        Clase::Area if cuadro && n == 4 => format!("{} × {} · {}", largo(0), largo(1), medidas(&v, clase, e)[0]),
+        Clase::Area if n > 2 => format!("{} · {}", largo(n - 2), medidas(&v, clase, e)[0]),
+        Clase::Recorrido if n > 2 => format!("+ {} = {}", largo(n - 2), medidas(&v, clase, e)[0]),
+        _ => largo(n - 2),
+    })
 }
 /// Lo mismo, para decirlo mientras se está midiendo. Nada si aún faltan puntos.
 pub fn medida(doc: &Doc, pagina: usize, clase: Clase, p: &[Punto], e: &Escala) -> Option<String> {

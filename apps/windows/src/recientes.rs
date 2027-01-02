@@ -101,6 +101,10 @@ pub struct Ajustes {
     /// Lo que miden de ancho los paneles, sin escalar: el de la izquierda, la tira de páginas que va en su sitio fuera de leer, y el de la
     /// derecha.
     pub anchos: [f64; 3],
+    /// Lo que se mide se engancha a las esquinas y a las líneas del plano.
+    pub iman: bool,
+    /// La última escala que se ha dicho.
+    pub escala: Option<String>,
 }
 impl Ajustes {
     pub fn lee() -> Ajustes {
@@ -108,13 +112,14 @@ impl Ajustes {
         let si = |n: &str, d: bool| t.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('=')).map_or(d, |v| v.trim() == "1");
         let hoja = t.lines().find_map(|l| l.strip_prefix("panel=")?.trim().parse().ok()).filter(|h| *h < 3).unwrap_or(0);
         let ancho = |i: usize| t.lines().find_map(|l| l.strip_prefix("anchos=")?.split(' ').nth(i)?.trim().parse().ok()).filter(|a| (MINIMOS[i]..5000.0).contains(a)).unwrap_or(ANCHOS[i]);
-        Ajustes { anchos: [0, 1, 2].map(ancho), noche: si("noche", false), indice: si("indice", true), hoja, derecha: si("derecha", true), de_una: si("de_una", false), doble: si("doble", false), portada: si("portada", false) }
+        let escala = t.lines().find_map(|l| l.strip_prefix("escala=")).map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+        Ajustes { escala, iman: si("iman", true), anchos: [0, 1, 2].map(ancho), noche: si("noche", false), indice: si("indice", true), hoja, derecha: si("derecha", true), de_una: si("de_una", false), doble: si("doble", false), portada: si("portada", false) }
     }
     pub fn guarda(&self) {
         escribe("ajustes.txt", &format!(
-            "noche={}\nindice={}\npanel={}\nderecha={}\nde_una={}\ndoble={}\nportada={}\nanchos={:.0} {:.0} {:.0}\n",
+            "noche={}\nindice={}\npanel={}\nderecha={}\nde_una={}\ndoble={}\nportada={}\nanchos={:.0} {:.0} {:.0}\niman={}\nescala={}\n",
             self.noche as u8, self.indice as u8, self.hoja, self.derecha as u8, self.de_una as u8, self.doble as u8, self.portada as u8,
-            self.anchos[0], self.anchos[1], self.anchos[2]
+            self.anchos[0], self.anchos[1], self.anchos[2], self.iman as u8, self.escala.as_deref().unwrap_or("")
         ));
     }
 }

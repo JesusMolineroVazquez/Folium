@@ -7,7 +7,7 @@ use crate::orden::*;
 use crate::ui::catalogo::{self, Tarea};
 use crate::ui::lateral::Hoja;
 use crate::ui::{barra, buscador};
-use crate::{certificado, compartir, instala, organiza, pestanas};
+use crate::{certificado, compartir, instala, medir, organiza, pestanas};
 use crate::imprime;
 use crate::pregunta::pregunta;
 use crate::portapapeles;
@@ -78,15 +78,18 @@ pub fn menu_de_boton(v: H, x: i32, y: i32) {
 fn menu_de_nota(v: H, en: H, (x, y): (i32, i32), pagina: usize, id: u64, clase: Clase, vacia: bool) {
     let abre = match clase {
         Clase::Letrero => Some(t("&Cambiar el texto…")),
-        Clase::Distancia | Clase::Area | Clase::Otra => None,
+        Clase::Otra => None,
+        c if c.mide() => None,
         Clase::Nota => Some(t("&Abrir la nota…")),
         _ if vacia => Some(t("&Añadir un comentario…")),
         _ => Some(t("&Abrir la nota…")),
     };
-    let que: Vec<_> = abre.map(|t| (ABRE_NOTA, t, false)).into_iter().chain([(QUITA_NOTA, t("&Quitar"), false)]).collect();
+    let lista = (en != v && clase.mide()).then(|| (COPIA_MEDIDAS, t("&Copiar la lista"), false));
+    let que: Vec<_> = abre.map(|t| (ABRE_NOTA, t, false)).into_iter().chain([(QUITA_NOTA, t("&Quitar"), false)]).chain(lista).collect();
     match elige_de(en, x, y, &que) {
         ABRE_NOTA => anotar::abre_nota(v, pagina, id),
         QUITA_NOTA => anotar::quita(v, pagina, id),
+        COPIA_MEDIDAS => orden(v, COPIA_MEDIDAS),
         _ => {}
     }
 }
@@ -99,6 +102,8 @@ pub fn menu_de_fila(v: H, hijo: H, x: i32, y: i32, h: Hoja, i: usize) {
     });
     if let Some(Some((pagina, id, clase, vacia))) = n {
         menu_de_nota(v, hijo, (x, y), pagina, id, clase, vacia);
+    } else if h == Hoja::Medidas && elige_de(hijo, x, y, &[(COPIA_MEDIDAS, t("&Copiar la lista"), false)]) != 0 {
+        orden(v, COPIA_MEDIDAS);
     }
 }
 
@@ -111,12 +116,12 @@ pub fn menu_de_marca(v: H, hijo: H, x: i32, y: i32, i: usize) {
     }
 }
 
-/// Saca un menú, con una señal en lo que esté puesto, y dice qué se ha elegido; cero, nada.
+/// Saca un menú, con una señal en lo que esté puesto, y dice qué se ha elegido; cero, nada. Lo que lleve un cero solo se lee.
 pub fn elige_de<T: AsRef<str>>(v: H, x: i32, y: i32, que: &[(usize, T, bool)]) -> usize {
     unsafe {
         let m = CreatePopupMenu();
         for (id, t, puesta) in que {
-            AppendMenuW(m, if *puesta { 8 } else { 0 }, *id, ancho(t.as_ref()).as_ptr());
+            AppendMenuW(m, if *id == 0 { 3 } else if *puesta { 8 } else { 0 }, *id, ancho(t.as_ref()).as_ptr());
         }
         let mut p = POINT { x, y };
         ClientToScreen(v, &mut p);
@@ -199,6 +204,24 @@ pub fn orden(v: H, id: usize) {
         INSTALAR => instala::pregunta(v),
         POR_DEFECTO => instala::por_defecto(v),
         NUEVA_MANO => anotar::nueva_mano(v),
+        ESCALA => {
+            if organiza::sale(v) {
+                let mut p = POINT::default();
+                unsafe {
+                    GetCursorPos(&mut p);
+                    ScreenToClient(v, &mut p);
+                }
+                let (izq, arr) = con(|a| (a.izq(), a.arr())).unwrap_or_default();
+                medir::cambia_escala(v, p.x - izq, (p.y - arr).max(0));
+            }
+        }
+        IMAN => medir::iman(),
+        COPIA_MEDIDAS => {
+            if let Some(t) = con(|a| a.medidas_para_copiar()).filter(|t| !t.is_empty()) {
+                portapapeles::pon(v, &t);
+                con(|a| a.dice(crate::idioma::t("Medidas copiadas. Puedes pegarlas en una hoja de cálculo")));
+            }
+        }
         FIRMAR | VER_FIRMAS => {
             pon_tarea(v, Tarea::Firmar);
             if con(|a| a.tarea) != Some(Tarea::Firmar) {
@@ -379,7 +402,9 @@ pub fn tecla(v: H, k: usize) -> bool {
         (true, VK_NUMPAD5) => DOBLE,
         (_, VK_HOME) => PRIMERA,
         (_, VK_END) => ULTIMA,
+        (false, VK_BACK) if medir::quita_punto() => return true,
         (false, VK_BACK) => ATRAS,
+        (false, VK_RETURN) if medir::acaba(v) => return true,
         (false, VK_ESCAPE) => {
             if con(|a| a.vista.as_ref().is_some_and(|v| v.figura().is_some())) == Some(true) {
                 con(|a| a.mueve(|v| v.deja_figura()));

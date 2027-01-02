@@ -6,7 +6,10 @@ use crate::margenes::{Caja, Recortes};
 use crate::mira::Mira;
 use crate::plano::{Plano, Reparto, HUECO};
 use crate::taller::Taller;
+use folium_core::anota::Punto;
+use folium_core::enganche::Enganche;
 use folium_core::indice::Entrada;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod encima;
@@ -15,6 +18,7 @@ mod hueco;
 mod letras;
 mod pinta;
 mod saltos;
+pub use figuras::puntas;
 pub use hueco::{grosor_de_mano, Rubrica};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -76,12 +80,19 @@ pub struct Vista {
     adelante: Vec<(usize, f64)>,
     trazos: Vec<encima::Trazo>,
     dibujo: Option<encima::Dibujo>,
-    figura: Option<encima::Figura>,
+    figura: Option<figuras::Figura>,
+    /// Lo que se va a medir se engancha a las esquinas y a las líneas del plano.
+    pub iman: bool,
+    /// A qué se engancharía el primer punto, y la página que se está leyendo para saberlo.
+    apuntado: Option<(usize, Punto, Enganche)>,
+    leyendo: Arc<AtomicUsize>,
     hueco: Option<hueco::Hueco>,
     /// Lo elegido para moverlo: en qué página y qué ocupa.
     pub marco: Option<(usize, [f32; 4])>,
     /// Se puede mover, pero no cambiar de tamaño.
     pub marco_fijo: bool,
+    /// Los puntos que se le pueden mover a lo que tiene el marco.
+    pub puntas: Option<(usize, Vec<Punto>)>,
     /// Si se señalan los campos que se pueden rellenar.
     pub campos: bool,
 }
@@ -115,7 +126,7 @@ impl Vista {
         let a = avisa.clone();
         let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || a()));
         let lector = Lector::nuevo(libro.clone(), avisa.clone());
-        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false, trazos: vec![], dibujo: None, figura: None, hueco: None, marco: None, marco_fijo: false, campos: true }
+        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false, trazos: vec![], dibujo: None, figura: None, iman: true, apuntado: None, leyendo: Arc::new(AtomicUsize::new(usize::MAX)), puntas: None, hueco: None, marco: None, marco_fijo: false, campos: true }
     }
 
     /// Deja de verse, o se vuelve a ver: mientras no se vea no dibuja nada, y solo puede guardar `tope` bytes de lo dibujado.

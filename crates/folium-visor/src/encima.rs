@@ -131,7 +131,19 @@ impl Libro {
             e.coma = coma;
         }
         self.escalas.lock().unwrap().insert(i, e.clone());
+        *self.dicha.lock().unwrap() = None;
         Some(e)
+    }
+    /// A cuánto está una página, para decirlo: «1:100». Nada si no se sabe.
+    pub fn escala_dicha(&self, i: usize) -> Option<String> {
+        let version = self.version(i);
+        if let Some(d) = self.dicha.lock().unwrap().as_ref().filter(|d| (d.0, d.1) == (i, version)) {
+            return d.2.clone();
+        }
+        let e = self.escalas.lock().unwrap().get(&i).cloned();
+        let t = a_salvo(|| e.or_else(|| Escala::de_pagina(&self.doc, i, None)).and_then(|e| e.dice(&self.doc, i))).flatten();
+        *self.dicha.lock().unwrap() = Some((i, version, t.clone()));
+        t
     }
     /// Borra el trazo, lo marcado, lo escrito o la figura que pasa por ese punto de la página.
     pub fn borra(&self, i: usize, p: Punto, holgura: f32) -> bool {
@@ -143,7 +155,7 @@ impl Libro {
         trazo || {
             let e = self.encima(i);
             // las notas y las firmas se quitan una a una, que cuestan más de hacer
-            let fina = |c: Clase| matches!(c, Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area);
+            let fina = |c: Clase| matches!(c, Clase::Flecha | Clase::Recuadro | Clase::Nube) || c.mide();
             let a = e.notas.iter().rev().find(|a| !a.fija && !matches!(a.clase, Clase::Nota | Clase::Firma | Clase::Dibujo | Clase::Otra) && a.toca(p[0], p[1], if fina(a.clase) { holgura } else { 0.0 }));
             a.is_some_and(|a| self.cambia(|d| anota::quita(d, i, a.id)).is_some())
         }

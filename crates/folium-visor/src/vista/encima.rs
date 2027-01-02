@@ -19,13 +19,6 @@ pub(super) struct Dibujo {
     estilo: Estilo,
     version: u32,
 }
-/// La figura que se está haciendo. El último punto es el que se lleva con el ratón.
-pub(super) struct Figura {
-    pub pagina: usize,
-    pub clase: Clase,
-    pub puntos: Vec<Punto>,
-    pub estilo: Estilo,
-}
 fn iguales(a: &Estilo, b: &Estilo) -> bool {
     (a.color, a.rotulador) == (b.color, b.rotulador) && a.grosor == b.grosor
 }
@@ -196,7 +189,7 @@ impl Vista {
         let v = if atras { self.libro.deshace() } else { self.libro.rehace() };
         let Some(v) = v else { return false };
         self.trazos.clear();
-        self.figura = None;
+        self.deja_figura();
         self.hueco = None;
         self.marco = None;
         if let Some(i) = v.first().filter(|i| **i < self.paginas()) {
@@ -227,17 +220,13 @@ impl Vista {
         for t in &self.trazos {
             self.traza(sal, t);
         }
-        if let Some(f) = self.figura.as_ref().filter(|f| ven_el(f.pagina)) {
-            for puntos in anota::lineas(f.clase, &f.puntos, f.estilo.grosor) {
-                self.traza(sal, &Trazo { pagina: f.pagina, puntos, estilo: f.estilo.clone(), desde: None });
-            }
-        }
         self.pinta_hueco(sal, ven_el);
         if let Some((i, c)) = self.marco {
             let c = self.en_ventana(i, c);
             // sin tirador si no se puede estirar
             self.enmarca(sal, c, !self.marco_fijo);
         }
+        self.pinta_figura(sal, ven_el);
     }
     /// Colorea un cuadro dejando ver lo de debajo.
     pub(super) fn tinta(&self, sal: &mut [u32], c: [f64; 4], color: [u32; 3]) {

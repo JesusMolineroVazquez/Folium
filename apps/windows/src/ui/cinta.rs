@@ -603,7 +603,7 @@ pub fn coloca(a: &App, w: i32) {
         tarea: a.tarea,
         hay,
         estados: con_boton.map(|id| (id, a.estado(id))).collect(),
-        pista: organiza::letrero().unwrap_or_else(|| anotar::pista(a.anotar.util).into()),
+        pista: organiza::letrero().unwrap_or_else(|| a.pista()),
         guardar: if organiza::activa() { t("Guardar como…") } else if hay { t("Guardar") } else { t("Abrir un PDF") },
         maximizada: unsafe { IsZoomed(a.v) } != 0,
         activa: con(|b| b.activa).unwrap_or(true),

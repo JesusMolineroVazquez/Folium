@@ -6,8 +6,10 @@ use crate::anotar::{self, Util, COLORES};
 use crate::api::*;
 use crate::app::{self, App};
 use crate::idioma::{di, t};
-use crate::orden::{ACERCAR, ALEJAR, ANCHO, IR, NORMAL, PAGINA};
+use crate::medir;
+use crate::orden::{ACERCAR, ALEJAR, ANCHO, IMAN, IR, NORMAL, PAGINA};
 use crate::ordenes::{elige_de, orden};
+use folium_core::anota::Clase;
 use folium_visor::vista::Ajuste;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,6 +23,10 @@ pub enum Que {
     Color(usize),
     Grueso(usize),
     Listo,
+    Escala,
+    Iman,
+    QuitaPunto,
+    Cierra,
 }
 /// Lo que hay que pintar, y dónde cae cada cosa.
 pub struct Flotante {
@@ -30,6 +36,10 @@ pub struct Flotante {
     util: usize,
     color: usize,
     grueso: usize,
+    /// Midiendo: a qué escala, si hay imán, y cómo se acaba lo que se está haciendo.
+    escala: String,
+    iman: bool,
+    acaba: (&'static str, bool),
     fondos: Vec<RECT>,
     piezas: Vec<(Que, RECT)>,
 }
@@ -55,6 +65,9 @@ pub fn de(a: &App) -> Option<Flotante> {
         util,
         color: a.anotar.color[util],
         grueso: a.anotar.grueso[util],
+        escala: String::new(),
+        iman: a.ajustes.iman,
+        acaba: ("", false),
         fondos: vec![],
         piezas: vec![],
     };
@@ -77,13 +90,24 @@ pub fn de(a: &App) -> Option<Flotante> {
         let (zoom, pagina) = (mide("1000 %", e(13.0), 400) + e(6.0), mide(&f.pagina, e(13.0), 400) + e(22.0));
         pon(&mut f, h - e(ALTO + 16.0), vec![(Some(Que::Menos), e(BOTON)), (Some(Que::Zoom), zoom), (Some(Que::Mas), e(BOTON)), (None, 1), (Some(Que::Pagina), pagina)]);
     }
-    if con_tinta(a.anotar.util) {
+    let letra = |t: &str| mide(t, e(13.5), 600) + e(24.0);
+    if a.por_puntos() {
+        // lo que se puede hacer con lo que ya está puesto
+        let area = a.anotar.util == Util::Figura(Clase::Area);
+        f.acaba = (if area { t("Cerrar el área") } else { t("Terminar") }, v.se_acaba());
+        let que = vec![(Some(Que::QuitaPunto), letra(t("Quitar el último punto"))), (None, e(AIRE)), (Some(Que::Cierra), letra(f.acaba.0))];
+        pon(&mut f, e(12.0), que);
+    } else if con_tinta(a.anotar.util) {
         let listo = mide(t("Listo"), e(13.5), 600) + e(24.0);
         let mut que: Vec<_> = (0..COLORES[util].len()).map(|i| (Some(Que::Color(i)), e(COLOR))).collect();
         // lo que marca el texto tiene el grueso de la letra
         if !matches!(a.anotar.util, Util::Marca(_)) {
             que.push((None, e(AIRE)));
             que.extend((0..3).map(|i| (Some(Que::Grueso(i)), e(COLOR))));
+        }
+        if medir::mide(a.anotar.util) {
+            f.escala = v.libro.escala_dicha(v.pagina()).unwrap_or_else(|| t("Escala").into());
+            que.extend([(None, e(AIRE)), (Some(Que::Escala), letra(&f.escala) + e(14.0)), (Some(Que::Iman), e(BOTON))]);
         }
         que.extend([(None, e(AIRE)), (Some(Que::Listo), listo)]);
         pon(&mut f, e(12.0), que);
@@ -141,6 +165,18 @@ impl Flotante {
                     let (a, g) = (p.e(10.0), p.e([2.0, 4.0, 8.0][i]).max(1));
                     p.redonda(RECT { x0: m.0 - a, y0: m.1 - g / 2, x1: m.0 + a, y1: m.1 - g / 2 + g }, 3.0, if i == self.grueso { c.en_tinte } else { c.letra }, 255);
                 }
+                Que::Escala => {
+                    p.texto(&self.escala, 13.5, 600, c.letra, RECT { x1: r.x1 - p.e(14.0), ..*r }, CENTRO);
+                    p.icono(Icono::Abajo, (r.x1 - p.e(15.0), m.1), 14.0, c.letra);
+                }
+                Que::Iman => {
+                    if self.iman {
+                        p.redonda(RECT { x0: r.x0 + p.e(1.0), y0: r.y0 + p.e(5.0), x1: r.x1 - p.e(1.0), y1: r.y1 - p.e(5.0) }, 7.0, c.tinte, 255);
+                    }
+                    p.icono(Icono::Iman, m, 20.0, if self.iman { c.en_tinte } else { c.letra });
+                }
+                Que::QuitaPunto => p.texto(t("Quitar el último punto"), 13.5, 600, c.letra, *r, CENTRO),
+                Que::Cierra => p.texto(self.acaba.0, 13.5, 600, if self.acaba.1 { c.acento_letra } else { c.floja }, *r, CENTRO),
                 Que::Listo => p.texto(t("Listo"), 13.5, 600, c.acento_letra, *r, CENTRO),
             }
         }
@@ -154,6 +190,10 @@ pub fn letrero(q: Que) -> Option<String> {
         Que::Pagina => t("Ir a una página").into(),
         Que::Grueso(i) => [t("Fino"), t("Normal"), t("Grueso")][i].into(),
         Que::Listo => t("Dejar la herramienta").into(),
+        Que::Escala => t("Cambiar la escala de esta página").into(),
+        Que::Iman => t("Enganchar las medidas al plano").into(),
+        Que::QuitaPunto => t("También con Retroceso").into(),
+        Que::Cierra => t("También con Intro o con el botón derecho").into(),
         _ => return None,
     })
 }
@@ -183,6 +223,14 @@ pub fn toca(v: H, x: i32, y: i32) -> bool {
         Que::Color(i) => anotar::color(i),
         Que::Grueso(i) => anotar::grueso(i),
         Que::Listo => anotar::deja(v),
+        Que::Escala => medir::cambia_escala(v, r.x0, r.y1),
+        Que::Iman => orden(v, IMAN),
+        Que::QuitaPunto => {
+            medir::quita_punto();
+        }
+        Que::Cierra => {
+            medir::acaba(v);
+        }
     }
     true
 }

@@ -27,6 +27,8 @@ mod imprime;
 mod instala;
 #[cfg(windows)]
 mod mano;
+#[cfg(windows)]
+mod medir;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mesa;

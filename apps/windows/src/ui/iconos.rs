@@ -4,8 +4,8 @@
 #[rustfmt::skip]
 pub enum Icono {
     Abajo, Abrir, Acercar, Alejar, Ancho, Area, Arriba, Atras, Buscar, Camara, Capas, Carpeta, Certificado, Compartir, Copiar, Derecha, Deshacer,
-    Escala, Firma, Flecha, Girar, GirarAtras, Goma, Guardar, Imprimir, Indice, Lapiz, Leer, Listo, Luna, Maximizar, Marca, Mas, Medir, Minimizar,
-    Nota, NoOjo, Nube, Ojo, Pagina, Paginas, Pantalla, Quitar, Recortar, Recuadro, Rehacer, Resaltar, Restaurar, Rotulador, Sacar,
+    Escala, Firma, Flecha, Girar, GirarAtras, Goma, Guardar, Iman, Imprimir, Indice, Lapiz, Leer, Listo, Luna, Maximizar, Marca, Mas, Medir, Minimizar,
+    Nota, NoOjo, Nube, Ojo, Pagina, Paginas, Pantalla, Quitar, Recorrido, Recortar, Recuadro, Rehacer, Resaltar, Restaurar, Rotulador, Sacar,
     Salir, Subrayar, Tachar, Texto, TresPuntos, Ventana, Info, Una,
 }
 #[rustfmt::skip]
@@ -36,6 +36,7 @@ fn rayas(i: Icono) -> &'static str {
         GirarAtras => "M5,12A7,7 0 1 0 7.5,6.6M7,2.8V7H11.2",
         Goma => "M9,19.5L3.5,14L13.5,4L20,10.5L11,19.5ZM8.5,9L15,15.5M11,19.5H20",
         Guardar => "M5,4H16L20,8V20H5ZM8.5,4V9H15V4M8,20V14H17V20",
+        Iman => "M5,4V12A7,7 0 0 0 19,12V4H14.5V12A2.5,2.5 0 0 1 9.5,12V4ZM5,8H9.5M14.5,8H19",
         Imprimir => "M7,9V4H17V9M7,17H4V9H20V17H17M7,14H17V20H7Z",
         Indice => "M4,6H4.01M4,12H4.01M4,18H4.01M8.5,6H20M8.5,12H20M8.5,18H20",
         Info => "M12,3.5A8.5,8.5 0 1 1 12,20.5A8.5,8.5 0 1 1 12,3.5M12,11V16.5M12,7.7V7.8",
@@ -55,6 +56,7 @@ fn rayas(i: Icono) -> &'static str {
         Paginas => "M4,4H10.5V11H4ZM13.5,4H20V11H13.5ZM4,14H10.5V20H4ZM13.5,14H20V20H13.5Z",
         Pantalla => "M4,9V4H9M15,4H20V9M20,15V20H15M9,20H4V15",
         Quitar => "M5,7H19M9.5,7V4.5H14.5V7M7,7L8,20H16L17,7M10.5,11V16M13.5,11V16",
+        Recorrido => "M5.5,17.5L9.5,8.5L15,14.5L18.8,6.3M4.5,17.5A1.2,1.2 0 1 1 4.5,19.9A1.2,1.2 0 1 1 4.5,17.5M19.5,4A1.2,1.2 0 1 1 19.5,6.4A1.2,1.2 0 1 1 19.5,4",
         Recortar => "M7,3V17H21M3,7H17V21",
         Recuadro => "M4,6H20V18H4Z",
         Rehacer => "M15.5,5L19.5,9L15.5,13M19.5,9H10A5,5 0 0 0 10,19H15",
