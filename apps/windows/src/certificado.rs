@@ -58,6 +58,16 @@ struct CERT_CHAIN_PARA {
 struct RELLENO {
     alg: *const u16,
 }
+#[repr(C)]
+struct CRYPT_KEY_PROV_INFO {
+    caja: *const u16,
+    de: *const u16,
+    tipo: u32,
+    opciones: u32,
+    n: u32,
+    v: *const c_void,
+    spec: u32,
+}
 #[link(name = "crypt32")]
 extern "system" {
     fn CertOpenSystemStoreW(p: usize, n: *const u16) -> H;
@@ -81,6 +91,7 @@ extern "system" {
 }
 #[link(name = "advapi32")]
 extern "system" {
+    fn CryptAcquireContextW(p: *mut usize, caja: *const u16, de: *const u16, tipo: u32, f: u32) -> i32;
     fn CryptCreateHash(p: usize, a: u32, k: usize, f: u32, h: *mut usize) -> i32;
     fn CryptSetHashParam(h: usize, p: u32, d: *const u8, f: u32) -> i32;
     fn CryptSignHashW(h: usize, k: u32, d: *const u16, f: u32, s: *mut u8, n: *mut u32) -> i32;
@@ -186,6 +197,8 @@ struct Elegido {
     cert: Suyo,
     datos: Certificado,
     motivo: String,
+    /// Con la firma hecha a mano al lado.
+    mano: bool,
 }
 thread_local! {
     static ELEGIDO: RefCell<Option<Elegido>> = const { RefCell::new(None) };
@@ -221,39 +234,43 @@ fn elige(v: H, con_sitio: bool) -> Option<bool> {
     let k = con(|a| a.normal * 0.75).unwrap_or(1.0);
     let d = Box::into_raw(Box::new(Datos::default()));
     // SAFETY: `d` vive hasta que la ventana se destruye, que es antes de recogerlo
-    let (i, ve, motivo) = unsafe {
-        let c = std::cell::Cell::new([null_mut(); 3]);
+    let (i, ve, a_mano, motivo) = unsafe {
+        let c = std::cell::Cell::new([null_mut(); 4]);
         let r = crate::pregunta::dialogo(
             v,
             "Firmar con certificado",
             "FoliumCertificado",
             proc_,
             d as isize,
-            (560, 372),
+            (560, 392),
             k,
             |_, pon| {
                 pon("STATIC", "¿Con qué certificado quieres firmar?", 0, 0, [18, 14, 508, 22], 0);
                 let lista = pon("LISTBOX", "", 0x00210101, 0x200, [18, 40, 508, 130], 20);
                 for (_, d) in &hay {
-                    SendMessageW(lista, 0x180, 0, ancho(&format!("{}  —  {}, hasta el {}", d.quien, d.emisor, dia(d.vale.1))).as_ptr() as isize);
+                    SendMessageW(lista, 0x180, 0, ancho(&format!("{} (hasta el {}), de {}", d.quien, dia(d.vale.1), d.emisor)).as_ptr() as isize);
                 }
                 SendMessageW(lista, 0x194, (900.0 * k) as usize, 0);
                 SendMessageW(lista, 0x186, 0, 0);
                 pon("STATIC", "Motivo, si quieres ponerlo:", 0, 0, [18, 182, 508, 20], 0);
                 let motivo = pon("EDIT", "", 0x00010080, 0x200, [18, 204, 508, 26], 21);
                 let ve = if con_sitio { pon("BUTTON", "Que la firma se vea en la página (después haces clic donde la quieras)", 0x00010003, 0, [18, 242, 508, 24], 22) } else { null_mut() };
-                if !ve.is_null() {
-                    SendMessageW(ve, 0xF1, 1, 0);
+                let a_mano = if mano::guardada().is_some() { pon("BUTTON", "Con mi firma a mano al lado, si se ve", 0x00010003, 0, [18, if con_sitio { 268 } else { 242 }, 508, 24], 23) } else { null_mut() };
+                for c in [ve, a_mano] {
+                    if !c.is_null() {
+                        SendMessageW(c, 0xF1, 1, 0);
+                    }
                 }
-                pon("BUTTON", "Firmar", 0x00010001, 0, [332, 288, 92, 30], 1);
-                pon("BUTTON", "Cancelar", 0x00010000, 0, [434, 288, 92, 30], 2);
-                c.set([lista, motivo, ve]);
+                pon("BUTTON", "Firmar", 0x00010001, 0, [332, 308, 92, 30], 1);
+                pon("BUTTON", "Cancelar", 0x00010000, 0, [434, 308, 92, 30], 2);
+                c.set([lista, motivo, ve, a_mano]);
                 lista
             },
             || (*d).hecho,
             |_| {
-                let [lista, motivo, ve] = c.get();
-                (SendMessageW(lista, 0x188, 0, 0), !ve.is_null() && SendMessageW(ve, 0xF0, 0, 0) == 1, crate::pregunta::escrito(motivo))
+                let [lista, motivo, ve, a_mano] = c.get();
+                let puesta = |c: H| !c.is_null() && SendMessageW(c, 0xF0, 0, 0) == 1;
+                (SendMessageW(lista, 0x188, 0, 0), puesta(ve), puesta(a_mano), crate::pregunta::escrito(motivo))
             },
         );
         if !Box::from_raw(d).vale {
@@ -265,7 +282,7 @@ fn elige(v: H, con_sitio: bool) -> Option<bool> {
         return None;
     }
     let (cert, datos) = hay.swap_remove(i as usize);
-    ELEGIDO.with(|e| *e.borrow_mut() = Some(Elegido { cert, datos, motivo: motivo.trim().into() }));
+    ELEGIDO.with(|e| *e.borrow_mut() = Some(Elegido { cert, datos, motivo: motivo.trim().into(), mano: a_mano }));
     Some(ve)
 }
 /// Se ha pedido firmar con certificado.
@@ -305,7 +322,9 @@ pub fn firma(v: H, sitio: Option<(usize, [f32; 4])>, campo: Option<u32>) {
     let Some(e) = ELEGIDO.with(|e| e.borrow_mut().take()) else { return };
     let Some(Some((l, ruta))) = con(|a| a.vista.as_ref().map(|w| (w.libro.clone(), a.ruta.clone()))) else { return };
     let tallo = ruta.file_stem().map_or(String::new(), |t| t.to_string_lossy().into_owned());
-    let Some(otra) = elige_donde(v, &ruta.with_file_name(format!("{tallo} (firmado).pdf"))) else { return };
+    // el segundo que firma no le pone otro «firmado» detrás
+    let nuevo = if tallo.ends_with("(firmado)") { format!("{} 2).pdf", tallo.trim_end_matches(')')) } else { format!("{tallo} (firmado).pdf") };
+    let Some(otra) = elige_donde(v, &ruta.with_file_name(nuevo)) else { return };
     if mismo(&otra, &ruta) {
         avisa(v, "Guárdalo con otro nombre: así te quedas también con el documento sin firmar.", 0x30);
         return;
@@ -321,7 +340,7 @@ pub fn firma(v: H, sitio: Option<(usize, [f32; 4])>, campo: Option<u32>) {
     if !e.motivo.is_empty() {
         letrero += &format!("\nMotivo: {}", e.motivo);
     }
-    let mano = mano::guardada();
+    let mano = mano::guardada().filter(|_| e.mano);
     let estilo = mano.as_ref().map(|m| m.estilo()).unwrap_or_default();
     let p = Pedido {
         cadena: &cadena,
@@ -384,12 +403,23 @@ unsafe fn pide_firma(v: H, c: &Suyo, f: &Firmando) -> Result<Vec<u8>, String> {
         }
     } else {
         // las de antes, que dan la firma con los bytes del revés
-        let mut o = 0;
-        let bien = CryptCreateHash(k, 0x800C, 0, 0, &mut o) != 0 && CryptSetHashParam(o, 2, h.as_ptr(), 0) != 0 && CryptSignHashW(o, spec, null(), 0, s.as_mut_ptr(), &mut n) != 0;
-        r = if bien { Ok(()) } else { Err(fallo(ultimo_fallo())) };
-        if o != 0 {
-            CryptDestroyHash(o);
+        let mut firma = |k: usize| {
+            let mut o = 0;
+            n = s.len() as u32;
+            let bien = CryptCreateHash(k, 0x800C, 0, 0, &mut o) != 0 && CryptSetHashParam(o, 2, h.as_ptr(), 0) != 0 && CryptSignHashW(o, spec, null(), 0, s.as_mut_ptr(), &mut n) != 0;
+            let e = ultimo_fallo();
+            if o != 0 {
+                CryptDestroyHash(o);
+            }
+            if bien { Ok(()) } else { Err(e) }
+        };
+        let mut e = firma(k);
+        // las claves guardadas por el proveedor más viejo no saben de SHA-256: el nuevo abre las mismas y sí sabe
+        if let (Err(0x80090008), Some(k)) = (e, al_nuevo(c)) {
+            e = firma(k);
+            CryptReleaseContext(k, 0);
         }
+        r = e.map_err(fallo);
         if suelta != 0 {
             CryptReleaseContext(k, 0);
         }
@@ -399,6 +429,20 @@ unsafe fn pide_firma(v: H, c: &Suyo, f: &Firmando) -> Result<Vec<u8>, String> {
         s.truncate(n as usize);
         s
     })
+}
+/// La clave de un certificado, abierta con el proveedor de Windows que sabe de SHA-256.
+unsafe fn al_nuevo(c: &Suyo) -> Option<usize> {
+    let mut n = 0;
+    CertGetCertificateContextProperty(c.0, 2, null_mut(), &mut n);
+    // en palabras de ocho, para que quede bien puesto en memoria
+    let mut b = vec![0u64; n as usize / 8 + 1];
+    if n as usize <= std::mem::size_of::<CRYPT_KEY_PROV_INFO>() || CertGetCertificateContextProperty(c.0, 2, b.as_mut_ptr() as *mut c_void, &mut n) == 0 {
+        return None;
+    }
+    let i = &*(b.as_ptr() as *const CRYPT_KEY_PROV_INFO);
+    let mut k = 0;
+    // 0x20: la del equipo, no la del usuario
+    (CryptAcquireContextW(&mut k, i.caja, ancho("Microsoft Enhanced RSA and AES Cryptographic Provider").as_ptr(), 24, i.opciones & 0x20) != 0).then_some(k)
 }
 fn ultimo_fallo() -> u32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32
@@ -448,11 +492,11 @@ fn cuenta(f: &Firma) -> String {
     let quien = if f.quien.is_empty() { "alguien sin nombre" } else { &f.quien };
     let mut t = if f.solo_hora { format!("SELLO DE TIEMPO de {quien}") } else { format!("FIRMADO POR {quien}") };
     t += match (f.estado, f.despues) {
-        (Estado::Alterada, _) => "\n✘ NO VALE: el documento se ha cambiado después de firmarlo, o la firma está dañada.",
-        (Estado::NoSeSabe, _) => "\n? Está hecha de una forma que Folium no sabe comprobar.",
-        (_, Despues::Nada) => "\n✔ El documento no se ha cambiado desde que se firmó.",
-        (_, Despues::Encima) => "\n✔ Lo que se firmó sigue igual. Después se han añadido otras firmas, notas o datos en los campos.",
-        (_, Despues::Paginas) => "\n✘ OJO: después de firmarlo se ha cambiado lo que dicen las páginas.",
+        (Estado::Alterada, _) => "\nNO VALE: el documento se ha cambiado después de firmarlo, o la firma está dañada.",
+        (Estado::NoSeSabe, _) => "\nEstá hecha de una forma que Folium no sabe comprobar.",
+        (_, Despues::Nada) => "\nBien: el documento no se ha cambiado desde que se firmó.",
+        (_, Despues::Encima) => "\nBien: lo que se firmó sigue igual. Después se han añadido otras firmas, notas o datos en los campos.",
+        (_, Despues::Paginas) => "\nOJO: después de firmarlo se ha cambiado lo que dicen las páginas.",
     };
     if f.estado != Estado::Alterada {
         t += &format!("\nCertificado: {}", se_fia(f));

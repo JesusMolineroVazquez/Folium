@@ -126,11 +126,12 @@ pub fn acaba(vale: bool) {
     // se saca antes de tocar nada: al destruir el recuadro vuelve a entrar aquí
     let Some(a) = ABIERTO.with(|b| b.try_borrow_mut().ok().and_then(|mut b| b.take())) else { return };
     unsafe {
+        // y desde aquí contesta él solo: lo nuestro ya no sabe cuál es
+        SetWindowLongPtrW(a.v, -4, a.de_antes);
         let n = GetWindowTextLengthW(a.v).max(0) as usize;
         let mut t = vec![0u16; n + 1];
         let n = GetWindowTextW(a.v, t.as_mut_ptr(), t.len() as i32).max(0) as usize;
         let t = String::from_utf16_lossy(&t[..n]).replace("\r\n", "\n");
-        SetWindowLongPtrW(a.v, -4, a.de_antes);
         DestroyWindow(a.v);
         if !a.fuente.is_null() {
             DeleteObject(a.fuente);
