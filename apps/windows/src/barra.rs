@@ -1,12 +1,12 @@
 //! La barra de buscar: arriba a la derecha, encima del documento.
 use crate::api::*;
-use crate::ordenes::tecla;
-use crate::app::{buscar, cierra_barra, salta};
+use crate::ordenes::{orden, tecla, LISTA};
+use crate::app::{buscar, cierra_barra, con as con_app, salta};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 
 /// Medidas sin escalar.
-const ANCHO: i32 = 372;
+const ANCHO: i32 = 404;
 const ALTO: i32 = 44;
 const BOTON: i32 = 32;
 const RELOJ: usize = 1;
@@ -33,13 +33,13 @@ impl Barra {
     fn e(&self, x: i32) -> i32 {
         (x as f64 * self.k).round() as i32
     }
-    /// Anterior, siguiente y cerrar.
+    /// Anterior, siguiente, la lista y cerrar.
     fn boton(&self, i: usize) -> RECT {
-        let x = ANCHO - 6 - BOTON * (3 - i as i32);
+        let x = ANCHO - 6 - BOTON * (4 - i as i32);
         RECT { x0: self.e(x), y0: self.e((ALTO - BOTON) / 2), x1: self.e(x + BOTON), y1: self.e((ALTO + BOTON) / 2) }
     }
     fn en(&self, x: i32, y: i32) -> Option<usize> {
-        (0..3).find(|i| {
+        (0..4).find(|i| {
             let r = self.boton(*i);
             (r.x0..r.x1).contains(&x) && (r.y0..r.y1).contains(&y)
         })
@@ -75,7 +75,7 @@ impl Barra {
         SelectObject(dc, viejo);
         let pluma = CreatePen(0, self.e(2).max(1), c[1]);
         let viejo = SelectObject(dc, pluma);
-        for i in 0..3 {
+        for i in 0..4 {
             let b = self.boton(i);
             let (x, y) = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
             let raya = |v: &[(i32, i32)]| {
@@ -85,6 +85,7 @@ impl Barra {
             match i {
                 0 => raya(&[(-5, 3), (0, -2), (6, 4)]),
                 1 => raya(&[(-5, -3), (0, 2), (6, -4)]),
+                2 => [-5, 0, 5].iter().for_each(|y| raya(&[(-6, *y), (7, *y)])),
                 _ => {
                     raya(&[(-4, -4), (5, 5)]);
                     raya(&[(-4, 4), (5, -5)]);
@@ -151,7 +152,8 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             match con(|b| b.en(x, y)).flatten() {
-                Some(2) => cierra_barra(),
+                Some(3) => cierra_barra(),
+                Some(2) => orden(GetParent(v), LISTA),
                 Some(i) => salta_ya(v, i == 1),
                 None => {
                     if let Some(c) = con(|b| b.campo) {
@@ -294,7 +296,7 @@ pub fn coloca() {
     unsafe {
         let mut r = RECT::default();
         GetClientRect(GetParent(v), &mut r);
-        SetWindowPos(v, null_mut(), (r.x1 - w - h / 2).max(0), 0, w, h, 0x10);
+        SetWindowPos(v, null_mut(), (r.x1 - w - h / 2).max(0), con_app(|a| a.arr()).unwrap_or(0), w, h, 0x10);
         SetWindowPos(c, null_mut(), campo[0], campo[1], campo[2], campo[3], 0x14);
     }
 }

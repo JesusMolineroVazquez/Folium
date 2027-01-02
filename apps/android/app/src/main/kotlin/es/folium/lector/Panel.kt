@@ -7,14 +7,19 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.AbsListView
 import android.widget.BaseAdapter
+import android.widget.CheckBox
 import android.widget.GridView
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.TextView
@@ -89,24 +94,46 @@ class Hojita(c: Context, a: android.util.AttributeSet?) : View(c, a) {
     }
 }
 
-/** Lo que se abre encima del documento para ir de un sitio a otro: el índice, las páginas en pequeño y los marcadores. */
+/**
+ * Lo que se abre encima del documento para ir de un sitio a otro: el índice, las páginas en pequeño, los marcadores, lo que hay puesto en las
+ * páginas y lo que se ha encontrado al buscar. También las capas.
+ */
 class Panel(
     private val panel: View, private val vista: VistaPdf, alElegir: (Destino) -> Unit, private val alIr: (Int) -> Unit,
     private val alNombrar: (Marcador) -> Unit, private val alQuitar: (Marcador) -> Unit,
+    /** Para las listas que se rellenan según se miran. */
+    private val quien: Quien,
 ) {
+    /** Lo que el panel le pide a quien lo tiene. */
+    interface Quien {
+        /** Que lea lo puesto en las páginas, y se lo dé a [Panel.notas]. */
+        fun pideNotas()
+        fun ve(p: Puesta)
+        fun hallazgos(): List<Hallazgo>
+        fun ve(h: Hallazgo)
+        fun pon(c: Capa, si: Boolean)
+    }
+
     private val renglones = panel.findViewById<ListView>(R.id.renglones)
     private val paginas = panel.findViewById<GridView>(R.id.paginas)
     private val lista = panel.findViewById<ListView>(R.id.marcadores)
     private val vacio = panel.findViewById<TextView>(R.id.sin_marcadores)
-    private val pestanas = listOf(R.id.pestana_indice, R.id.pestana_paginas, R.id.pestana_marcadores).map { panel.findViewById<TextView>(it) }
+    private val otras = panel.findViewById<ListView>(R.id.apuntadas)
+    private val pestanas = listOf(R.id.pestana_indice, R.id.pestana_paginas, R.id.pestana_marcadores, R.id.pestana_notas, R.id.pestana_capas, R.id.pestana_resultados)
+        .map { panel.findViewById<ImageButton>(it) }
     private val indice = PanelIndice(renglones, alElegir)
     private val densidad = panel.resources.displayMetrics.density
     private var marcas = emptyList<Marcador>()
     private var noche = false
     private var actual = 0
 
-    /** Cuál se enseña: 0, el índice; 1, las páginas; 2, los marcadores. Sin índice, se empieza por las páginas. */
-    private var hoja = 0
+    private var puestas = emptyList<Puesta>()
+    private var leidas = false
+    private var capas = emptyList<Capa>()
+    private var hallazgos = emptyList<Hallazgo>()
+
+    /** Cuál se enseña. Sin índice, se empieza por las páginas. */
+    private var hoja = INDICE
     private var elegida = false
     private var donde = 0 to 0f
 
@@ -123,6 +150,14 @@ class Panel(
             override fun onScrollStateChanged(v: AbsListView, s: Int) = Unit
             override fun onScroll(v: AbsListView, a: Int, n: Int, t: Int) = pide()
         }
+        otras.adapter = Otras()
+        otras.setOnItemClickListener { _, _, i, _ ->
+            when (hoja) {
+                NOTAS -> puestas.getOrNull(i)?.let(quien::ve)
+                RESULTADOS -> hallazgos.getOrNull(i)?.let(quien::ve)
+                CAPAS -> capas.getOrNull(i)?.let { if (it.id != 0 && !it.fija) quien.pon(it, !it.puesta) }
+            }
+        }
         paginas.setOnScrollListener(alDesplazar)
         lista.setOnScrollListener(alDesplazar)
         vista.alHaberMini = { if (abierto) for (v in listOf(paginas, lista)) if (v.visibility == View.VISIBLE) v.invalidateViews() }
@@ -138,8 +173,8 @@ class Panel(
     fun pon(v: List<Entrada>) {
         indice.pon(v)
         if (v.isEmpty()) elegida = false
-        pestanas[0].visibility = if (v.isEmpty()) View.GONE else View.VISIBLE
-        if (abierto && !elegida && hayIndice) ensena(0)
+        pestanas[INDICE].visibility = if (v.isEmpty()) View.GONE else View.VISIBLE
+        if (abierto && !elegida && hayIndice) ensena(INDICE)
         (paginas.adapter as BaseAdapter).notifyDataSetChanged()
     }
 
@@ -150,6 +185,53 @@ class Panel(
         if (abierto) ensena(hoja, false)
     }
 
+    /** Un documento nuevo: lo del otro ya no vale. */
+    fun olvida() {
+        puestas = emptyList()
+        leidas = false
+        hallazgos = emptyList()
+        if (hoja >= NOTAS) elegida = false
+        capas(emptyList())
+    }
+
+    fun capas(v: List<Capa>) {
+        capas = v
+        pestanas[CAPAS].visibility = if (v.isEmpty()) View.GONE else View.VISIBLE
+        if (abierto && hoja == CAPAS) refresca()
+    }
+
+    /** Lo que hay puesto en las páginas, entero o hasta donde se ha leído. */
+    fun notas(v: List<Puesta>, todas: Boolean) {
+        puestas = v
+        leidas = todas
+        if (abierto && hoja == NOTAS) refresca()
+    }
+
+    /** Hay más resultados, o ninguno porque ya no se busca. */
+    fun resultados(hay: Boolean) {
+        pestanas[RESULTADOS].visibility = if (hay) View.VISIBLE else View.GONE
+        if (!hay && hoja == RESULTADOS) elegida = false
+        if (!abierto || hoja != RESULTADOS) return
+        hallazgos = quien.hallazgos()
+        refresca()
+    }
+
+    /** El documento ha cambiado. */
+    fun cambiado() {
+        if (abierto && hoja == NOTAS) quien.pideNotas()
+    }
+
+    private val cuantas get() = when (hoja) { MARCADORES -> marcas.size; NOTAS -> puestas.size; CAPAS -> capas.size; RESULTADOS -> hallazgos.size; else -> 1 }
+
+    /** Pone lo que toca en la lista, o dice que no hay nada. */
+    private fun refresca() {
+        (otras.adapter as BaseAdapter).notifyDataSetChanged()
+        lista.visibility = if (hoja == MARCADORES && cuantas > 0) View.VISIBLE else View.GONE
+        otras.visibility = if (hoja >= NOTAS && cuantas > 0) View.VISIBLE else View.GONE
+        vacio.visibility = if (cuantas == 0) View.VISIBLE else View.GONE
+        if (cuantas == 0) vacio.setText(if (hoja == MARCADORES) R.string.sin_marcadores else if (hoja == NOTAS && leidas) R.string.sin_notas else if (hoja == NOTAS) R.string.mirando else R.string.no_hay)
+    }
+
     /** Se abre por donde va la lectura: la página y lo que queda por encima. */
     fun abre(pagina: Int, y: Float, cual: Int? = null) {
         donde = pagina to y
@@ -158,8 +240,8 @@ class Panel(
             hoja = cual
             elegida = true
         }
-        if (!elegida) hoja = 0
-        if (hoja == 0 && !hayIndice) hoja = 1
+        if (!elegida) hoja = INDICE
+        if (hoja == INDICE && !hayIndice || pestanas[hoja].visibility == View.GONE) hoja = PAGINAS
         abierto = true
         panel.visibility = View.VISIBLE
         ensena(hoja)
@@ -177,44 +259,51 @@ class Panel(
 
     private fun ensena(i: Int, deNuevo: Boolean = true) {
         hoja = i
-        renglones.visibility = if (i == 0) View.VISIBLE else View.GONE
-        paginas.visibility = if (i == 1) View.VISIBLE else View.GONE
-        lista.visibility = if (i == 2 && marcas.isNotEmpty()) View.VISIBLE else View.GONE
-        vacio.visibility = if (i == 2 && marcas.isEmpty()) View.VISIBLE else View.GONE
+        renglones.visibility = if (i == INDICE) View.VISIBLE else View.GONE
+        paginas.visibility = if (i == PAGINAS) View.VISIBLE else View.GONE
+        if (i == RESULTADOS) hallazgos = quien.hallazgos()
+        if (i == NOTAS && deNuevo) quien.pideNotas()
+        refresca()
+        panel.findViewById<TextView>(R.id.titulo_panel).text = pestanas[i].contentDescription
         pestanas.forEachIndexed { k, v ->
             v.isSelected = k == i
             tine(v)
         }
         if (deNuevo) when (i) {
-            0 -> indice.muestra(donde.first, donde.second)
-            1 -> {
+            INDICE -> indice.muestra(donde.first, donde.second)
+            PAGINAS -> {
                 (paginas.adapter as BaseAdapter).notifyDataSetChanged()
                 // con alguna de antes a la vista
                 paginas.post { paginas.setSelection((actual - paginas.numColumns.coerceAtLeast(1)).coerceAtLeast(0)) }
             }
+            // por donde va la lectura
+            NOTAS -> otras.setSelection(puestas.indexOfFirst { it.pagina >= donde.first }.coerceAtLeast(0))
+            RESULTADOS -> otras.setSelection(hallazgos.indexOfFirst { it.pagina >= donde.first }.coerceAtLeast(0))
+            CAPAS -> otras.setSelection(0)
         }
-        listOf(renglones, paginas, lista)[i].requestFocus()
+        listOf(renglones, paginas, lista, otras)[i.coerceAtMost(NOTAS)].requestFocus()
         panel.post { pide() }
     }
 
     /** Las que se ven y unas pocas más, que se vayan dibujando. */
     private fun pide() {
-        if (!abierto || hoja == 0) return
-        val v: AbsListView = if (hoja == 1) paginas else lista
+        if (!abierto || hoja != PAGINAS && hoja != MARCADORES) return
+        val v: AbsListView = if (hoja == PAGINAS) paginas else lista
         val una = (v.getChildAt(0) as? Hojita ?: v.getChildAt(0)?.findViewById(R.id.hojita)) ?: return
         if (una.width == 0) return
         val (a, b) = v.firstVisiblePosition to v.lastVisiblePosition
         val n = b - a + 1
         val cuales = ((a..b) + (b + 1..b + n) + (a - n / 2 until a)).filter { it in 0 until v.count }
         val (w, h) = una.hueco
-        vista.pideMinis(if (hoja == 1) cuales else cuales.map { marcas[it].pagina }, w, h)
+        vista.pideMinis(if (hoja == PAGINAS) cuales else cuales.map { marcas[it].pagina }, w, h)
     }
 
-    private fun tine(v: TextView) {
+    private fun tine(v: ImageButton) {
         val c = panel.context
         val si = v.isSelected
-        v.setTextColor(c.getColor(if (noche) (if (si) R.color.tirador_noche else R.color.sobre_noche) else if (si) R.color.primario else R.color.sobre_suave))
-        v.alpha = if (si || !noche) 1f else 0.7f
+        v.setBackgroundResource(if (si) R.drawable.segmento else R.drawable.toque)
+        v.backgroundTintList = if (si) ColorStateList.valueOf(c.getColor(if (noche) R.color.pildora_noche else R.color.superficie_alta)) else null
+        v.imageTintList = ColorStateList.valueOf(c.getColor(if (noche) (if (si) R.color.tirador_noche else R.color.sobre_noche) else if (si) R.color.primario else R.color.sobre_suave))
     }
 
     fun viste(si: Boolean) {
@@ -224,9 +313,10 @@ class Panel(
         panel.setBackgroundColor(c.getColor(if (si) R.color.indice_noche else R.color.fondo))
         pestanas.forEach(::tine)
         vacio.setTextColor(if (si) sobre else c.getColor(R.color.sobre_suave))
+        panel.findViewById<TextView>(R.id.titulo_panel).setTextColor(sobre)
         panel.findViewById<ImageButton>(R.id.cerrar_indice).imageTintList = ColorStateList.valueOf(sobre)
         indice.viste(si)
-        for (v in listOf(paginas, lista)) (v.adapter as BaseAdapter).notifyDataSetChanged()
+        for (v in listOf(paginas, lista, otras)) (v.adapter as BaseAdapter).notifyDataSetChanged()
     }
 
     private inner class Paginas : BaseAdapter() {
@@ -283,5 +373,83 @@ class Panel(
             }
             return f
         }
+    }
+
+    /** Lo puesto en las páginas, las capas y lo encontrado: un renglón es casi lo mismo en las tres. */
+    private inner class Otras : BaseAdapter() {
+        override fun getCount() = if (hoja >= NOTAS) cuantas else 0
+        override fun getItem(i: Int) = i
+        override fun getItemId(i: Int) = i.toLong()
+        override fun isEnabled(i: Int) = hoja != CAPAS || capas[i].run { id != 0 && !fija }
+
+        override fun getView(i: Int, viejo: View?, padre: ViewGroup): View {
+            val c = panel.context
+            val f = viejo ?: LayoutInflater.from(c).inflate(R.layout.apunte, padre, false)
+            val sobre = c.getColor(if (noche) R.color.sobre_noche else R.color.sobre)
+            val suave = if (noche) sobre and 0xFFFFFF or (0xA0 shl 24) else c.getColor(R.color.sobre_suave)
+            val acento = c.getColor(if (noche) R.color.tirador_noche else R.color.primario)
+            val (titulo, sub) = f.findViewById<TextView>(R.id.titulo) to f.findViewById<TextView>(R.id.en_pagina)
+            val (icono, casilla) = f.findViewById<ImageView>(R.id.que) to f.findViewById<CheckBox>(R.id.casilla)
+            titulo.setTextColor(sobre)
+            titulo.alpha = 1f
+            sub.setTextColor(suave)
+            sub.visibility = if (hoja == CAPAS) View.GONE else View.VISIBLE
+            icono.visibility = if (hoja == NOTAS) View.VISIBLE else View.GONE
+            casilla.visibility = View.GONE
+            var nivel = 0
+            when (hoja) {
+                NOTAS -> puestas[i].let { p ->
+                    val clase = c.getString(CLASES[p.clase.coerceIn(0, Nota.OTRA)].first)
+                    titulo.text = p.texto.ifBlank { clase }
+                    sub.text = listOf(c.getString(R.string.pagina_n, p.pagina + 1), p.autor).filter { it.isNotBlank() }.joinToString(" · ")
+                    icono.contentDescription = clase
+                    icono.setImageResource(CLASES[p.clase.coerceIn(0, Nota.OTRA)].second)
+                    // sobre su color, el dibujo en blanco o en negro, lo que se vea mejor
+                    val k = if (p.color < 0) 0x808080 else p.color
+                    val claro = (k shr 16 and 255) * 0.3 + (k shr 8 and 255) * 0.59 + (k and 255) * 0.11 > 150
+                    icono.backgroundTintList = ColorStateList.valueOf(0xFF000000.toInt() or k)
+                    icono.imageTintList = ColorStateList.valueOf(if (claro) 0xFF202020.toInt() else 0xFFFFFFFF.toInt())
+                }
+                RESULTADOS -> hallazgos[i].let { h ->
+                    titulo.text = SpannableStringBuilder(h.antes).append(h.dice).append(h.luego).apply {
+                        val (a, b) = h.antes.length to h.antes.length + h.dice.length
+                        setSpan(StyleSpan(Typeface.BOLD), a, b, 0)
+                        setSpan(ForegroundColorSpan(acento), a, b, 0)
+                    }
+                    sub.text = c.getString(R.string.pagina_n, h.pagina + 1)
+                }
+                CAPAS -> capas[i].let { q ->
+                    titulo.text = q.nombre.ifBlank { "—" }
+                    nivel = q.nivel
+                    if (q.fija) titulo.alpha = 0.6f
+                    if (q.id != 0) casilla.apply {
+                        visibility = View.VISIBLE
+                        isChecked = q.puesta
+                        isEnabled = !q.fija
+                        buttonTintList = ColorStateList.valueOf(if (q.puesta) acento else suave)
+                    }
+                }
+            }
+            f.setPaddingRelative(((16 + 20 * nivel.coerceAtMost(8)) * densidad).toInt(), f.paddingTop, f.paddingEnd, f.paddingBottom)
+            return f
+        }
+    }
+
+    companion object {
+        const val INDICE = 0
+        const val PAGINAS = 1
+        const val MARCADORES = 2
+        const val NOTAS = 3
+        const val CAPAS = 4
+        const val RESULTADOS = 5
+
+        /** Cómo se llama y cómo se dibuja cada clase de [Nota]. */
+        private val CLASES = listOf(
+            R.string.resaltado to R.drawable.rotulador, R.string.subrayado to R.drawable.subraya, R.string.tachado to R.drawable.tacha,
+            R.string.nota to R.drawable.nota, R.string.dibujo to R.drawable.lapiz, R.string.firma_mano to R.drawable.firma,
+            R.string.texto to R.drawable.texto, R.string.flecha to R.drawable.flecha, R.string.recuadro to R.drawable.recuadro,
+            R.string.nube to R.drawable.nube, R.string.distancia to R.drawable.regla, R.string.area to R.drawable.area,
+            R.string.otra_nota to R.drawable.comentarios,
+        )
     }
 }

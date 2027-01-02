@@ -40,6 +40,26 @@
             </intent-filter>
         </activity>
 
+        <!-- las fotos que se comparten con Folium, o varios PDF a la vez, se juntan en un documento nuevo -->
+        <activity
+            android:name=".Paginas"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|locale|layoutDirection|fontScale"
+            android:exported="true"
+            android:label="@string/organizar_titulo"
+            android:windowSoftInputMode="stateUnspecified|adjustResize">
+            <intent-filter android:label="@string/crear_pdf">
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter android:label="@string/crear_pdf">
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+        </activity>
+
         <!-- lo que se comparte y no se puede prestar tal cual: una copia, que solo lee quien la recibe -->
         <provider
             android:name=".Prestamos"

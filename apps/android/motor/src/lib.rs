@@ -3,7 +3,10 @@
 #![cfg(target_os = "android")]
 #![allow(clippy::missing_safety_doc)]
 mod encima;
+mod figuras;
 mod jni;
+mod listas;
+mod paginas;
 
 use folium_core::freno::{self, Contador};
 use folium_core::hoja::Formato;
@@ -63,6 +66,12 @@ pub unsafe extern "system" fn Java_es_folium_lector_Motor_abre(e: Env, _: Obj, f
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_cierra(_: Env, _: Obj, libro: i64) {
     drop(Arc::from_raw(libro as *const Libro));
+}
+/// Otra vez el mismo, para quien tenga que seguir con él cuando este se cierre.
+#[no_mangle]
+pub unsafe extern "system" fn Java_es_folium_lector_Motor_comparte(_: Env, _: Obj, libro: i64) -> i64 {
+    Arc::increment_strong_count(libro as *const Libro);
+    libro
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_es_folium_lector_Motor_paginas(_: Env, _: Obj, libro: i64) -> i32 {

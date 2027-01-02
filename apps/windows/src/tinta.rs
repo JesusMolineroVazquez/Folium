@@ -2,7 +2,9 @@
 use crate::anotar::{self, Util, COLORES};
 use crate::api::*;
 use crate::app;
+use crate::idioma::t;
 use crate::ordenes::tecla;
+use folium_core::anota::Clase;
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 
@@ -16,6 +18,8 @@ const LISTO: i32 = 62;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Que {
     Util(Util),
+    Figuras,
+    Medir,
     Color(usize),
     Grueso(usize),
     Deshacer,
@@ -23,11 +27,14 @@ enum Que {
     Listo,
 }
 /// Lo que hay, de izquierda a derecha, y lo que ocupa; con nada, un hueco.
-const COSAS: [(Option<Que>, i32); 19] = [
+const COSAS: [(Option<Que>, i32); 22] = [
     (Some(Que::Util(Util::Lapiz)), BOTON),
     (Some(Que::Util(Util::Rotulador)), BOTON),
     (Some(Que::Util(Util::Goma)), BOTON),
     (Some(Que::Util(Util::Nota)), BOTON),
+    (Some(Que::Util(Util::Texto)), BOTON),
+    (Some(Que::Figuras), BOTON),
+    (Some(Que::Medir), BOTON),
     (None, AIRE),
     (Some(Que::Color(0)), COLOR),
     (Some(Que::Color(1)), COLOR),
@@ -48,6 +55,8 @@ const COSAS: [(Option<Que>, i32); 19] = [
 struct Barra {
     v: H,
     k: f64,
+    /// Va en dos renglones.
+    dos: bool,
     encima: Option<Que>,
 }
 thread_local! {
@@ -56,8 +65,17 @@ thread_local! {
 fn con<R>(f: impl FnOnce(&mut Barra) -> R) -> Option<R> {
     BARRA.with(|b| b.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
-fn ancho_de_todo() -> i32 {
-    COSAS.iter().map(|c| c.1).sum::<i32>() + 2 * AIRE
+/// Las de cada renglón: si no caben en uno, las herramientas van arriba y lo demás, debajo.
+fn renglones(dos: bool) -> Vec<&'static [(Option<Que>, i32)]> {
+    let corte = COSAS.iter().position(|c| c.0.is_none()).unwrap();
+    if dos { vec![&COSAS[..corte], &COSAS[corte + 1..]] } else { vec![&COSAS] }
+}
+fn ancho_de_todo(dos: bool) -> i32 {
+    renglones(dos).iter().map(|r| r.iter().map(|c| c.1).sum::<i32>()).max().unwrap() + 2 * AIRE
+}
+
+fn mide(c: Clase) -> bool {
+    matches!(c, Clase::Distancia | Clase::Area)
 }
 
 impl Barra {
@@ -65,13 +83,15 @@ impl Barra {
         (x as f64 * self.k).round() as i32
     }
     fn botones(&self) -> Vec<(Que, RECT)> {
-        let mut x = AIRE;
         let mut v = vec![];
-        for (q, w) in COSAS {
-            if let Some(q) = q {
-                v.push((q, RECT { x0: self.e(x), y0: self.e((ALTO - BOTON) / 2), x1: self.e(x + w), y1: self.e((ALTO + BOTON) / 2) }));
+        for (k, r) in renglones(self.dos).into_iter().enumerate() {
+            let (mut x, y) = (AIRE, (ALTO - AIRE / 2) * k as i32);
+            for (q, w) in r {
+                if let Some(q) = q {
+                    v.push((*q, RECT { x0: self.e(x), y0: self.e(y + (ALTO - BOTON) / 2), x1: self.e(x + w), y1: self.e(y + (ALTO + BOTON) / 2) }));
+                }
+                x += w;
             }
-            x += w;
         }
         v
     }
@@ -102,6 +122,8 @@ impl Barra {
             let puesto = match q {
                 Que::Util(u) => u == util,
                 Que::Grueso(i) => i == grueso,
+                Que::Figuras => matches!(util, Util::Figura(c) if !mide(c)),
+                Que::Medir => util == Util::Escala || matches!(util, Util::Figura(c) if mide(c)),
                 _ => false,
             };
             if puesto || self.encima == Some(q) {
@@ -140,6 +162,24 @@ impl Barra {
                     raya(2, c[1], &[(-8, 3), (2, -7), (8, -1), (-1, 8), (-4, 8), (-8, 3)]);
                     raya(2, c[1], &[(-3, -2), (4, 4)]);
                 }
+                Que::Util(Util::Texto) => {
+                    raya(2, c[1], &[(-7, -8), (7, -8)]);
+                    raya(2, c[1], &[(0, -8), (0, 9)]);
+                    raya(1, c[1], &[(-3, 8), (4, 8)]);
+                }
+                // el de la figura que se está usando
+                Que::Figuras => match util {
+                    Util::Figura(Clase::Recuadro) => raya(2, c[1], &[(-8, -6), (8, -6), (8, 6), (-8, 6), (-8, -6)]),
+                    Util::Figura(Clase::Nube) => raya(2, c[1], &[(-7, 5), (-9, 2), (-7, -1), (-7, -5), (-3, -7), (0, -5), (3, -7), (7, -5), (7, -1), (9, 2), (7, 5), (3, 6), (0, 5), (-3, 6), (-7, 5)]),
+                    _ => {
+                        raya(2, c[1], &[(-8, 8), (8, -8)]);
+                        raya(2, c[1], &[(1, -8), (8, -8), (8, -1)]);
+                    }
+                },
+                Que::Medir => {
+                    raya(2, c[1], &[(-10, -5), (10, -5), (10, 5), (-10, 5), (-10, -5)]);
+                    [(-6, 0), (-2, 2), (2, 0), (6, 2)].iter().for_each(|p| raya(1, c[1], &[(p.0, -5), *p]));
+                }
                 Que::Util(_) => {
                     raya(2, c[1], &[(-8, -7), (8, -7), (8, 3), (3, 8), (-8, 8), (-8, -7)]);
                     raya(1, c[1], &[(-4, -2), (5, -2)]);
@@ -164,8 +204,8 @@ impl Barra {
                     let viejo = SelectObject(dc, f);
                     SetBkMode(dc, 1);
                     SetTextColor(dc, if noche { 0xC2D67F } else { 0x5A6914 });
-                    let mut t = b;
-                    DrawTextW(dc, ancho("Listo").as_ptr(), -1, &mut t, 0x25);
+                    let mut r = b;
+                    DrawTextW(dc, ancho(t("Listo")).as_ptr(), -1, &mut r, 0x25);
                     SelectObject(dc, viejo);
                     DeleteObject(f);
                 }
@@ -174,15 +214,18 @@ impl Barra {
     }
     fn dice(q: Que) -> &'static str {
         match q {
-            Que::Util(Util::Lapiz) => "Lápiz",
-            Que::Util(Util::Rotulador) => "Rotulador",
-            Que::Util(Util::Goma) => "Goma: borra trazos y subrayados",
-            Que::Util(_) => "Poner una nota",
-            Que::Color(_) => "Color",
-            Que::Grueso(i) => ["Fino", "Normal", "Grueso"][i],
-            Que::Deshacer => "Deshacer (Ctrl+Z)",
-            Que::Rehacer => "Rehacer (Ctrl+Y)",
-            Que::Listo => "Volver a leer",
+            Que::Util(Util::Lapiz) => t("Lápiz"),
+            Que::Util(Util::Rotulador) => t("Rotulador"),
+            Que::Util(Util::Goma) => t("Goma: borra trazos, subrayados y figuras"),
+            Que::Util(Util::Texto) => t("Escribir texto"),
+            Que::Util(_) => t("Poner una nota"),
+            Que::Figuras => t("Flechas, recuadros y nubes"),
+            Que::Medir => t("Medir distancias y áreas"),
+            Que::Color(_) => t("Color"),
+            Que::Grueso(i) => [t("Fino"), t("Normal"), t("Grueso")][i],
+            Que::Deshacer => t("Deshacer (Ctrl+Z)"),
+            Que::Rehacer => t("Rehacer (Ctrl+Y)"),
+            Que::Listo => t("Volver a leer"),
         }
     }
 }
@@ -216,7 +259,12 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let p = GetParent(v);
-            match con(|b| b.en(x, y)).flatten() {
+            let q = con(|b| b.en(x, y)).flatten();
+            match q {
+                Some(Que::Figuras | Que::Medir) => {
+                    let b = con(|b| b.botones().into_iter().find(|b| Some(b.0) == q)).flatten().map_or(RECT::default(), |b| b.1);
+                    anotar::menu_de_figuras(p, v, b.x0, b.y1, q == Some(Que::Medir));
+                }
                 Some(Que::Util(u)) => anotar::usa(p, u),
                 Some(Que::Color(i)) => anotar::color(i),
                 Some(Que::Grueso(i)) => anotar::grueso(i),
@@ -256,7 +304,7 @@ pub fn abre(padre: H) {
             };
             RegisterClassExW(&c);
             let v = CreateWindowExW(0, clase.as_ptr(), null(), 0x46000000, 0, 0, 10, 10, padre, null_mut(), inst, null_mut());
-            BARRA.with(|b| *b.borrow_mut() = Some(Barra { v, k: 1.0, encima: None }));
+            BARRA.with(|b| *b.borrow_mut() = Some(Barra { v, k: 1.0, dos: false, encima: None }));
         }
         if let Some(v) = con(|b| b.v) {
             coloca();
@@ -280,17 +328,18 @@ pub fn al_dia() {
 }
 /// La lleva a su sitio, que se mueve con la ventana.
 pub fn coloca() {
-    let Some((k, izq)) = app::con(|a| (a.normal * 0.75, a.izq())) else { return };
+    let Some((k, izq, arr, hay)) = app::con(|a| (a.normal * 0.75, a.izq(), a.arr(), a.hueco().0)) else { return };
     let Some((v, w, h)) = con(|b| {
         b.k = k;
-        (b.v, b.e(ancho_de_todo()), b.e(ALTO))
+        b.dos = b.e(ancho_de_todo(false)) > hay;
+        (b.v, b.e(ancho_de_todo(b.dos)), b.e(if b.dos { 2 * ALTO - AIRE / 2 } else { ALTO }))
     }) else {
         return;
     };
     unsafe {
         let mut r = RECT::default();
         GetClientRect(GetParent(v), &mut r);
-        SetWindowPos(v, null_mut(), (izq + (r.x1 - izq - w) / 2).max(0), 0, w, h, 0x14);
+        SetWindowPos(v, null_mut(), (izq + (r.x1 - izq - w) / 2).max(0), arr, w, h, 0x14);
         InvalidateRect(v, null(), 0);
     }
 }

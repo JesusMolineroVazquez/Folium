@@ -22,7 +22,7 @@ mod obj;
 
 // lo que se usa para pintar
 mod cache;
-mod capas;
+pub mod capas;
 mod color;
 mod font;
 mod function;
@@ -46,6 +46,9 @@ pub mod anota;
 pub mod escribe;
 pub mod firma;
 pub mod formulario;
+
+// hacer un documento nuevo con páginas de otros y con fotos
+pub mod monta;
 
 // a dónde se puede ir: el índice y los enlaces
 pub mod indice;

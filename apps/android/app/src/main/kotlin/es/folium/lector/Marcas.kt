@@ -260,6 +260,18 @@ class Marcas(private val vista: VistaPdf, private val doc: Documento) {
         avisa(total, fin != 0)
     }
 
+    /** Lo que se ha encontrado hasta ahora. */
+    fun hallazgos() = if (busqueda == 0L) emptyList() else Hallazgo.lee(String(Motor.resultados(busqueda), Charsets.UTF_8))
+
+    /** Va a uno de la lista. */
+    fun ve(h: Hallazgo) {
+        if (busqueda == 0L) return
+        // la de antes de la siguiente es ella, y así se sabe qué número hace
+        Motor.otra(busqueda, h.pagina, h.cual + 1, false).takeIf { it.isNotEmpty() }?.let { ensena(it) }
+        val (total, fin) = Motor.marcha(busqueda)
+        avisa(total, fin != 0)
+    }
+
     private fun ensena(v: IntArray) {
         espera = false
         actual = v

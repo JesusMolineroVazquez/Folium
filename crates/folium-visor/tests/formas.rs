@@ -162,3 +162,27 @@ fn en_pequeno() {
     // rojo arriba a la derecha
     assert_eq!(p.px[(20 * p.w + 65) * 4..][..4], [0, 0, 255, 255]);
 }
+
+/// Lo ampliado vuelve al mismo tamaño y al mismo sitio, también con la ventana de otra medida.
+#[test]
+fn volver_ampliado() {
+    let mut v = vista();
+    assert!(v.zoom().is_none());
+    v.ve_a_punto(3, 0.3);
+    v.amplia(5.0, 150.0, 200.0);
+    let (m, z) = (v.marca(), v.zoom());
+    let b = pinta(&mut v);
+    let mut o = vista();
+    o.vuelve_a(m.0, m.1, z);
+    assert_eq!((o.marca(), o.recorrido()), (v.marca(), v.recorrido()));
+    assert!(pinta(&mut o) == b);
+    let mut o = vista();
+    o.medida(W * 2, H);
+    o.vuelve_a(m.0, m.1, z);
+    assert!((o.escala() - v.escala()).abs() < 1e-9 && o.marca().0 == m.0);
+    assert!((o.recorrido().0 + W as f64 - (v.recorrido().0 + W as f64 / 2.0)).abs() < 1.0);
+    // ajustada, como siempre
+    let mut o = vista();
+    o.vuelve_a(2, 0.5, None);
+    assert!(o.zoom().is_none() && o.marca().0 == 2);
+}

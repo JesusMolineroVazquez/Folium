@@ -115,6 +115,20 @@
             android:textSize="16sp" />
 
         <ImageButton
+            android:id="@+id/deshacer"
+            style="@style/Boton"
+            android:contentDescription="@string/deshacer"
+            android:src="@drawable/deshacer"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/rehacer"
+            style="@style/Boton"
+            android:contentDescription="@string/rehacer"
+            android:src="@drawable/rehacer"
+            android:visibility="gone" />
+
+        <ImageButton
             android:id="@+id/guardar"
             style="@style/Boton"
             android:contentDescription="@string/guardar"
@@ -138,6 +152,13 @@
             style="@style/Boton"
             android:contentDescription="@string/mas"
             android:src="@drawable/mas" />
+
+        <ImageButton
+            android:id="@+id/listo"
+            style="@style/Boton"
+            android:contentDescription="@string/listo"
+            android:src="@drawable/listo"
+            android:visibility="gone" />
     </LinearLayout>
 
     <LinearLayout
@@ -176,11 +197,14 @@
             android:id="@+id/cuenta"
             style="@style/Titular"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="48dp"
             android:accessibilityLiveRegion="polite"
+            android:background="@drawable/toque"
+            android:drawablePadding="4dp"
             android:fontFeatureSettings="tnum"
+            android:gravity="center"
             android:maxLines="1"
-            android:paddingHorizontal="4dp"
+            android:paddingHorizontal="8dp"
             android:textSize="14sp" />
 
         <ImageButton
@@ -259,8 +283,48 @@
         android:padding="4dp"
         android:visibility="gone">
 
+        <!-- qué figura, o qué se mide -->
+        <LinearLayout
+            android:id="@+id/cuales"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="@drawable/segmentos"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/flecha"
+                style="@style/Segmento"
+                android:text="@string/flecha" />
+
+            <TextView
+                android:id="@+id/recuadro"
+                style="@style/Segmento"
+                android:text="@string/recuadro" />
+
+            <TextView
+                android:id="@+id/nube"
+                style="@style/Segmento"
+                android:text="@string/nube" />
+
+            <TextView
+                android:id="@+id/distancia"
+                style="@style/Segmento"
+                android:text="@string/distancia" />
+
+            <TextView
+                android:id="@+id/area"
+                style="@style/Segmento"
+                android:text="@string/area" />
+
+            <TextView
+                android:id="@+id/escala"
+                style="@style/Segmento"
+                android:text="@string/escala" />
+        </LinearLayout>
+
         <LinearLayout
             android:id="@+id/tintas"
+            android:orientation="horizontal"
             android:layout_width="match_parent"
             android:layout_height="48dp" />
 
@@ -287,6 +351,24 @@
                 android:src="@drawable/goma" />
 
             <ImageButton
+                android:id="@+id/escribir"
+                style="@style/Util"
+                android:contentDescription="@string/escribir"
+                android:src="@drawable/texto" />
+
+            <ImageButton
+                android:id="@+id/figuras"
+                style="@style/Util"
+                android:contentDescription="@string/figuras"
+                android:src="@drawable/figuras" />
+
+            <ImageButton
+                android:id="@+id/medir"
+                style="@style/Util"
+                android:contentDescription="@string/medir"
+                android:src="@drawable/regla" />
+
+            <ImageButton
                 android:id="@+id/nota"
                 style="@style/Util"
                 android:contentDescription="@string/poner_nota"
@@ -297,24 +379,6 @@
                 style="@style/Util"
                 android:contentDescription="@string/firma_mano"
                 android:src="@drawable/firma" />
-
-            <ImageButton
-                android:id="@+id/deshacer"
-                style="@style/Util"
-                android:contentDescription="@string/deshacer"
-                android:src="@drawable/deshacer" />
-
-            <ImageButton
-                android:id="@+id/rehacer"
-                style="@style/Util"
-                android:contentDescription="@string/rehacer"
-                android:src="@drawable/rehacer" />
-
-            <ImageButton
-                android:id="@+id/listo"
-                style="@style/Util"
-                android:contentDescription="@string/listo"
-                android:src="@drawable/listo" />
         </LinearLayout>
     </LinearLayout>
 
@@ -457,40 +521,60 @@
                 android:src="@drawable/volver" />
 
             <TextView
+                android:id="@+id/titulo_panel"
+                style="@style/Titular"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="8dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:singleLine="true"
+                android:textSize="20sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="8dp"
+            android:paddingBottom="4dp">
+
+            <ImageButton
                 android:id="@+id/pestana_indice"
-                style="@style/Titular"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="@drawable/toque"
-                android:gravity="center"
-                android:singleLine="true"
-                android:text="@string/indice"
-                android:textSize="15sp" />
+                style="@style/Util"
+                android:contentDescription="@string/indice"
+                android:src="@drawable/indice" />
 
-            <TextView
+            <ImageButton
                 android:id="@+id/pestana_paginas"
-                style="@style/Titular"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="@drawable/toque"
-                android:gravity="center"
-                android:singleLine="true"
-                android:text="@string/paginas"
-                android:textSize="15sp" />
+                style="@style/Util"
+                android:contentDescription="@string/paginas"
+                android:src="@drawable/hojas" />
 
-            <TextView
+            <ImageButton
                 android:id="@+id/pestana_marcadores"
-                style="@style/Titular"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="@drawable/toque"
-                android:gravity="center"
-                android:singleLine="true"
-                android:text="@string/marcadores"
-                android:textSize="15sp" />
+                style="@style/Util"
+                android:contentDescription="@string/marcadores"
+                android:src="@drawable/marcador" />
+
+            <ImageButton
+                android:id="@+id/pestana_notas"
+                style="@style/Util"
+                android:contentDescription="@string/notas"
+                android:src="@drawable/comentarios" />
+
+            <ImageButton
+                android:id="@+id/pestana_capas"
+                style="@style/Util"
+                android:contentDescription="@string/capas"
+                android:src="@drawable/capas"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/pestana_resultados"
+                style="@style/Util"
+                android:contentDescription="@string/resultados"
+                android:src="@drawable/buscar"
+                android:visibility="gone" />
         </LinearLayout>
 
         <ListView
@@ -527,6 +611,17 @@
             android:scrollbarStyle="outsideOverlay"
             android:visibility="gone" />
 
+        <ListView
+            android:id="@+id/apuntadas"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:fastScrollEnabled="true"
+            android:scrollbarStyle="outsideOverlay"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/sin_marcadores"
             style="@style/Suave"
@@ -535,7 +630,6 @@
             android:gravity="center"
             android:lineSpacingMultiplier="1.15"
             android:padding="32dp"
-            android:text="@string/sin_marcadores"
             android:textSize="16sp"
             android:visibility="gone" />
     </LinearLayout>

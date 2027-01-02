@@ -29,6 +29,7 @@ const NUEVO_ENTEROS: usize = 179; // NewIntArray
 const NUEVO_REALES: usize = 181; // NewFloatArray
 const LEE_BYTES: usize = 200; // GetByteArrayRegion
 const LEE_ENTEROS: usize = 203; // GetIntArrayRegion
+const LEE_LARGOS: usize = 204; // GetLongArrayRegion
 const LEE_REALES: usize = 205; // GetFloatArrayRegion
 const PON_BYTES: usize = 208; // SetByteArrayRegion
 const PON_ENTEROS: usize = 211; // SetIntArrayRegion
@@ -54,6 +55,10 @@ pub unsafe fn bytes(e: Env, a: Obj) -> Vec<u8> {
 /// Un `int[]`.
 pub unsafe fn lee_enteros(e: Env, a: Obj) -> Vec<i32> {
     copiado(e, a, LEE_ENTEROS)
+}
+/// Un `long[]`.
+pub unsafe fn lee_largos(e: Env, a: Obj) -> Vec<i64> {
+    copiado(e, a, LEE_LARGOS)
 }
 /// Un `float[]`.
 pub unsafe fn lee_reales(e: Env, a: Obj) -> Vec<f32> {

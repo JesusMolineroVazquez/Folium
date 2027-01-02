@@ -63,6 +63,8 @@ pub struct Doc {
     pub(crate) cachés: crate::cache::Caches,
     /// Lo que se ha cambiado y aún no está en el fichero.
     pub(crate) cambios: crate::escribe::Cambios,
+    /// Las capas que se han encendido o apagado, y cómo están.
+    pub(crate) a_mano: RwLock<HashMap<u32, bool>>,
 }
 
 thread_local! {
@@ -96,6 +98,7 @@ impl Doc {
             nombres: Default::default(),
             cachés: Default::default(),
             cambios: Default::default(),
+            a_mano: Default::default(),
         };
         let mut bien = false;
         if let Some(t) = doc.leer_xref() {
@@ -450,6 +453,10 @@ impl Doc {
     /// Suelta las imágenes ya descomprimidas, que es lo que más ocupa. Si hacen falta otra vez, se vuelven a leer.
     pub fn aligera(&self) {
         self.cachés.imagenes.lock().unwrap().clear();
+    }
+    /// ¿Está cifrado? Con contraseña o sin ella.
+    pub fn esta_cifrado(&self) -> bool {
+        self.crypt.is_some()
     }
     /// El sitio que tiene ese nombre, o nada.
     pub(crate) fn nombre(&self, n: &[u8]) -> Obj {

@@ -103,7 +103,7 @@ pub fn abre(padre: H, pagina: usize, c: &Campo) {
 /// Lo lleva encima de su campo, que se mueve con la página.
 pub fn coloca() {
     let Some((v, pagina, campo, alto)) = con(|b| (b.v, b.pagina, b.campo.clone(), b.alto)) else { return };
-    let Some(Some((c, e, izq))) = app::con(|a| a.vista.as_ref().map(|v| (v.en_ventana(pagina, campo.caja), v.escala(), a.izq()))) else { return };
+    let Some(Some((c, e, izq, arr))) = app::con(|a| a.vista.as_ref().map(|v| (v.en_ventana(pagina, campo.caja), v.escala(), a.izq(), a.arr()))) else { return };
     unsafe {
         let (w, h) = ((c[2] - c[0]).max(40.0) as i32 + 2, (c[3] - c[1]).max(14.0) as i32 + 2);
         let nuevo = ((campo.letra as f64 * e) as i32).clamp(9, (h - 4).max(9));
@@ -118,7 +118,7 @@ pub fn coloca() {
                 DeleteObject(f);
             }
         }
-        SetWindowPos(v, null_mut(), c[0] as i32 + izq - 1, c[1] as i32 - 1, w, h, 0x14);
+        SetWindowPos(v, null_mut(), c[0] as i32 + izq - 1, c[1] as i32 + arr - 1, w, h, 0x14);
     }
 }
 /// Deja de escribir; si `vale`, lo escrito se queda en el campo.

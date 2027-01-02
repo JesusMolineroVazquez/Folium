@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 /// Con esto ya hay para hartarse.
 const TOPE: usize = 200_000;
 const HILOS: usize = 3;
+/// De cuántas se guarda la frase, para enseñarlas en una lista: más abajo no llega nadie.
+const FRASES: usize = 5000;
 
 /// Una de las veces que está: la página y cuál de las de esa página.
 pub type Vez = (usize, usize);
@@ -18,6 +20,9 @@ struct Hallado {
     /// De cada página en la que está, desde y hasta qué letra.
     v: BTreeMap<usize, Arc<Vec<(u32, u32)>>>,
     total: usize,
+    /// Las frases de las primeras de cada página, y cuántas hay.
+    frases: BTreeMap<usize, Vec<[String; 3]>>,
+    frases_hay: usize,
     /// Las páginas ya miradas que todavía esperan a alguna de antes.
     sueltas: Vec<usize>,
     /// Cuántas van seguidas desde la primera.
@@ -96,6 +101,11 @@ impl Busqueda {
         }
         h.v.range(..v.0).next_back().or_else(|| h.v.iter().next_back()).map(|p| (*p.0, p.1.len() - 1))
     }
+    /// Las que se pueden enseñar en una lista, por orden: cuál es y su frase, partida en lo de antes, lo buscado y lo de después.
+    pub fn lista(&self) -> Vec<(Vez, [String; 3])> {
+        let h = self.c.h.lock().unwrap();
+        h.frases.iter().flat_map(|(p, v)| v.iter().enumerate().map(|(k, f)| ((*p, k), f.clone()))).collect()
+    }
     /// Qué número hace, contando desde el principio del documento.
     pub fn numero(&self, v: Vez) -> usize {
         self.c.h.lock().unwrap().v.range(..v.0).map(|p| p.1.len()).sum::<usize>() + v.1 + 1
@@ -111,11 +121,16 @@ impl Comun {
                 break;
             }
             let i = (self.desde + k) % n;
-            let v = self.libro.texto_de_paso(i).busca(&self.aguja);
-            let mut h = self.h.lock().unwrap();
+            let t = self.libro.texto_de_paso(i);
+            let v = t.busca(&self.aguja);
             let hay = !v.is_empty();
+            let caben = if hay { FRASES.saturating_sub(self.h.lock().unwrap().frases_hay) } else { 0 };
+            let frases: Vec<_> = v.iter().take(caben).map(|(a, b)| t.frase(*a as usize, *b as usize)).collect();
+            let mut h = self.h.lock().unwrap();
             if hay && h.total < TOPE {
                 h.total += v.len();
+                h.frases_hay += frases.len();
+                h.frases.insert(i, frases);
                 h.v.insert(i, Arc::new(v));
             }
             h.sueltas.push(k);

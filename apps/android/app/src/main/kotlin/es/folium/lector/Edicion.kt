@@ -11,11 +11,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.provider.DocumentsContract
 import android.security.KeyChain
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import android.text.InputFilter
 import android.text.InputType
 import android.view.ActionMode
@@ -26,8 +22,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -35,6 +33,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.IOException
+import java.text.DecimalFormatSymbols
 import kotlin.concurrent.thread
 
 /** Todo lo que cambia el documento: la barra de dibujar, las notas, los campos, guardar y firmar. */
@@ -42,7 +41,21 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     private val aqui = Handler(Looper.getMainLooper())
     private val barra = a.findViewById<View>(R.id.pinceles)
     private val guardar = a.findViewById<ImageButton>(R.id.guardar)
-    private val utiles = mapOf(Util.LAPIZ to R.id.lapiz, Util.ROTULADOR to R.id.rotulador, Util.GOMA to R.id.goma, Util.NOTA to R.id.nota, Util.MANO to R.id.firmar_mano)
+    private val utiles = mapOf(
+        Util.LAPIZ to R.id.lapiz, Util.ROTULADOR to R.id.rotulador, Util.GOMA to R.id.goma, Util.TEXTO to R.id.escribir, Util.NOTA to R.id.nota,
+        Util.MANO to R.id.firmar_mano,
+    )
+    private val cuales = mapOf(
+        Util.FLECHA to R.id.flecha, Util.RECUADRO to R.id.recuadro, Util.NUBE to R.id.nube, Util.DISTANCIA to R.id.distancia, Util.AREA to R.id.area,
+        Util.ESCALA to R.id.escala,
+    )
+
+    /** La última figura y la última medida que se eligieron: su botón vuelve a ellas. */
+    private var figura = Util.FLECHA
+    private var medida = Util.DISTANCIA
+
+    /** Lo que se iba a medir cuando hubo que decir la escala. */
+    private var luegoMide: Util? = null
     private val colores = List(5) { muestra { pon(it, null) } }
     private val gruesos = List(3) { muestra { pon(null, it) } }
 
@@ -57,12 +70,18 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     private var descartado = false
     private var ocupado = false
 
+    /** Las filas de la barra de dibujar. */
+    val filas get() = pluma?.util?.let { if (!dibujando) 1 else if (it.figura >= 0) 3 else if (it.conTinta) 2 else 1 } ?: 1
+
     private val pluma get() = vista.pluma
     private val estado get() = a.doc?.con { Motor.estado(it) } ?: 0
     val sinGuardar get() = estado and 1 != 0
 
     init {
         for ((u, v) in utiles) a.findViewById<View>(v).setOnClickListener { usa(u) }
+        a.findViewById<View>(R.id.figuras).setOnClickListener { usa(if (pluma?.util in FIGURAS) pluma!!.util else figura) }
+        a.findViewById<View>(R.id.medir).setOnClickListener { usa(if (pluma?.util?.mide == true) pluma!!.util else medida) }
+        for ((u, v) in cuales) a.findViewById<View>(v).setOnClickListener { if (pluma?.util != u) usa(u) }
         a.findViewById<View>(R.id.deshacer).setOnClickListener { deshace(true) }
         a.findViewById<View>(R.id.rehacer).setOnClickListener { deshace(false) }
         a.findViewById<View>(R.id.listo).setOnClickListener { cierra() }
@@ -78,6 +97,13 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         vista.alCampo = ::campo
         vista.alNota = { i, n -> nota(i, n) }
         vista.alPoner = ::pon
+        vista.alHacer = ::hecha
+        vista.alFaltarEscala = {
+            pluma?.util = Util.ESCALA
+            luegoMide = Util.AREA
+            avisa(R.string.falta_escala)
+            alDia()
+        }
         vista.alColocar = { i, n, c -> conPermiso { hecho(cambia { Motor.coloca(it, i, n.id, c) }, i) } }
         vista.alElegir = { si ->
             if (!si) modo?.finish() else if (modo == null) modo = vista.startActionMode(opciones, ActionMode.TYPE_FLOATING)
@@ -90,6 +116,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     private fun di(t: Int) = Toast.makeText(a, t, Toast.LENGTH_SHORT).show()
+    private fun avisa(t: Int) = Toast.makeText(a, t, Toast.LENGTH_LONG).show()
 
     // ---- la barra ----
 
@@ -133,8 +160,19 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         else if (u == Util.MANO && Mano.guardada(a) == null) return dibujaMano { usa(u) }
         else {
             p.util = u
-            if (u == Util.NOTA) di(R.string.toca_nota)
-            if (u == Util.MANO) di(R.string.toca_firma)
+            luegoMide = null
+            if (u in FIGURAS) figura = u
+            if (u == Util.DISTANCIA || u == Util.AREA) medida = u
+            when (u) {
+                Util.NOTA -> di(R.string.toca_nota)
+                Util.MANO -> di(R.string.toca_firma)
+                Util.TEXTO -> di(R.string.toca_texto)
+                Util.FLECHA, Util.RECUADRO, Util.NUBE -> di(R.string.haz_figura)
+                Util.DISTANCIA -> avisa(R.string.haz_distancia)
+                Util.AREA -> avisa(R.string.haz_area)
+                Util.ESCALA -> avisa(R.string.haz_escala)
+                else -> Unit
+            }
         }
         alDia()
     }
@@ -144,24 +182,35 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         val p = pluma
         val e = estado
         a.vuelve()
+        a.margenes()
         guardar.visibility = if (e and 1 != 0) View.VISIBLE else View.GONE
+        for (v in intArrayOf(R.id.deshacer, R.id.rehacer, R.id.listo)) a.findViewById<View>(v).visibility = if (dibujando) View.VISIBLE else View.GONE
+        for (v in intArrayOf(R.id.ver_indice, R.id.buscar)) a.findViewById<View>(v).visibility = if (dibujando) View.GONE else View.VISIBLE
         val noche = vista.noche
         val sobre = a.getColor(if (noche) R.color.sobre_noche else R.color.sobre)
         val acento = a.getColor(if (noche) R.color.tirador_noche else R.color.primario)
         barra.backgroundTintList = ColorStateList.valueOf(a.getColor(if (noche) R.color.pildora_noche else R.color.superficie_alta))
-        for ((u, v) in utiles) a.findViewById<ImageButton>(v).apply {
-            val puesto = p?.util == u
+        val botones = utiles.map { (u, v) -> v to (p?.util == u) } + (R.id.figuras to (p?.util in FIGURAS)) + (R.id.medir to (p?.util?.mide == true))
+        for ((v, puesto) in botones) a.findViewById<ImageButton>(v).apply {
             isSelected = puesto
             setBackgroundResource(if (puesto) R.drawable.segmento else R.drawable.toque)
             backgroundTintList = if (puesto) ColorStateList.valueOf(acento) else null
             imageTintList = ColorStateList.valueOf(if (!puesto) sobre else a.getColor(if (noche) R.color.indice_noche else R.color.sobre_primario))
         }
-        for ((v, si) in listOf(R.id.deshacer to (e and 2 != 0), R.id.rehacer to (e and 4 != 0), R.id.listo to true)) a.findViewById<ImageButton>(v).apply {
+        a.findViewById<View>(R.id.cuales).visibility = if (p != null && p.util.figura >= 0) View.VISIBLE else View.GONE
+        for ((u, v) in cuales) a.findViewById<TextView>(v).apply {
+            val puesto = p?.util == u
+            visibility = if (p != null && p.util.mide == u.mide) View.VISIBLE else View.GONE
+            isSelected = puesto
+            backgroundTintList = ColorStateList.valueOf(if (puesto) acento else 0)
+            setTextColor(if (!puesto) sobre else a.getColor(if (noche) R.color.indice_noche else R.color.sobre_primario))
+        }
+        for ((v, si) in listOf(R.id.deshacer to (e and 2 != 0 || p?.figuras?.viva != null), R.id.rehacer to (e and 4 != 0), R.id.listo to true)) a.findViewById<ImageButton>(v).apply {
             isEnabled = si
             imageTintList = ColorStateList.valueOf(sobre)
             imageAlpha = if (si) 255 else 90
         }
-        val conTinta = p?.util == Util.LAPIZ || p?.util == Util.ROTULADOR
+        val conTinta = p?.util?.conTinta == true
         a.findViewById<View>(R.id.tintas).visibility = if (conTinta) View.VISIBLE else View.GONE
         if (p == null || !conTinta) return
         val (c, g) = p.tintas.puesto(p.util)
@@ -231,6 +280,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     fun deshace(atras: Boolean) {
+        if (atras && pluma?.figuras?.quitaPunto() == true) return
         if (a.doc?.con { Motor.deshace(it, atras) } != true) return
         pluma?.olvida()
         vista.cambiada()
@@ -250,6 +300,18 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
 
     private fun pon(u: Util, i: Int, p: FloatArray) {
         when (u) {
+            Util.TEXTO -> {
+                // el que ya hay ahí, se cambia
+                val ya = a.doc?.con { Motor.notaEn(it, i, p[0], p[1], 0f) }?.let { vista.encima(i)?.nota(it) }?.takeIf { it.clase == Nota.LETRERO && !it.fija }
+                if (ya != null) letrero(i, ya) else pideLetrero(R.string.escribir, "", null) { t ->
+                    val x = pluma?.tintas ?: return@pideLetrero
+                    if (t.isBlank()) return@pideLetrero
+                    recuerda(t)
+                    // en un plano, una letra de folio no se vería
+                    val letra = x.grosor(Util.TEXTO) * (vista.lado(i) / 595f).coerceAtLeast(1f)
+                    conPermiso { hecho(cambia { Motor.ponTexto(it, i, p[0], p[1], t.toByteArray(), x.tinta(Util.TEXTO), letra) }, i) }
+                }
+            }
             Util.NOTA -> {
                 pluma?.util = Util.NADA
                 alDia()
@@ -278,6 +340,86 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         }
     }
 
+    // ---- escribir encima ----
+
+    /** Cambia lo que dice un texto; si se deja en blanco, se quita. */
+    private fun letrero(i: Int, n: Nota) = pideLetrero(R.string.cambiar_texto, n.texto, { quita(i, n) }) { t ->
+        if (t.isBlank()) quita(i, n) else if (t != n.texto) conPermiso { hecho(cambia { Motor.escribe(it, i, n.id, t.toByteArray()) }, i) }
+    }
+
+    /** Los últimos textos cortos, que suelen ser el nombre o el DNI de quien rellena el papel. */
+    private val ajustes = a.getSharedPreferences("folium", android.content.Context.MODE_PRIVATE)
+    private val ultimos get() = ajustes.getString("textos", "")!!.lines().filter { it.isNotEmpty() }
+
+    private fun recuerda(t: String) {
+        // las fechas y los importes no se repiten
+        if (t.length > 24 || '\n' in t || t == "X" || t[0].isDigit()) return
+        ajustes.edit().putString("textos", (listOf(t) + (ultimos - t)).take(5).joinToString("\n")).apply()
+    }
+
+    private fun pideLetrero(titulo: Int, ini: String, quita: (() -> Unit)?, si: (String) -> Unit) {
+        val hoy = java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT).run {
+            // con el año entero, como se escribe en un papel
+            (this as? java.text.SimpleDateFormat)?.apply { if ("yyyy" !in toPattern()) applyPattern(toPattern().replace("yy", "y").replace(Regex("y+"), "yyyy")) }
+            format(java.util.Date())
+        }
+        texto(titulo, ini, quita, "", if (ini.isEmpty()) listOf(hoy, "X") + ultimos.take(3) else emptyList()) { t ->
+            val mal = Motor.sinLetra(t.toByteArray())
+            if (mal == 0) return@texto si(t.trimEnd())
+            AlertDialog.Builder(a).setMessage(a.getString(R.string.sin_esa_letra, String(Character.toChars(mal)))).setPositiveButton(R.string.aceptar) { _, _ ->
+                pideLetrero(titulo, t, quita, si)
+            }.show()
+        }
+    }
+
+    // ---- figuras y medidas ----
+
+    private fun hecha(f: Figuras.Hecha) {
+        val falta = f.util == Util.ESCALA || f.util.mide && a.doc?.con { Motor.hayEscala(it, f.pagina, f.puntos[0][0], f.puntos[0][1]) } != true
+        if (falta) pideEscala(f, "") else pon(f)
+    }
+
+    private fun pon(f: Figuras.Hecha) {
+        val id = cambia { Motor.figura(it, f.pagina, f.util.figura, f.todos, f.tinta, f.grosor) }
+        if (id >= 0) pluma?.puesta(f) else pluma?.figuras?.deja()
+        hecho(id)
+    }
+
+    /** Pregunta lo que mide de verdad la línea que se acaba de hacer. Ella misma se queda puesta, ya con su medida. */
+    private fun pideEscala(f: Figuras.Hecha, ini: String) {
+        a.pregunta(R.string.escala_titulo, a.getString(R.string.escala_pide), false, { pluma?.figuras?.deja() }, a.getString(R.string.escala_pista), ini) { t ->
+            if (a.doc?.con { Motor.ponEscala(it, f.pagina, f.todos, t.toByteArray(), DecimalFormatSymbols.getInstance().decimalSeparator == ',') } != true) {
+                avisa(R.string.escala_mal)
+                return@pregunta pideEscala(f, t)
+            }
+            pon(f)
+            val luego = luegoMide ?: Util.DISTANCIA
+            if (f.util == Util.ESCALA) usa(luego)
+            di(R.string.escala_puesta)
+        }
+    }
+
+    private fun colorea(i: Int, n: Nota) {
+        val v = Tintas.COLORES[if (n.clase == Nota.RESALTADO || n.clase == Nota.NOTA) 1 else 0]
+        var d: AlertDialog? = null
+        val d1 = a.resources.displayMetrics.density
+        val fila = LinearLayout(a).apply {
+            val aire = resources.getDimensionPixelSize(R.dimen.dialogo)
+            setPadding(aire, aire / 2, aire, aire / 2)
+            v.forEachIndexed { k, color ->
+                addView(muestra {
+                    d?.dismiss()
+                    conPermiso { hecho(cambia { Motor.pinta(it, i, n.id, color) }, i) }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, (56 * d1).toInt(), 1f)
+                    setImageDrawable(redondo(0xFF000000.toInt() or color, 32 * d1, null))
+                    contentDescription = a.getString(R.string.color_n, k + 1)
+                })
+            }
+        }
+        d = AlertDialog.Builder(a).setTitle(R.string.color).setView(fila).setNegativeButton(R.string.cancelar, null).show()
+    }
+
     // ---- lo elegido ----
 
     private var modo: ActionMode? = null
@@ -285,6 +427,13 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         override fun onCreateActionMode(m: ActionMode, menu: Menu): Boolean {
             val (_, n) = pluma?.elegida ?: return false
             if (!n.fija) menu.add(0, R.string.quitar, 0, R.string.quitar).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            if (n.colorida) menu.add(0, R.string.color, 2, R.string.color).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            // lo que dice una medida es suyo, y no un comentario
+            if (n.clase == Nota.DISTANCIA || n.clase == Nota.AREA) return true
+            if (n.clase == Nota.LETRERO && !n.fija) {
+                menu.add(0, R.string.cambiar_texto, 1, R.string.cambiar_texto).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                return true
+            }
             val t = if (n.texto.isNotBlank()) R.string.ver_comentario else R.string.comentar
             if (!n.fija || n.texto.isNotBlank()) menu.add(0, R.string.comentar, 1, t).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             return menu.size() > 0
@@ -295,7 +444,12 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         override fun onActionItemClicked(m: ActionMode, i: MenuItem): Boolean {
             val (p, n) = pluma?.elegida ?: return true
             pluma?.suelta()
-            if (i.itemId == R.string.quitar) quita(p, n) else nota(p, n)
+            when (i.itemId) {
+                R.string.quitar -> quita(p, n)
+                R.string.color -> colorea(p, n)
+                R.string.cambiar_texto -> letrero(p, n)
+                else -> nota(p, n)
+            }
             return true
         }
 
@@ -333,7 +487,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
     }
 
     /** Pide un texto largo. */
-    private fun texto(titulo: Int, ini: String, quita: (() -> Unit)?, autor: String = "", si: (String) -> Unit) {
+    private fun texto(titulo: Int, ini: String, quita: (() -> Unit)?, autor: String = "", rapidos: List<String> = emptyList(), si: (String) -> Unit) {
         val c = EditText(a).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 3
@@ -343,9 +497,26 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
             setSelection(text.length)
         }
         val t = a.getString(titulo) + if (autor.isBlank()) "" else " · $autor"
-        val d = AlertDialog.Builder(a).setTitle(t).setView(caja(c)).setPositiveButton(R.string.aceptar) { _, _ -> si(c.text.toString()) }.setNegativeButton(R.string.cancelar, null)
+        var v: AlertDialog? = null
+        // lo que más se escribe, con un toque
+        val fila = HorizontalScrollView(a).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(LinearLayout(a).apply {
+                for (x in rapidos) addView(Button(a, null, android.R.attr.borderlessButtonStyle).apply {
+                    text = x
+                    isAllCaps = false
+                    setOnClickListener {
+                        v?.dismiss()
+                        si(x)
+                    }
+                })
+            })
+        }
+        val d = AlertDialog.Builder(a).setTitle(t).setView(if (rapidos.isEmpty()) caja(c) else caja(c, fila)).setPositiveButton(R.string.aceptar) { _, _ -> si(c.text.toString()) }
+            .setNegativeButton(R.string.cancelar, null)
         if (quita != null) d.setNeutralButton(R.string.quitar) { _, _ -> quita() }
-        conTeclado(d.create(), c)
+        v = d.create()
+        conTeclado(v, c)
     }
 
     private fun caja(vararg v: View) = LinearLayout(a).apply {
@@ -454,16 +625,16 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         }
     }
 
-    private fun entero(f: ParcelFileDescriptor) = OsConstants.S_ISREG(Os.fstat(f.fileDescriptor).st_mode)
-
     fun guarda(luego: (() -> Unit)? = null) {
         val d = a.doc ?: return
         val u = a.uri ?: return
+        // en la copia que guarda Folium nadie encontraría los cambios
+        if (a.prestado) return guardaCopia(luego, R.string.guardar_prestado)
         aparte({
             try {
                 val f = a.contentResolver.openFileDescriptor(u, "rw") ?: throw IOException()
                 // en una tubería no se puede añadir nada detrás de lo que hay
-                if (f.use { entero(it) }) a.contentResolver.openFileDescriptor(u, "rw")?.let { g -> pega(d.con { Motor.guarda(it, g.detachFd()) }) } ?: Pega.DISCO
+                if (f.use(Ficheros::entero)) a.contentResolver.openFileDescriptor(u, "rw")?.use { g -> pega(d.con { Motor.guarda(it, Ficheros.suelto(g)) }) } ?: Pega.DISCO
                 else Pega.DISCO
             } catch (e: Exception) {
                 // cada aplicación dice a su manera que no deja
@@ -506,8 +677,9 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         if (cual == SITIO && u != null) f?.invoke(u)
     }
 
-    fun guardaCopia(luego: (() -> Unit)? = null) {
+    fun guardaCopia(luego: (() -> Unit)? = null, porque: Int? = null) {
         if (a.doc == null) return
+        if (porque != null) Toast.makeText(a, porque, Toast.LENGTH_LONG).show()
         dondeVa(a.nombre.removeSuffix(".pdf") + ".pdf") { u ->
             aparte({ escribeEn(u, null) }) { r -> if (bien(r)) sigueCon(u, R.string.guardado, luego) }
         }
@@ -520,39 +692,17 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         return false
     }
 
-    /** ¿Son el mismo fichero, aunque lleguen con otra dirección? */
-    private fun mismo(u: Uri): Boolean {
-        val suyo = a.uri ?: return false
-        if (u == suyo) return true
-        fun cual(x: Uri) = a.contentResolver.openFileDescriptor(x, "r")?.use { f -> Os.fstat(f.fileDescriptor).let { it.st_dev to it.st_ino } }
-        return try {
-            cual(u) == cual(suyo)
-        } catch (e: Exception) {
-            false
-        }
-    }
+    private fun mismo(u: Uri) = a.uri?.let { Ficheros.mismo(a, u, it) } == true
 
     /** Escribe el documento con los cambios, o con esa firma, en un fichero recién hecho. Nunca en el que está abierto: se vaciaría. */
     private fun escribeEn(u: Uri, cola: ByteArray?): Pega {
         if (mismo(u)) return Pega.OTRO
         val r = try {
-            val f = try {
-                a.contentResolver.openFileDescriptor(u, "rwt")
-            } catch (e: Exception) {
-                a.contentResolver.openFileDescriptor(u, "wt")
-            }
-            if (f == null) Pega.DISCO else pega(a.doc?.con { Motor.copia(it, f.detachFd(), cola) })
+            Ficheros.vacio(a, u)?.use { f -> pega(a.doc?.con { Motor.copia(it, Ficheros.suelto(f), cola) }) } ?: Pega.DISCO
         } catch (e: Exception) {
             Pega.DISCO
         }
-        if (r != Pega.NO) {
-            // que no quede un fichero a medias que parezca bueno
-            try {
-                DocumentsContract.deleteDocument(a.contentResolver, u)
-            } catch (_: Exception) {
-                // pues se queda
-            }
-        }
+        if (r != Pega.NO) Ficheros.tira(a, u)
         return r
     }
 
@@ -562,14 +712,8 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
         aparta()
         Toast.makeText(a, t, Toast.LENGTH_LONG).show()
         if (luego != null) return luego()
-        for (m in intArrayOf(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
-            try {
-                a.contentResolver.takePersistableUriPermission(u, m)
-                break
-            } catch (_: SecurityException) {
-                // se sigue igual, pero no saldrá en la lista
-            }
-        }
+        // si no dejan, se sigue igual
+        Ficheros.recuerda(a, u)
         a.sigueCon(u)
     }
 
@@ -790,19 +934,11 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
             if (cola != null) return if (escribeEn(u, cola) == Pega.NO) null else a.getString(R.string.copia_mal)
             mal = porque()
         } catch (e: Exception) {
-            tira(u)
+            Ficheros.tira(a, u)
             return a.getString(R.string.certificado_mal)
         }
-        tira(u)
+        Ficheros.tira(a, u)
         return mal
-    }
-
-    private fun tira(u: Uri) {
-        try {
-            DocumentsContract.deleteDocument(a.contentResolver, u)
-        } catch (_: Exception) {
-            // pues se queda, vacío
-        }
     }
 
     // ---- mirar las firmas ----
@@ -843,6 +979,7 @@ class Edicion(private val a: Lector, private val vista: VistaPdf) {
 
     private companion object {
         const val SITIO = 2
+        val FIGURAS = setOf(Util.FLECHA, Util.RECUADRO, Util.NUBE)
 
         /** Lo que se guardan unos cambios a medias: dos meses. */
         const val GUARDA = 60L * 24 * 3_600_000

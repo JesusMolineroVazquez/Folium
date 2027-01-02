@@ -53,7 +53,7 @@ pub fn enlaces(doc: &Doc, i: usize) -> Vec<Enlace> {
     con_pila(|| doc.pagina(i).map(|p| lee_enlaces(doc, i, &p)).unwrap_or_default())
 }
 
-fn lee_indice(doc: &Doc) -> Vec<Entrada> {
+pub(crate) fn lee_indice(doc: &Doc) -> Vec<Entrada> {
     let mut v = vec![];
     let raiz = doc.at(&doc.catalogo(), "Outlines");
     let Some(raiz) = raiz.as_dict() else { return v };

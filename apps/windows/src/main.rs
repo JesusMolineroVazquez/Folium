@@ -17,19 +17,35 @@ mod campos;
 #[cfg(windows)]
 mod certificado;
 #[cfg(windows)]
+mod compartir;
+#[cfg(windows)]
+mod fotos;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod idioma;
+#[cfg(windows)]
 mod imprime;
 #[cfg(windows)]
 mod inicio;
+#[cfg(windows)]
+mod instala;
 #[cfg(windows)]
 mod lateral;
 #[cfg(windows)]
 mod lienzo;
 #[cfg(windows)]
 mod mano;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mesa;
 #[cfg(windows)]
 mod ordenes;
 #[cfg(windows)]
+mod organiza;
+#[cfg(windows)]
 mod panel;
+#[cfg(windows)]
+mod pestanas;
 #[cfg(windows)]
 mod portapapeles;
 #[cfg(windows)]

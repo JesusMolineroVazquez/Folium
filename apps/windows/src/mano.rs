@@ -1,6 +1,7 @@
 //! La firma hecha a mano: se dibuja una vez con el ratón, el dedo o el lápiz, y se guarda en %APPDATA%\Folium\firma.txt.
 use crate::anotar::{Trazos, COLORES};
 use crate::api::*;
+use crate::idioma::t;
 use crate::recientes::{escribe, lee};
 use folium_core::anota::Estilo;
 use std::ptr::null_mut;
@@ -158,11 +159,11 @@ pub fn dibuja(padre: H, k: f64) -> bool {
     // SAFETY: `d` vive hasta que la ventana se destruye, que es antes de recogerlo
     unsafe {
         (*d).hoja = RECT { x0: e(16), y0: e(44), x1: e(544), y1: e(244) };
-        crate::pregunta::dialogo(padre, "Tu firma", "FoliumMano", proc_, d as isize, (560, 340), k, |_, pon| {
-            pon("STATIC", "Firma dentro del recuadro. Se guarda solo en este equipo.", 0, 0, [16, 14, 528, 22], 0);
-            pon("BUTTON", "Borrar", 0x00010000, 0, [16, 256, 92, 30], 3);
-            pon("BUTTON", "Aceptar", 0x00010001, 0, [352, 256, 92, 30], 1);
-            pon("BUTTON", "Cancelar", 0x00010000, 0, [452, 256, 92, 30], 2);
+        crate::pregunta::dialogo(padre, t("Tu firma"), "FoliumMano", proc_, d as isize, (560, 340), k, |_, pon| {
+            pon("STATIC", t("Firma dentro del recuadro. Se guarda solo en este equipo."), 0, 0, [16, 14, 528, 22], 0);
+            pon("BUTTON", t("Borrar"), 0x00010000, 0, [16, 256, 92, 30], 3);
+            pon("BUTTON", t("Aceptar"), 0x00010001, 0, [352, 256, 92, 30], 1);
+            pon("BUTTON", t("Cancelar"), 0x00010000, 0, [452, 256, 92, 30], 2);
             null_mut()
         }, || (*d).hecho, |_| ());
         let d = Box::from_raw(d);

@@ -1,9 +1,11 @@
-//! Lo que va a la izquierda del documento además del índice: las pestañas de arriba, las páginas en pequeño y los marcadores.
+//! Lo que va a la izquierda del documento además del índice: las pestañas de arriba, las páginas en pequeño, los marcadores y las listas
+//! de notas, de capas y de lo encontrado.
 use crate::api::*;
 use crate::app;
 use crate::apuntes::Marca;
 use crate::lienzo::Lienzo;
-use crate::ordenes::{menu_de_marca, orden, INDICE, MARCADORES, MINIATURAS};
+use crate::idioma::{di, t};
+use crate::ordenes::{menu_de_fila, menu_de_marca, orden, CAPAS, INDICE, LISTA, MARCADORES, MINIATURAS, NOTAS};
 use folium_visor::taller::Tesela;
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -16,15 +18,53 @@ pub enum Hoja {
     Indice,
     Paginas,
     Marcadores,
+    Notas,
+    Capas,
+    /// Lo encontrado: solo está mientras se busca.
+    Resultados,
 }
 impl Hoja {
-    pub const TODAS: [Hoja; 3] = [Hoja::Indice, Hoja::Paginas, Hoja::Marcadores];
+    /// Las que se recuerdan, en el orden de los ajustes.
+    pub const TODAS: [Hoja; 5] = [Hoja::Indice, Hoja::Paginas, Hoja::Marcadores, Hoja::Notas, Hoja::Capas];
     fn nombre(self) -> &'static str {
-        ["Índice", "Páginas", "Marcadores"][self as usize]
+        [t("Índice"), t("Páginas"), t("Marcadores"), t("Notas y subrayados"), t("Capas"), t("Resultados de la búsqueda")][self as usize]
     }
     fn orden(self) -> usize {
-        [INDICE, MINIATURAS, MARCADORES][self as usize]
+        [INDICE, MINIATURAS, MARCADORES, NOTAS, CAPAS, LISTA][self as usize]
     }
+    /// Lo que mide cada renglón, sin escalar. Nada si son páginas en pequeño.
+    fn renglon(self) -> Option<f64> {
+        match self {
+            Hoja::Indice | Hoja::Paginas => None,
+            Hoja::Marcadores => Some(RENGLON),
+            Hoja::Notas => Some(78.0),
+            Hoja::Capas => Some(32.0),
+            Hoja::Resultados => Some(54.0),
+        }
+    }
+    /// Su dibujo, en rayas dentro de un cuadro de -9 a 9.
+    fn dibujo(self) -> &'static [&'static [(i32, i32)]] {
+        match self {
+            Hoja::Indice => &[&[(-8, -6), (8, -6)], &[(-4, 0), (8, 0)], &[(-4, 6), (8, 6)]],
+            Hoja::Paginas => &[&[(-8, -8), (-1, -8), (-1, 0), (-8, 0), (-8, -8)], &[(2, -8), (9, -8), (9, 0), (2, 0), (2, -8)], &[(-8, 8), (-8, 3), (-1, 3), (-1, 8)], &[(2, 8), (2, 3), (9, 3), (9, 8)]],
+            Hoja::Marcadores => &[&[(-5, -8), (5, -8), (5, 8), (0, 3), (-5, 8), (-5, -8)]],
+            Hoja::Notas => &[&[(-8, -8), (8, -8), (8, 4), (1, 4), (-4, 9), (-4, 4), (-8, 4), (-8, -8)], &[(-4, -4), (5, -4)], &[(-4, 0), (3, 0)]],
+            Hoja::Capas => &[&[(0, -8), (9, -3), (0, 2), (-9, -3), (0, -8)], &[(-9, 2), (0, 7), (9, 2)]],
+            Hoja::Resultados => &[&[(-7, -2), (-5, -6), (-1, -8), (3, -6), (5, -2), (3, 2), (-1, 4), (-5, 2), (-7, -2)], &[(3, 2), (9, 8)]],
+        }
+    }
+}
+/// Un renglón de una lista: lo que pone arriba y lo que dice, con lo de en medio más marcado.
+#[derive(Default)]
+pub struct Renglon {
+    pub cabeza: String,
+    pub dice: [String; 3],
+    pub color: Option<[u8; 3]>,
+    /// Lleva una casilla, puesta o no.
+    pub casilla: Option<bool>,
+    pub nivel: u8,
+    pub floja: bool,
+    pub elegido: bool,
 }
 
 /// Medidas sin escalar: las pestañas, lo que se deja entre fichas, el número de debajo y el renglón de un marcador.
@@ -41,7 +81,8 @@ struct Lateral {
     k: f64,
     noche: bool,
     hoja: Hoja,
-    hay_indice: bool,
+    /// Las pestañas que hay, y si se pueden elegir.
+    hojas: Vec<(Hoja, bool)>,
     /// Lo que mide la zona de las tiras, sin la barra de desplazamiento.
     w: i32,
     h: i32,
@@ -53,7 +94,7 @@ struct Lateral {
     /// Lo que tiene el ratón encima: una pestaña, y una ficha y si es en su aspa.
     encima_arriba: Option<usize>,
     encima: Option<(usize, bool)>,
-    sitio: (i32, i32, bool, Hoja),
+    sitio: (i32, i32, i32, bool, Hoja),
     lienzo: Option<Lienzo>,
 }
 thread_local! {
@@ -64,7 +105,7 @@ fn con<R>(f: impl FnOnce(&mut Lateral) -> R) -> Option<R> {
 }
 
 /// Cómo se pinta: fondo, letra, letra floja, borde, acento y lo que tiene el ratón encima.
-fn colores(noche: bool) -> [u32; 6] {
+pub fn colores(noche: bool) -> [u32; 6] {
     if noche {
         [0x1E1C1B, 0xE8E8E8, 0xA0A0A0, 0x3A3634, 0xC2D67F, 0x302D2B]
     } else {
@@ -72,7 +113,7 @@ fn colores(noche: bool) -> [u32; 6] {
     }
 }
 /// De los colores de Windows a los de una imagen.
-fn al_reves(c: u32) -> u32 {
+pub fn al_reves(c: u32) -> u32 {
     (c & 0xFF) << 16 | c & 0xFF00 | c >> 16 & 0xFF
 }
 
@@ -82,14 +123,14 @@ impl Lateral {
     }
     /// El ancho y el alto de una ficha, con lo que la separa de la siguiente.
     fn paso(&self) -> (i32, i32) {
-        if self.hoja == Hoja::Marcadores {
-            return (self.w, self.e(RENGLON));
+        if let Some(h) = self.hoja.renglon() {
+            return (self.w, self.e(h));
         }
         let w = (self.w - self.e(AIRE)) / COLUMNAS as i32;
         (w, (w - self.e(AIRE)) * 13 / 10 + self.e(PIE + AIRE))
     }
     fn columnas(&self) -> usize {
-        if self.hoja == Hoja::Marcadores {
+        if self.hoja.renglon().is_some() {
             1
         } else {
             COLUMNAS
@@ -101,7 +142,7 @@ impl Lateral {
     /// Dónde cae una ficha.
     fn ficha(&self, i: usize) -> RECT {
         let (w, h) = self.paso();
-        let a = if self.hoja == Hoja::Marcadores { 0 } else { self.e(AIRE) };
+        let a = if self.hoja.renglon().is_some() { 0 } else { self.e(AIRE) };
         let x0 = a + (i % self.columnas()) as i32 * w;
         let y0 = ((i / self.columnas()) as i64 * h as i64 - self.y as i64).clamp(-1 << 30, 1 << 30) as i32 + self.e(AIRE) / if a == 0 { 2 } else { 1 };
         RECT { x0, y0, x1: x0 + w - a, y1: y0 + h - a }
@@ -122,11 +163,11 @@ impl Lateral {
         self.y = (self.y as i64).min(self.todo() - self.h as i64).max(0) as i32;
     }
     fn pestana(&self, i: usize) -> RECT {
-        let w = self.w_arriba();
-        RECT { x0: w * i as i32 / 3, y0: 0, x1: w * (i as i32 + 1) / 3, y1: self.e(PESTANAS) }
+        let (w, n) = (self.w_arriba(), self.hojas.len().max(1) as i32);
+        RECT { x0: w * i as i32 / n, y0: 0, x1: w * (i as i32 + 1) / n, y1: self.e(PESTANAS) }
     }
     fn w_arriba(&self) -> i32 {
-        self.sitio.0
+        self.sitio.1
     }
     /// Cuánto hay y por dónde va, para la barra de desplazamiento.
     fn barra(&self) -> (H, SCROLLINFO) {
@@ -140,8 +181,8 @@ pub fn alto(k: f64) -> i32 {
     (PESTANAS * k).round() as i32
 }
 
-/// Pone las pestañas y lo que haya debajo, o lo quita, en `w`×`h`. Con el índice, debajo de las pestañas va el árbol.
-pub fn coloca(padre: H, w: i32, h: i32, abierto: bool, hoja: Hoja, hay_indice: bool, k: f64, noche: bool) {
+/// Pone las pestañas y lo que haya debajo, o lo quita, desde `y` y en `w`×`h`. Con el índice, debajo de las pestañas va el árbol.
+pub fn coloca(padre: H, (y, w, h): (i32, i32, i32), abierto: bool, hoja: Hoja, hojas: Vec<(Hoja, bool)>, k: f64, noche: bool) {
     if con(|_| ()).is_none() {
         if !abierto {
             return;
@@ -149,15 +190,15 @@ pub fn coloca(padre: H, w: i32, h: i32, abierto: bool, hoja: Hoja, hay_indice: b
         crea(padre);
     }
     let Some((arriba, tiras, cambia, viste)) = con(|l| {
-        let viste = (l.k, l.noche, l.hay_indice) != (k, noche, hay_indice) || l.hoja != hoja;
+        let viste = (l.k, l.noche, l.hoja) != (k, noche, hoja) || l.hojas != hojas;
         if l.hoja != hoja {
             l.y = 0;
             l.encima = None;
             // que vuelva a buscar por dónde se va
             l.actual = usize::MAX;
         }
-        (l.k, l.noche, l.hay_indice, l.hoja) = (k, noche, hay_indice, hoja);
-        let sitio = (w, h, abierto, hoja);
+        (l.k, l.noche, l.hojas, l.hoja) = (k, noche, hojas, hoja);
+        let sitio = (y, w, h, abierto, hoja);
         let cambia = l.sitio != sitio || viste;
         l.sitio = sitio;
         // el sitio de la barra de desplazamiento se guarda siempre
@@ -173,8 +214,8 @@ pub fn coloca(padre: H, w: i32, h: i32, abierto: bool, hoja: Hoja, hay_indice: b
     unsafe {
         let a = alto(k);
         let con_tiras = abierto && hoja != Hoja::Indice;
-        SetWindowPos(arriba, null_mut(), 0, 0, w, a, 0x14);
-        SetWindowPos(tiras, null_mut(), 0, a, w, h - a, 0x14);
+        SetWindowPos(arriba, null_mut(), 0, y, w, a, 0x14);
+        SetWindowPos(tiras, null_mut(), 0, y + a, w, h - a, 0x14);
         if viste {
             if let Some(p) = quiza("uxtheme.dll", "SetWindowTheme") {
                 let f: extern "system" fn(H, *const u16, *const u16) -> i32 = std::mem::transmute(p);
@@ -190,13 +231,13 @@ pub fn coloca(padre: H, w: i32, h: i32, abierto: bool, hoja: Hoja, hay_indice: b
 /// Pone al día cuántas fichas hay y por dónde se va: si ha cambiado, se lleva a la vista.
 pub fn al_dia(cuantas: usize, actual: usize) {
     let Some(Some((v, s))) = con(|l| {
-        if !l.sitio.2 || l.hoja == Hoja::Indice {
+        if !l.sitio.3 || l.hoja == Hoja::Indice {
             return None;
         }
         l.cuantas = cuantas;
         if l.actual != actual {
             l.actual = actual;
-            if l.hoja == Hoja::Paginas {
+            if matches!(l.hoja, Hoja::Paginas | Hoja::Resultados) {
                 let r = l.ficha(actual);
                 let a = l.e(AIRE);
                 if r.y0 < a {
@@ -218,7 +259,7 @@ pub fn al_dia(cuantas: usize, actual: usize) {
 }
 /// La rueda del ratón, cuando está encima de las tiras. Falso si no las hay.
 pub fn rueda(d: f64) -> bool {
-    let Some(Some(d)) = con(|l| (l.sitio.2 && l.hoja != Hoja::Indice).then(|| (-d * 90.0 * l.k) as i32)) else { return false };
+    let Some(Some(d)) = con(|l| (l.sitio.3 && l.hoja != Hoja::Indice).then(|| (-d * 90.0 * l.k) as i32)) else { return false };
     desplaza(|y| y + d);
     true
 }
@@ -259,7 +300,7 @@ fn crea(padre: H) {
             CreateWindowExW(0, clase.as_ptr(), null(), 0x44000000 | est, 0, 0, 10, 10, padre, null_mut(), inst, null_mut())
         };
         let (arriba, tiras) = (ventana("FoliumPestanas", pestanas, 0), ventana("FoliumTiras", tiras, 0x00200000));
-        let l = Lateral { arriba, tiras, k: 1.0, noche: false, hoja: Hoja::Indice, hay_indice: false, w: 0, h: 0, y: 0, cuantas: 0, actual: 0, encima_arriba: None, encima: None, sitio: (0, 0, false, Hoja::Indice), lienzo: None };
+        let l = Lateral { arriba, tiras, k: 1.0, noche: false, hoja: Hoja::Indice, hojas: vec![], w: 0, h: 0, y: 0, cuantas: 0, actual: 0, encima_arriba: None, encima: None, sitio: (0, 0, 0, false, Hoja::Indice), lienzo: None };
         LATERAL.with(|b| *b.borrow_mut() = Some(l));
     }
 }
@@ -268,7 +309,7 @@ unsafe fn avisa_al_salir(v: H) {
     TrackMouseEvent(&mut t);
 }
 /// Escribe algo con la letra de la aplicación.
-unsafe fn pon(dc: H, t: &str, alto: i32, peso: i32, color: u32, mut r: RECT, como: u32) {
+pub unsafe fn pon(dc: H, t: &str, alto: i32, peso: i32, color: u32, mut r: RECT, como: u32) {
     let f = CreateFontW(-alto, 0, 0, 0, peso, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
     let viejo = SelectObject(dc, f);
     SetBkMode(dc, 1);
@@ -277,7 +318,7 @@ unsafe fn pon(dc: H, t: &str, alto: i32, peso: i32, color: u32, mut r: RECT, com
     SelectObject(dc, viejo);
     DeleteObject(f);
 }
-unsafe fn llena(dc: H, r: RECT, c: u32) {
+pub unsafe fn llena(dc: H, r: RECT, c: u32) {
     let p = CreateSolidBrush(c);
     FillRect(dc, &r, p);
     DeleteObject(p);
@@ -285,7 +326,7 @@ unsafe fn llena(dc: H, r: RECT, c: u32) {
 
 unsafe extern "system" fn pestanas(v: H, m: u32, w: usize, l: isize) -> isize {
     let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
-    let en = |b: &Lateral| (0..3).find(|i| (b.pestana(*i).x0..b.pestana(*i).x1).contains(&x) && y >= 0);
+    let en = |b: &Lateral| (0..b.hojas.len()).find(|i| (b.pestana(*i).x0..b.pestana(*i).x1).contains(&x) && y >= 0);
     match m {
         WM_PAINT => {
             let mut p: PAINTSTRUCT = std::mem::zeroed();
@@ -294,16 +335,23 @@ unsafe extern "system" fn pestanas(v: H, m: u32, w: usize, l: isize) -> isize {
                 let c = colores(b.noche);
                 let h = b.e(PESTANAS);
                 llena(dc, RECT { x0: 0, y0: 0, x1: b.w_arriba(), y1: h }, c[0]);
-                for (i, q) in Hoja::TODAS.into_iter().enumerate() {
+                for (i, (q, vale)) in b.hojas.iter().enumerate() {
                     let r = b.pestana(i);
-                    let vale = q != Hoja::Indice || b.hay_indice;
-                    if vale && b.encima_arriba == Some(i) {
+                    if *vale && b.encima_arriba == Some(i) {
                         llena(dc, r, c[5]);
                     }
-                    let color = if b.hoja == q { c[1] } else if vale { c[2] } else { c[3] };
-                    pon(dc, q.nombre(), b.e(13.0), if b.hoja == q { 600 } else { 400 }, color, r, 0x825);
-                    if b.hoja == q {
-                        llena(dc, RECT { x0: r.x0 + b.e(14.0), y0: h - b.e(3.0), x1: r.x1 - b.e(14.0), y1: h - 1 }, c[4]);
+                    let color = if b.hoja == *q { c[4] } else if *vale { c[2] } else { c[3] };
+                    let pluma = CreatePen(0, b.e(1.6).max(1), color);
+                    let viejo = SelectObject(dc, pluma);
+                    let (x, y) = ((r.x0 + r.x1) / 2, h / 2 - b.e(1.0));
+                    for raya in q.dibujo() {
+                        let p: Vec<POINT> = raya.iter().map(|p| POINT { x: x + b.e(p.0 as f64 * 0.9), y: y + b.e(p.1 as f64 * 0.9) }).collect();
+                        Polyline(dc, p.as_ptr(), p.len() as i32);
+                    }
+                    SelectObject(dc, viejo);
+                    DeleteObject(pluma);
+                    if b.hoja == *q {
+                        llena(dc, RECT { x0: r.x0 + b.e(6.0), y0: h - b.e(3.0), x1: r.x1 - b.e(6.0), y1: h - 1 }, c[4]);
                     }
                 }
                 llena(dc, RECT { x0: 0, y0: h - 1, x1: b.w_arriba(), y1: h }, c[3]);
@@ -313,20 +361,25 @@ unsafe extern "system" fn pestanas(v: H, m: u32, w: usize, l: isize) -> isize {
         }
         WM_ERASEBKGND => return 1,
         WM_MOUSEMOVE | WM_MOUSELEAVE => {
-            con(|b| {
+            let cambia = con(|b| {
                 let e = if m == WM_MOUSEMOVE { en(b) } else { None };
-                if e != b.encima_arriba {
+                (e != b.encima_arriba).then(|| {
                     b.encima_arriba = e;
                     InvalidateRect(v, null(), 0);
                     avisa_al_salir(v);
-                }
+                    e.map(|i| b.hojas[i].0.nombre())
+                })
             });
+            // en las pestañas solo hay un dibujo
+            if let Some(Some(n)) = cambia {
+                app::con(|a| if let Some(n) = n { a.dice(n) } else { a.calla() });
+            }
             return 0;
         }
         WM_LBUTTONDOWN => {
             // la que ya está puesta no se quita tocándola
-            let q = con(|b| en(b).map(|i| Hoja::TODAS[i]).filter(|q| *q != b.hoja && (*q != Hoja::Indice || b.hay_indice))).flatten();
-            if let Some(q) = q {
+            let q = con(|b| en(b).map(|i| b.hojas[i]).filter(|q| q.0 != b.hoja && q.1)).flatten();
+            if let Some((q, _)) = q {
                 orden(GetParent(v), q.orden());
                 SetFocus(GetParent(v));
             }
@@ -345,7 +398,101 @@ pub struct Ficha {
     pub marca: Option<Marca>,
 }
 
+/// Las listas que son solo letras.
+unsafe fn pinta_lista(dc: H) {
+    let Some((hoja, ven)) = con(|l| (l.hoja, l.visibles())) else { return };
+    let Some(filas) = app::con(|a| a.renglones(hoja, ven.clone())) else { return };
+    con(|l| {
+        let Some(mut z) = l.toma_lienzo() else { return };
+        let (w, h) = (z.w, z.h);
+        let c = colores(l.noche);
+        GdiFlush();
+        z.px().fill(al_reves(c[0]));
+        match &filas {
+            Err(nada) => pon(z.dc, nada, l.e(13.5), 400, c[2], RECT { x0: l.e(24.0), y0: l.e(32.0), x1: l.w - l.e(8.0), y1: l.h }, 0x810),
+            Ok(filas) => {
+                for (k, f) in filas.iter().enumerate() {
+                    l.renglon(&mut z, ven.start + k, f, &c);
+                }
+            }
+        }
+        BitBlt(dc, 0, 0, w as i32, h as i32, z.dc, 0, 0, 0x00CC0020);
+        l.lienzo = Some(z);
+    });
+}
+impl Lateral {
+    /// La imagen donde se pinta todo antes de enseñarlo, del tamaño de la zona.
+    fn toma_lienzo(&mut self) -> Option<Lienzo> {
+        let (w, h) = ((self.w + unsafe { GetSystemMetrics(2) }).max(1) as usize, self.h.max(1) as usize);
+        self.lienzo.take().filter(|z| (z.w, z.h) == (w, h)).or_else(|| Lienzo::nuevo(w, h))
+    }
+    unsafe fn renglon(&self, z: &mut Lienzo, i: usize, f: &Renglon, c: &[u32; 6]) {
+        let e = |x: f64| self.e(x);
+        let r = self.ficha(i);
+        let (w, h) = (z.w, z.h);
+        if f.elegido || self.encima.is_some_and(|e| e.0 == i) {
+            GdiFlush();
+            llena_px(z.px(), w, h, r, al_reves(c[5]));
+        }
+        if f.elegido {
+            llena(z.dc, RECT { x1: r.x0 + e(3.0), ..r }, c[4]);
+        }
+        let letra = c[if f.floja { 2 } else { 1 }];
+        if self.hoja == Hoja::Capas {
+            let x = r.x0 + e(16.0 + 18.0 * f.nivel.min(8) as f64);
+            let m = (r.y0 + r.y1) / 2;
+            if let Some(si) = f.casilla {
+                let q = RECT { x0: x, y0: m - e(7.5), x1: x + e(15.0), y1: m + e(7.5) };
+                llena(z.dc, q, c[if f.floja { 3 } else { 2 }]);
+                let g = e(1.5).max(1);
+                llena(z.dc, RECT { x0: q.x0 + g, y0: q.y0 + g, x1: q.x1 - g, y1: q.y1 - g }, c[0]);
+                if si {
+                    let g = e(4.0).max(2 * g);
+                    llena(z.dc, RECT { x0: q.x0 + g, y0: q.y0 + g, x1: q.x1 - g, y1: q.y1 - g }, c[if f.floja { 2 } else { 4 }]);
+                }
+            }
+            let x = if f.casilla.is_some() { x + e(24.0) } else { x };
+            pon(z.dc, &f.cabeza, e(13.5), if f.casilla.is_some() { 400 } else { 600 }, letra, RECT { x0: x, x1: r.x1 - e(6.0), ..r }, 0x8824);
+            return;
+        }
+        let x = r.x0 + e(16.0);
+        if let Some([a, b, d]) = f.color {
+            llena(z.dc, RECT { x0: r.x0 + e(7.0), y0: r.y0 + e(8.0), x1: r.x0 + e(11.0), y1: r.y1 - e(8.0) }, a as u32 | (b as u32) << 8 | (d as u32) << 16);
+        }
+        pon(z.dc, &f.cabeza, e(12.0), 400, c[2], RECT { x0: x, y0: r.y0 + e(7.0), x1: r.x1 - e(8.0), y1: r.y0 + e(24.0) }, 0x8824);
+        let mut t = RECT { x0: x, y0: r.y0 + e(26.0), x1: r.x1 - e(8.0), y1: r.y1 - e(8.0) };
+        if self.hoja == Hoja::Notas {
+            // dos renglones como mucho
+            return pon(z.dc, &f.dice[1], e(13.5), 400, letra, t, 0xA810);
+        }
+        // lo encontrado, siempre a la vista: de lo de delante, solo el final
+        let corto = f.dice[0].chars().count().saturating_sub(16);
+        let antes: String = f.dice[0].chars().skip(corto).collect();
+        let antes = if corto > 0 { format!("…{}", antes.split_once(' ').map_or(&*antes, |p| p.1)) } else { antes };
+        for (k, (s, peso)) in [(&antes, 400), (&f.dice[1], 700), (&f.dice[2], 400)].into_iter().enumerate() {
+            if t.x0 < t.x1 {
+                pon(z.dc, s, e(13.5), peso, if k == 1 { c[4] } else { letra }, t, 0x8824);
+                t.x0 += mide(z.dc, s, e(13.5), peso);
+            }
+        }
+    }
+}
+/// Lo que ocupa algo escrito en un renglón.
+unsafe fn mide(dc: H, t: &str, alto: i32, peso: i32) -> i32 {
+    let f = CreateFontW(-alto, 0, 0, 0, peso, 0, 0, 0, 1, 0, 0, 5, 0, ancho("Segoe UI").as_ptr());
+    let viejo = SelectObject(dc, f);
+    let mut r = RECT::default();
+    // los espacios del final también cuentan
+    let n = t.len() - t.trim_end().len();
+    DrawTextW(dc, ancho(&format!("{}{}", t.trim_end(), "\u{A0}".repeat(n))).as_ptr(), -1, &mut r, 0xC20);
+    SelectObject(dc, viejo);
+    DeleteObject(f);
+    r.x1
+}
 unsafe fn pinta_tiras(dc: H) {
+    if con(|l| matches!(l.hoja, Hoja::Notas | Hoja::Capas | Hoja::Resultados)) == Some(true) {
+        return pinta_lista(dc);
+    }
     // lo que se ve, y una pantalla más para cuando se siga bajando
     let Some((hoja, ven, mas, cw, ch)) = con(|l| {
         let v = l.visibles();
@@ -358,12 +505,8 @@ unsafe fn pinta_tiras(dc: H) {
     };
     let Some(Some((fichas, juntas))) = app::con(|a| a.fichas(hoja, ven.start..mas, cw, ch)) else { return };
     con(|l| {
-        let (w, h) = ((l.w + GetSystemMetrics(2)).max(1) as usize, l.h.max(1) as usize);
-        if l.lienzo.as_ref().is_none_or(|z| (z.w, z.h) != (w, h)) {
-            l.lienzo = None;
-            l.lienzo = Lienzo::nuevo(w, h);
-        }
-        let Some(mut z) = l.lienzo.take() else { return };
+        let Some(mut z) = l.toma_lienzo() else { return };
+        let (w, h) = (z.w, z.h);
         let c = colores(l.noche);
         GdiFlush();
         z.px().fill(al_reves(c[0]));
@@ -408,7 +551,7 @@ unsafe fn pinta_tiras(dc: H) {
             let nombre = f.marca.as_ref().map(|m| &m.nombre[..]).filter(|n| !n.is_empty());
             let t = RECT { x0, y0: r.y0 + l.e(12.0), x1: r.x1 - l.e(36.0), y1: r.y0 + l.e(50.0) };
             // dos renglones como mucho, y lo que no quepa, con puntos
-            let pagina = format!("Página {n}");
+            let pagina = di("Página {}", &[&n]);
             pon(z.dc, nombre.unwrap_or(&pagina), l.e(13.5), 600, c[1], t, 0xA810);
             if nombre.is_some() {
                 pon(z.dc, &pagina, l.e(12.5), 400, c[2], RECT { y0: r.y0 + l.e(54.0), y1: r.y0 + l.e(74.0), ..t }, 0x824);
@@ -420,13 +563,13 @@ unsafe fn pinta_tiras(dc: H) {
         }
         if fichas.is_empty() && hoja == Hoja::Marcadores {
             let r = RECT { x0: l.e(24.0), y0: l.e(32.0), x1: l.w - l.e(8.0), y1: l.h };
-            pon(z.dc, "Aquí salen las páginas que marques.\n\nPara marcar la que estás leyendo, pulsa Ctrl+D.", l.e(13.5), 400, c[2], r, 0x810);
+            pon(z.dc, t("Aquí salen las páginas que marques.\n\nPara marcar la que estás leyendo, pulsa Ctrl+D."), l.e(13.5), 400, c[2], r, 0x810);
         }
         BitBlt(dc, 0, 0, w as i32, h as i32, z.dc, 0, 0, 0x00CC0020);
         l.lienzo = Some(z);
     });
 }
-fn llena_px(px: &mut [u32], w: usize, h: usize, r: RECT, c: u32) {
+pub fn llena_px(px: &mut [u32], w: usize, h: usize, r: RECT, c: u32) {
     let (x0, x1) = (r.x0.clamp(0, w as i32) as usize, r.x1.clamp(0, w as i32) as usize);
     for y in r.y0.clamp(0, h as i32) as usize..r.y1.clamp(0, h as i32) as usize {
         if x0 < x1 {
@@ -434,7 +577,7 @@ fn llena_px(px: &mut [u32], w: usize, h: usize, r: RECT, c: u32) {
         }
     }
 }
-fn pega(px: &mut [u32], w: usize, h: usize, x: i32, y: i32, t: &Tesela) {
+pub fn pega(px: &mut [u32], w: usize, h: usize, x: i32, y: i32, t: &Tesela) {
     for (j, f) in t.px.as_chunks::<4>().0.chunks_exact(t.w).enumerate() {
         let y = y + j as i32;
         if (0..h as i32).contains(&y) {
@@ -476,6 +619,7 @@ unsafe extern "system" fn tiras(v: H, m: u32, w: usize, l: isize) -> isize {
             match (hoja, m) {
                 (Hoja::Marcadores, WM_RBUTTONUP) => menu_de_marca(padre, v, x, y, i),
                 (Hoja::Marcadores, _) if aspa => app::quita_marca(i),
+                (Hoja::Notas, WM_RBUTTONUP) => menu_de_fila(padre, v, x, y, i),
                 (_, WM_LBUTTONDOWN) => app::ve_a_ficha(hoja, i),
                 _ => {}
             }

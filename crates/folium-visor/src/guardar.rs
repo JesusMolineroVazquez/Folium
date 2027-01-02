@@ -112,21 +112,25 @@ impl Libro {
     }
     /// Escribe el documento con los cambios, o con esa otra cola, en `ruta`. Primero aparte: si no se puede, lo que hubiera ahí sigue.
     pub fn copia_en(&self, ruta: &Path, cola: Option<&[u8]>) -> Result<(), Pega> {
-        let mut aparte = ruta.as_os_str().to_owned();
-        aparte.push(format!(".{}.folium", std::process::id()));
-        let r = (|| {
-            let mut f = File::options().write(true).create_new(true).open(&aparte)?;
-            match cola {
-                Some(c) => self.copia_con(&mut f, c)?,
-                None => self.copia(&mut f)?,
-            }
-            f.sync_all()?;
-            drop(f);
-            Ok(std::fs::rename(&aparte, ruta)?)
-        })();
-        if r.is_err() {
-            let _ = std::fs::remove_file(&aparte);
-        }
-        r
+        aparte(ruta, |f| match cola {
+            Some(c) => self.copia_con(f, c),
+            None => self.copia(f),
+        })
     }
+}
+/// Escribe en otro fichero al lado de `ruta` y, cuando está entero, le pone su nombre.
+pub(crate) fn aparte(ruta: &Path, escribe: impl FnOnce(&mut File) -> Result<(), Pega>) -> Result<(), Pega> {
+    let mut aparte = ruta.as_os_str().to_owned();
+    aparte.push(format!(".{}.folium", std::process::id()));
+    let r = (|| {
+        let mut f = File::options().write(true).create_new(true).open(&aparte)?;
+        escribe(&mut f)?;
+        f.sync_all()?;
+        drop(f);
+        Ok(std::fs::rename(&aparte, ruta)?)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&aparte);
+    }
+    r
 }

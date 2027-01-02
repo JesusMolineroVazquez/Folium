@@ -1,10 +1,11 @@
 //! Lo que se hace sobre el documento: marcar, dibujar, notas, campos, firmar a mano, y guardarlo.
 use crate::api::*;
 use crate::app::*;
-use crate::ordenes::elige_de;
-use crate::pregunta::{pregunta, pregunta_larga};
+use crate::idioma::{di, t};
+use crate::ordenes::{elige_de, AREA, DISTANCIA, ESCALA, FLECHA, NUBE, RECUADRO};
+use crate::pregunta::{pregunta, pregunta_larga, pregunta_letrero};
 use crate::{campos, certificado, mano, recientes, tinta};
-use folium_core::anota::{self, Clase, Estilo, Punto};
+use folium_core::anota::{self, Clase, Escala, Estilo, Punto, CUERPO, LETRA};
 use folium_core::formulario::{Campo, Tipo, Valor};
 use folium_visor::guardar::Pega;
 use folium_visor::vista::Vista;
@@ -21,6 +22,12 @@ pub enum Util {
     Rotulador,
     Goma,
     Nota,
+    /// El siguiente clic dice dónde se escribe.
+    Texto,
+    /// Una flecha, un recuadro, una nube o una medida.
+    Figura(Clase),
+    /// Una línea encima de una cota, para decir a qué escala está el plano.
+    Escala,
     /// El siguiente clic pone la firma hecha a mano.
     Mano,
     /// El siguiente clic dice dónde se ve la firma con certificado.
@@ -34,6 +41,8 @@ pub enum Gesto {
     Nada,
     Traza,
     Borra,
+    /// Una figura: dónde se ha apretado.
+    Figura { x: i32, y: i32 },
     /// Se ha pulsado en algo que se puede mover: dónde, y si ya se está moviendo.
     Coge { pagina: usize, id: u64, caja: [f32; 4], x: i32, y: i32, esquina: bool, va: bool },
     Campo { pagina: usize, id: u32, x: i32, y: i32 },
@@ -47,25 +56,36 @@ pub struct Anotar {
     /// La anotación que tiene el marco puesto.
     pub elegida: Option<(usize, u64)>,
     /// Ya se ha avisado de que está firmado, y se quiere cambiar igual.
-    avisado: bool,
-    /// De qué color y cómo de grueso va cada cosa: el lápiz y el rotulador, que también es el de resaltar.
-    pub color: [usize; 2],
-    pub grueso: [usize; 2],
+    pub avisado: bool,
+    /// De qué color y cómo de grueso va cada cosa: el lápiz, el rotulador, que también es el de resaltar, los textos, y las figuras y
+    /// las medidas.
+    pub color: [usize; 4],
+    pub grueso: [usize; 4],
+    /// La escala de lo que se está midiendo.
+    escala: Option<Escala>,
+    /// Lo que se iba a medir cuando hubo que decir la escala.
+    luego: Option<Clase>,
 }
-/// Los colores del lápiz y los del rotulador.
-pub const COLORES: [[[u8; 3]; 5]; 2] = [
-    [[0x20, 0x20, 0x20], [0x1F, 0x4F, 0xC8], [0xD0, 0x20, 0x20], [0x12, 0x80, 0x3C], [0xE0, 0x70, 0x00]],
-    [[0xFF, 0xE0, 0x3D], [0x9B, 0xE8, 0x7A], [0x8F, 0xD3, 0xFF], [0xFF, 0xA8, 0xD2], [0xFF, 0xBE, 0x66]],
-];
-pub const GRUESOS: [[f32; 3]; 2] = [[1.2, 2.4, 5.0], [8.0, 14.0, 22.0]];
+const TINTAS: [[u8; 3]; 5] = [[0x20, 0x20, 0x20], [0x1F, 0x4F, 0xC8], [0xD0, 0x20, 0x20], [0x12, 0x80, 0x3C], [0xE0, 0x70, 0x00]];
+/// Los colores de cada cosa.
+pub const COLORES: [[[u8; 3]; 5]; 4] = [TINTAS, [[0xFF, 0xE0, 0x3D], [0x9B, 0xE8, 0x7A], [0x8F, 0xD3, 0xFF], [0xFF, 0xA8, 0xD2], [0xFF, 0xBE, 0x66]], TINTAS, TINTAS];
+/// Lo que mide la línea, o la letra en un folio.
+pub const GRUESOS: [[f32; 3]; 4] = [[1.2, 2.4, 5.0], [8.0, 14.0, 22.0], [CUERPO * 0.75, CUERPO, CUERPO * 1.5], [1.2, 2.4, 5.0]];
+/// La letra de una medida, en la pantalla y sin escalar.
+const LETRA_MEDIDA: [f64; 3] = [11.0, 14.0, 20.0];
 
 impl Anotar {
     pub fn estilo(&self, cual: usize) -> Estilo {
         Estilo { color: COLORES[cual][self.color[cual]], grosor: GRUESOS[cual][self.grueso[cual]], rotulador: cual == 1, autor: String::new() }
     }
-    /// El lápiz o el rotulador: de cuál son los colores que se enseñan.
+    /// De qué son los colores que se enseñan.
     pub fn cual(&self) -> usize {
-        (self.util != Util::Lapiz) as usize
+        match self.util {
+            Util::Lapiz => 0,
+            Util::Texto => 2,
+            Util::Figura(_) | Util::Escala => 3,
+            _ => 1,
+        }
     }
     /// Para otro documento: lo elegido se queda, lo demás no.
     pub fn otro(&mut self) {
@@ -76,6 +96,10 @@ impl Anotar {
 fn k() -> f64 {
     con(|a| a.normal * 0.75).unwrap_or(1.0)
 }
+/// ¿Se puede mover con el ratón?
+pub fn se_coge(c: Clase) -> bool {
+    !matches!(c, Clase::Resaltado | Clase::Subrayado | Clase::Tachado | Clase::Otra)
+}
 pub fn sin_guardar() -> bool {
     con(|a| a.vista.as_ref().is_some_and(|v| v.libro.sin_guardar())) == Some(true)
 }
@@ -85,9 +109,9 @@ pub fn se_puede(v: H) -> bool {
     let Some(Some((avisado, l))) = con(|a| a.vista.as_ref().map(|v| (a.anotar.avisado, v.libro.clone()))) else { return false };
     if !avisado && l.firmado() {
         let t = if l.permiso() == Some(1) {
-            "Quien firmó este documento no dejó que se cambiara nada. Si lo cambias, su firma dejará de valer.\n\n¿Quieres cambiarlo de todas formas?"
+            t("Quien firmó este documento no dejó que se cambiara nada. Si lo cambias, su firma dejará de valer.\n\n¿Quieres cambiarlo de todas formas?")
         } else {
-            "Este documento está firmado. Si lo cambias, la firma seguirá ahí, pero otros programas dirán que se ha cambiado después de firmarlo.\n\n¿Quieres cambiarlo de todas formas?"
+            t("Este documento está firmado. Si lo cambias, la firma seguirá ahí, pero otros programas dirán que se ha cambiado después de firmarlo.\n\n¿Quieres cambiarlo de todas formas?")
         };
         if !dudas(v, t) {
             return false;
@@ -114,18 +138,25 @@ pub fn usa(v: H, u: Util) {
     con(|a| {
         a.anotar.util = u;
         a.anotar.elegida = None;
+        a.anotar.luego = None;
         if let Some(w) = &mut a.vista {
             w.marco = None;
             w.deja_trazo();
+            w.deja_figura();
         }
         match u {
-            Util::Mano => a.dice("Haz clic donde quieras poner la firma"),
-            Util::Certificado => a.dice("Haz clic donde quieras que se vea la firma. Esc para dejarlo"),
-            Util::Nota => a.dice("Haz clic donde quieras poner la nota"),
+            Util::Texto => a.dice(t("Haz clic donde quieras escribir")),
+            Util::Figura(Clase::Distancia) => a.dice(t("Arrastra de un punto a otro")),
+            Util::Figura(Clase::Area) => a.dice(t("Haz clic en cada esquina. Para acabar, vuelve a la primera o haz doble clic")),
+            Util::Figura(_) => a.dice(t("Arrastra para dibujarla")),
+            Util::Escala => a.dice(t("Dibuja una línea sobre una cota que conozcas")),
+            Util::Mano => a.dice(t("Haz clic donde quieras poner la firma")),
+            Util::Certificado => a.dice(t("Haz clic donde quieras que se vea la firma. Esc para dejarlo")),
+            Util::Nota => a.dice(t("Haz clic donde quieras poner la nota")),
             _ => a.repinta(),
         }
     });
-    if matches!(u, Util::Lapiz | Util::Rotulador | Util::Goma) {
+    if matches!(u, Util::Lapiz | Util::Rotulador | Util::Goma | Util::Texto | Util::Figura(_) | Util::Escala) {
         tinta::abre(v);
     }
     tinta::al_dia();
@@ -142,10 +173,24 @@ pub fn alterna_barra(v: H) {
 pub fn deja(v: H) {
     con(|a| {
         a.anotar.util = Util::Nada;
+        if let Some(w) = &mut a.vista {
+            w.deja_figura();
+        }
         a.repinta();
     });
     tinta::esconde();
     unsafe { SetFocus(v) };
+}
+/// El menú de las figuras o el de las medidas, debajo de su botón.
+pub fn menu_de_figuras(v: H, hijo: H, x: i32, y: i32, medir: bool) {
+    let u = con(|a| a.anotar.util);
+    let figuras = [(FLECHA, t("&Flecha"), Util::Figura(Clase::Flecha)), (RECUADRO, t("&Recuadro"), Util::Figura(Clase::Recuadro)), (NUBE, t("&Nube"), Util::Figura(Clase::Nube))];
+    let medidas = [(DISTANCIA, t("Medir una &distancia"), Util::Figura(Clase::Distancia)), (AREA, t("Medir un áre&a"), Util::Figura(Clase::Area)), (ESCALA, t("Cambiar la &escala…"), Util::Escala)];
+    let que = if medir { medidas } else { figuras };
+    let id = elige_de(hijo, x, y, &que.map(|(id, t, util)| (id, t, u == Some(util))));
+    if let Some(q) = que.iter().find(|q| q.0 == id).filter(|q| u != Some(q.2)) {
+        usa(v, q.2);
+    }
 }
 pub fn color(i: usize) {
     con(|a| {
@@ -167,7 +212,7 @@ pub fn grueso(i: usize) {
 /// Resalta, subraya o tacha lo seleccionado.
 pub fn marca(v: H, clase: Clase) {
     if con(|a| a.vista.as_ref().is_some_and(|v| v.seleccion().is_some())) != Some(true) {
-        con(|a| a.dice("Selecciona antes el texto"));
+        con(|a| a.dice(t("Selecciona antes el texto")));
         return;
     }
     if !se_puede(v) {
@@ -179,7 +224,7 @@ pub fn marca(v: H, clase: Clase) {
         let mut bien = false;
         a.mueve(|v| bien = v.marca_seleccion(clase, &e));
         if !bien {
-            a.dice("Aquí no se puede marcar");
+            a.dice(t("Aquí no se puede marcar"));
         }
     });
     tinta::al_dia();
@@ -192,7 +237,7 @@ pub fn deshace(v: H, atras: bool) {
             let mut bien = false;
             a.mueve(|v| bien = v.deshace(atras));
             if !bien {
-                a.dice(if atras { "No hay nada que deshacer" } else { "No hay nada que rehacer" });
+                a.dice(if atras { t("No hay nada que deshacer") } else { t("No hay nada que rehacer") });
             }
         });
     }
@@ -216,7 +261,7 @@ pub fn quita(v: H, i: usize, id: u64) {
             bien = v.cambia(|d| anota::quita(d, i, id)).is_some();
         });
         if !bien {
-            a.dice("No se ha podido quitar");
+            a.dice(t("No se ha podido quitar"));
         }
     });
     tinta::al_dia();
@@ -224,14 +269,21 @@ pub fn quita(v: H, i: usize, id: u64) {
 /// Enseña lo que dice una nota, para cambiarlo.
 pub fn abre_nota(v: H, i: usize, id: u64) {
     let Some(Some(n)) = con(|a| a.vista.as_ref().and_then(|v| v.nota(i, id))) else { return };
-    let titulo = if n.autor.trim().is_empty() { "Nota".to_string() } else { format!("Nota de {}", n.autor.trim()) };
-    let Some(t) = pregunta_larga(v, &titulo, "", &n.texto, k()) else { return };
-    if t != n.texto && se_puede(v) {
+    if n.clase == Clase::Letrero {
+        return cambia_letrero(v, i, id, &n.texto);
+    }
+    // lo que dice una medida sale de lo que mide
+    if matches!(n.clase, Clase::Distancia | Clase::Area) {
+        return con(|a| a.dice(&n.texto.replace('\n', " · "))).unwrap_or_default();
+    }
+    let titulo = if n.autor.trim().is_empty() { t("Nota").to_string() } else { di("Nota de {}", &[&n.autor.trim()]) };
+    let Some(dice) = pregunta_larga(v, &titulo, "", &n.texto, k()) else { return };
+    if dice != n.texto && se_puede(v) {
         con(|a| {
             let mut bien = false;
-            a.mueve(|v| bien = v.cambia(|d| anota::escribe(d, i, id, &t)).is_some());
+            a.mueve(|v| bien = v.cambia(|d| anota::escribe(d, i, id, &dice)).is_some());
             if !bien {
-                a.dice("Esta nota no se puede cambiar");
+                a.dice(t("Esta nota no se puede cambiar"));
             }
         });
     }
@@ -252,14 +304,15 @@ pub fn aprieta(x: i32, y: i32) -> bool {
                 v.borra_en(fx, fy);
                 Gesto::Borra
             }
-            Util::Nota | Util::Mano | Util::Certificado => return true,
+            Util::Nota | Util::Mano | Util::Certificado | Util::Texto => return true,
+            Util::Figura(_) | Util::Escala => return a.aprieta_figura(x, y),
             Util::Nada => {
                 if let (Some(esquina), Some((i, id)), Some((_, caja))) = (v.marco_en(fx, fy), a.anotar.elegida, v.marco) {
                     Gesto::Coge { pagina: i, id, caja, x, y, esquina, va: false }
                 } else {
                     v.marco = None;
                     a.anotar.elegida = None;
-                    if let Some((i, n)) = v.nota_en(fx, fy).filter(|n| matches!(n.1.clase, Clase::Nota | Clase::Dibujo | Clase::Firma) && !n.1.fija) {
+                    if let Some((i, n)) = v.nota_en(fx, fy).filter(|n| se_coge(n.1.clase) && !n.1.fija) {
                         Gesto::Coge { pagina: i, id: n.id, caja: n.caja, x, y, esquina: false, va: false }
                     } else if let Some((i, c)) = v.campo_en(fx, fy) {
                         Gesto::Campo { pagina: i, id: c.id, x, y }
@@ -281,9 +334,15 @@ pub fn arrastra(x: i32, y: i32) -> bool {
     con(|a| {
         let tope = 4.0 * a.normal * 0.75;
         let Some(v) = &mut a.vista else { return false };
+        // una figura sigue al ratón aunque no se esté apretando
+        if v.figura().is_some() {
+            v.sigue_figura(x as f64, y as f64, unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
+            a.repinta();
+            return true;
+        }
         match &mut a.anotar.gesto {
             Gesto::Nada => return false,
-            Gesto::Campo { .. } => return true,
+            Gesto::Campo { .. } | Gesto::Figura { .. } => return true,
             Gesto::Traza => v.sigue_trazo(x as f64, y as f64),
             Gesto::Borra => {
                 v.borra_en(x as f64, y as f64);
@@ -325,7 +384,7 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
             con(|a| {
                 let bien = a.vista.as_mut().is_some_and(|v| v.acaba_trazo());
                 if !bien {
-                    a.dice("En esta página no se puede dibujar");
+                    a.dice(t("En esta página no se puede dibujar"));
                 }
                 a.al_dia();
             });
@@ -333,6 +392,7 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
         Gesto::Borra => {
             con(|a| a.al_dia());
         }
+        Gesto::Figura { x: x0, y: y0 } => suelta_figura(v, x, y, (x - x0).abs() + (y - y0).abs()),
         Gesto::Coge { pagina, id, va, .. } => {
             let marco = con(|a| a.vista.as_ref().and_then(|v| v.marco)).flatten();
             if let (true, Some((_, caja))) = (va, marco) {
@@ -347,10 +407,15 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
                     });
                     a.elige(pagina, nueva.unwrap_or(id));
                 });
-            } else if con(|a| a.vista.as_ref().and_then(|v| v.nota(pagina, id)).map(|n| n.clase)) == Some(Some(Clase::Nota)) {
-                abre_nota(v, pagina, id);
             } else {
-                con(|a| a.elige(pagina, id));
+                // lo escrito se abre con otro clic, cuando ya está elegido
+                let clase = con(|a| a.vista.as_ref().and_then(|v| v.nota(pagina, id)).map(|n| n.clase)).flatten();
+                let ya = con(|a| a.anotar.elegida) == Some(Some((pagina, id)));
+                if clase == Some(Clase::Nota) || ya && clase == Some(Clase::Letrero) {
+                    abre_nota(v, pagina, id);
+                } else {
+                    con(|a| a.elige(pagina, id));
+                }
             }
         }
         Gesto::Campo { pagina, id, x: x0, y: y0 } => {
@@ -360,6 +425,7 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
         }
         Gesto::Nada => match util {
             Util::Nota => pon_nota(v, x, y),
+            Util::Texto => pon_letrero(v, x, y),
             Util::Mano => pon_mano(v, x, y),
             Util::Certificado => {
                 let c = con(|a| {
@@ -371,7 +437,7 @@ pub fn suelta(v: H, x: i32, y: i32) -> bool {
                     None => {
                         con(|a| {
                             a.anotar.util = Util::Certificado;
-                            a.dice("Haz clic dentro de una página");
+                            a.dice(t("Haz clic dentro de una página"));
                         });
                     }
                 }
@@ -387,16 +453,200 @@ fn pon_nota(v: H, x: i32, y: i32) {
         return;
     }
     con(|a| a.anotar.util = Util::Nada);
-    let Some(t) = pregunta_larga(v, "Nota nueva", "", "", k()).filter(|t| !t.trim().is_empty()) else { return };
+    let Some(dice) = pregunta_larga(v, t("Nota nueva"), "", "", k()).filter(|t| !t.trim().is_empty()) else { return };
     con(|a| {
         let e = Estilo { color: COLORES[1][a.anotar.color[1]], ..Default::default() };
         let mut bien = false;
-        a.mueve(|v| bien = v.pon_nota(x as f64, y as f64, &t, &e).is_some());
+        a.mueve(|v| bien = v.pon_nota(x as f64, y as f64, &dice, &e).is_some());
         if !bien {
-            a.dice("En esta página no se pueden poner notas");
+            a.dice(t("En esta página no se pueden poner notas"));
         }
     });
 }
+
+// ---- escribir, dibujar figuras y medir ----
+
+/// Los últimos textos que se han escrito, para volver a ponerlos.
+const TEXTOS: &str = "textos.txt";
+fn ultimos() -> Vec<String> {
+    recientes::lee(TEXTOS).lines().filter(|l| !l.is_empty()).map(String::from).collect()
+}
+/// Lo pregunta hasta que se pueda escribir con la letra que hay. Nada si se deja.
+fn pide_letrero(v: H, ini: &str) -> Option<String> {
+    let mut ya = [0u16; 8];
+    unsafe { GetLocalTime(ya.as_mut_ptr()) };
+    let hoy = format!("{}/{}/{}", ya[3], ya[1], ya[0]);
+    let mut rapidos = vec![(t("Hoy").to_string(), hoy), ("X".into(), "X".into())];
+    rapidos.extend(ultimos().into_iter().take(2).map(|u| (u.clone(), u)));
+    let mut ini = ini.to_string();
+    loop {
+        let que = pregunta_letrero(v, t("Escribir encima"), &ini, &rapidos, k())?;
+        let Some(c) = anota::sin_letra(&que) else { break Some(que) };
+        avisa(v, &di("«{}» no se puede escribir: solo hay letras de las lenguas de Europa occidental.", &[&c]), 0x30);
+        ini = que;
+    }
+}
+fn pon_letrero(v: H, x: i32, y: i32) {
+    let (fx, fy) = (x as f64, y as f64);
+    let ya = con(|a| a.vista.as_ref()?.nota_en(fx, fy).filter(|n| n.1.clase == Clase::Letrero && !n.1.fija)).flatten();
+    if let Some((i, n)) = ya {
+        return cambia_letrero(v, i, n.id, &n.texto);
+    }
+    if con(|a| a.vista.as_ref().and_then(|v| v.pagina_en(fx, fy))).flatten().is_none() {
+        return;
+    }
+    let Some(que) = pide_letrero(v, "").filter(|t| !t.trim().is_empty()) else { return };
+    if !que.contains('\n') && que.chars().count() <= 24 && que != "X" && !que.starts_with(|c: char| c.is_ascii_digit()) {
+        let mut u = ultimos();
+        u.retain(|x| *x != que);
+        u.insert(0, que.clone());
+        u.truncate(5);
+        recientes::escribe(TEXTOS, &u.join("\n"));
+    }
+    con(|a| {
+        let mut e = a.anotar.estilo(2);
+        let mut puesto = None;
+        a.mueve(|v| {
+            let Some((i, c)) = v.cuadro_en(fx, fy, 0.01, 0.01) else { return };
+            let m = v.libro.medidas(i);
+            // en un plano, una letra de folio no se vería
+            e.grosor *= (m.0.min(m.1) / 595.0).max(1.0) as f32;
+            puesto = v.cambia(|d| anota::pon_texto(d, i, c[0], c[1], &que, &e));
+        });
+        if puesto.is_none() {
+            a.dice(t("En esta página no se puede escribir"));
+        }
+    });
+}
+fn cambia_letrero(v: H, i: usize, id: u64, dice: &str) {
+    let Some(que) = pide_letrero(v, dice).filter(|q| q != dice) else { return };
+    if que.trim().is_empty() {
+        return quita(v, i, id);
+    }
+    if se_puede(v) {
+        con(|a| {
+            let mut nuevo = None;
+            a.mueve(|v| {
+                v.marco = None;
+                nuevo = v.cambia(|d| anota::escribe(d, i, id, &que));
+            });
+            if let Some(id) = nuevo {
+                a.elige(i, id);
+            } else {
+                a.dice(t("Este texto no se puede cambiar"));
+            }
+        });
+    }
+}
+
+impl App {
+    /// Empieza una figura, o sigue con la que se dejó a medias al soltar sin arrastrar.
+    fn aprieta_figura(&mut self, x: i32, y: i32) -> bool {
+        let (fx, fy) = (x as f64, y as f64);
+        let (px, mut e) = (self.normal * 0.75, self.anotar.estilo(3));
+        let Some(v) = &mut self.vista else { return false };
+        if v.figura().is_some() {
+            v.sigue_figura(fx, fy, unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
+        } else {
+            let mut clase = match self.anotar.util {
+                Util::Figura(c) => c,
+                _ => Clase::Distancia,
+            };
+            let mide = matches!(clase, Clase::Distancia | Clase::Area);
+            if mide {
+                let Some((i, c)) = v.cuadro_en(fx, fy, 0.01, 0.01) else { return true };
+                self.anotar.escala = v.libro.escala_en(i, [c[0], c[1]]).filter(|_| self.anotar.util != Util::Escala);
+                if self.anotar.escala.is_none() && clase == Clase::Area {
+                    self.anotar.util = Util::Escala;
+                    self.anotar.luego = Some(Clase::Area);
+                    clase = Clase::Distancia;
+                    self.dice(t("Falta la escala: dibuja antes una línea sobre una cota que conozcas"));
+                }
+                let Some(v) = &self.vista else { return false };
+                // que lo que dice se lea bien a como se está viendo
+                e.grosor = (LETRA_MEDIDA[self.anotar.grueso[3]] * px / v.escala() / LETRA as f64) as f32;
+            }
+            let Some(v) = &mut self.vista else { return false };
+            if !v.empieza_figura(fx, fy, clase, &e) {
+                return true;
+            }
+        }
+        self.anotar.gesto = Gesto::Figura { x, y };
+        self.repinta();
+        true
+    }
+    /// Lo que va midiendo lo que se está haciendo, y dónde decirlo.
+    pub fn medida(&self) -> Option<(String, (i32, i32))> {
+        let v = self.vista.as_ref()?;
+        let (i, clase, p) = v.figura()?;
+        let t = anota::medida(v.libro.doc(), i, clase, p, self.anotar.escala.as_ref()?)?;
+        let u = p.last()?;
+        let c = v.en_ventana(i, [u[0], u[1], u[0], u[1]]);
+        Some((t.replace('\n', " · "), (c[0] as i32, c[1] as i32)))
+    }
+}
+/// Se ha soltado el botón haciendo una figura, a `lejos` píxeles de donde se apretó.
+fn suelta_figura(v: H, x: i32, y: i32, lejos: i32) {
+    let acaba = con(|a| {
+        let tope = (4.0 * a.normal * 0.75) as i32;
+        let Some(w) = &mut a.vista else { return false };
+        w.sigue_figura(x as f64, y as f64, unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
+        let sigue = match w.figura() {
+            Some((_, Clase::Area, _)) => w.fija_punto(),
+            // se ha hecho clic en vez de arrastrar: el otro punto lo dirá otro clic
+            Some((_, _, p)) => lejos <= tope && en_el_sitio(w, p),
+            None => return false,
+        };
+        a.repinta();
+        !sigue
+    }) == Some(true);
+    if !acaba {
+        return;
+    }
+    let (mide, escala) = con(|a| (a.vista.as_ref().and_then(|v| v.figura()).is_some_and(|f| matches!(f.1, Clase::Distancia | Clase::Area)), a.anotar.escala.clone())).unwrap_or_default();
+    let escala = if mide && escala.is_none() {
+        let Some(e) = pide_escala(v) else {
+            con(|a| a.mueve(|v| v.deja_figura()));
+            return;
+        };
+        Some(e)
+    } else {
+        escala.filter(|_| mide)
+    };
+    con(|a| {
+        let mut id = None;
+        a.mueve(|v| id = v.pon_figura(escala.as_ref()));
+        if id.is_none() {
+            a.dice(t("Aquí no se puede dibujar"));
+        }
+    });
+}
+/// ¿Sigue la figura donde empezó?
+fn en_el_sitio(v: &Vista, p: &[Punto]) -> bool {
+    let (a, b) = (p[0], p[p.len() - 1]);
+    (a[0] - b[0]).hypot(a[1] - b[1]) as f64 * v.escala() <= 6.0 * v.normal
+}
+/// Pregunta lo que mide de verdad la línea que se acaba de hacer, y se queda con la escala.
+fn pide_escala(v: H) -> Option<Escala> {
+    let (l, i, a, b) = con(|x| {
+        let w = x.vista.as_ref()?;
+        let f = w.figura()?;
+        Some((w.libro.clone(), f.0, f.2[0], f.2[1]))
+    }).flatten()?;
+    let mut ini = String::new();
+    loop {
+        ini = pregunta(v, t("Escala del plano"), t("¿Cuánto mide esta línea de verdad? 5,20 m, 340 cm, o 1:100"), &ini, false, false, k())?;
+        if let Some(e) = l.pon_escala(i, [a, b], &ini, crate::idioma::coma()) {
+            con(|a| {
+                a.anotar.util = Util::Figura(a.anotar.luego.take().unwrap_or(Clase::Distancia));
+                a.dice(t("Escala puesta. Ya puedes medir en esta página"));
+            });
+            return Some(e);
+        }
+        avisa(v, t("No se entiende esa medida. Escribe, por ejemplo, 5,20 m, 340 cm o 1:100."), 0x30);
+    }
+}
+
 fn pon_mano(v: H, x: i32, y: i32) {
     let Some(m) = mano::guardada() else { return };
     con(|a| {
@@ -410,9 +660,9 @@ fn pon_mano(v: H, x: i32, y: i32) {
         match id {
             Some(id) => {
                 a.elige(i, id);
-                a.dice("Puedes moverla, o cambiarla de tamaño por la esquina");
+                a.dice(t("Puedes moverla, o cambiarla de tamaño por la esquina"));
             }
-            None => a.dice("En esta página no se puede firmar"),
+            None => a.dice(t("En esta página no se puede firmar")),
         }
     });
     unsafe { SetFocus(v) };
@@ -457,17 +707,17 @@ pub fn abre_campo(v: H, i: usize, c: &Campo, en: Option<(i32, i32)>) {
         Tipo::Lista { opciones, elegidas, varias, libre } => {
             let sitio = con(|a| {
                 let c = a.vista.as_ref()?.en_ventana(i, c.caja);
-                Some((c[0] as i32 + a.izq(), c[3] as i32))
+                Some((c[0] as i32 + a.izq(), c[3] as i32 + a.arr()))
             });
             let (x, y) = sitio.flatten().or(en).unwrap_or((0, 0));
             const OTRA: usize = 1000;
             let mut m: Vec<(usize, String, bool)> = opciones.iter().take(500).enumerate().map(|(j, o)| (OTRA + 1 + j, o.replace('&', "&&"), elegidas.contains(&j))).collect();
             if *libre {
-                m.push((OTRA, "Escribir otra cosa…".into(), !c.valor.is_empty() && elegidas.is_empty()));
+                m.push((OTRA, t("Escribir otra cosa…").into(), !c.valor.is_empty() && elegidas.is_empty()));
             }
             let r = elige_de(v, x, y, &m);
             if r == OTRA {
-                if let Some(t) = pregunta(v, &c.nombre, "Escribe lo que quieras poner:", &c.valor, false, false, k()) {
+                if let Some(t) = pregunta(v, &c.nombre, t("Escribe lo que quieras poner:"), &c.valor, false, false, k()) {
                     rellena(c.id, &Valor::Texto(&t));
                 }
             } else if r > OTRA {
@@ -489,7 +739,7 @@ pub fn rellena(id: u32, v: &Valor) {
     con(|a| {
         let bien = a.vista.as_ref().is_some_and(|w| w.libro.rellena(id, v));
         if !bien {
-            a.dice("Este campo no se puede rellenar");
+            a.dice(t("Este campo no se puede rellenar"));
         }
         a.al_dia();
     });
@@ -503,21 +753,21 @@ pub fn guarda(v: H) -> bool {
     campos::acaba(true);
     let Some(Some((l, ruta))) = con(|a| a.vista.as_ref().map(|w| (w.libro.clone(), a.ruta.clone()))) else { return false };
     if !l.sin_guardar() {
-        con(|a| a.dice("No hay cambios que guardar"));
+        con(|a| a.dice(t("No hay cambios que guardar")));
         return true;
     }
     let r = File::options().read(true).write(true).open(&ruta).map_err(Pega::from).and_then(|mut f| l.guarda(&mut f));
     match r {
         Ok(()) => {
             con(|a| {
-                a.dice("Guardado");
+                a.dice(t("Guardado"));
                 a.al_dia();
             });
             return true;
         }
-        Err(Pega::Otro) => avisa(v, "Otro programa ha cambiado este archivo desde que lo abriste. Para no estropearlo, guarda tus cambios en otro.", 0x30),
-        Err(Pega::Disco(e)) => avisa(v, &format!("No se puede escribir en «{}». El archivo se queda como estaba; guarda tus cambios en otro.\n\n{e}", ruta.display()), 0x30),
-        Err(Pega::Motor) => avisa(v, "No se han podido preparar los cambios. El archivo se queda como estaba.", 0x10),
+        Err(Pega::Otro) => avisa(v, t("Otro programa ha cambiado este archivo desde que lo abriste. Para no estropearlo, guarda tus cambios en otro."), 0x30),
+        Err(Pega::Disco(e)) => avisa(v, &di("No se puede escribir en «{}». El archivo se queda como estaba; guarda tus cambios en otro.\n\n{}", &[&ruta.display(), &e]), 0x30),
+        Err(Pega::Motor) => avisa(v, t("No se han podido preparar los cambios. El archivo se queda como estaba."), 0x10),
     }
     guarda_como(v)
 }
@@ -542,12 +792,12 @@ pub fn guarda_como(v: H) -> bool {
     }
 }
 pub fn no_se_guarda(v: H, e: &Pega) {
-    avisa(v, &format!("No se ha podido guardar.{}", if let Pega::Disco(e) = e { format!("\n\n{e}") } else { String::new() }), 0x10);
+    avisa(v, &format!("{}{}", t("No se ha podido guardar."), if let Pega::Disco(e) = e { format!("\n\n{e}") } else { String::new() }), 0x10);
 }
 /// Abre el que se acaba de guardar por donde se iba en este, y con su contraseña.
 pub fn sigue_con(v: H, otra: PathBuf) {
-    if let Some(clave) = con(|a| a.hereda(&otra)) {
-        abre(v, otra, clave);
+    if let Some((clave, esta)) = con(|a| (a.hereda(&otra), a.ruta.clone())) {
+        abre_en(v, otra, clave, Some(esta));
     }
 }
 pub fn mismo(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -558,7 +808,7 @@ pub fn elige_donde(v: H, ini: &std::path::Path) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStrExt;
     let mut b: Vec<u16> = ini.as_os_str().encode_wide().collect();
     b.resize(32768, 0);
-    let filtro: Vec<u16> = "Documentos PDF (*.pdf)\0*.pdf\0\0".encode_utf16().collect();
+    let filtro: Vec<u16> = [t("Documentos PDF (*.pdf)"), "*.pdf", ""].into_iter().flat_map(ancho).collect();
     let ext = ancho("pdf");
     unsafe {
         let mut o: OPENFILENAMEW = std::mem::zeroed();
@@ -582,7 +832,7 @@ pub fn se_deja(v: H) -> bool {
         return true;
     }
     let n = con(|a| nombre(&a.ruta)).unwrap_or_default();
-    match unsafe { MessageBoxW(v, ancho(&format!("¿Quieres guardar los cambios de «{n}»?")).as_ptr(), ancho("Folium").as_ptr(), 0x33) } {
+    match unsafe { MessageBoxW(v, ancho(&di("¿Quieres guardar los cambios de «{}»?", &[&n])).as_ptr(), ancho("Folium").as_ptr(), 0x33) } {
         6 => guarda(v) && !sin_guardar(),
         7 => true,
         _ => false,
@@ -590,10 +840,16 @@ pub fn se_deja(v: H) -> bool {
 }
 
 impl App {
+    /// Señala una de la lista, si se puede mover.
+    pub fn senala(&mut self, i: usize, id: u64) {
+        self.elige(i, id);
+    }
     /// Le pone el marco a una anotación.
     fn elige(&mut self, i: usize, id: u64) {
         let Some(v) = &mut self.vista else { return };
-        let n = v.nota(i, id).filter(|n| !n.fija && matches!(n.clase, Clase::Dibujo | Clase::Firma));
+        let n = v.nota(i, id).filter(|n| !n.fija && se_coge(n.clase) && n.clase != Clase::Nota);
+        // una medida más grande mediría otra cosa
+        v.marco_fijo = n.as_ref().is_some_and(|n| matches!(n.clase, Clase::Distancia | Clase::Area));
         v.marco = n.as_ref().map(|n| (i, n.caja));
         self.anotar.elegida = n.map(|_| (i, id));
         self.repinta();
@@ -601,15 +857,15 @@ impl App {
     pub fn lee_pinceles(&mut self) {
         let t = recientes::lee("pinceles.txt");
         let n: Vec<usize> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-        if let [a, b, c, d] = n[..] {
-            (self.anotar.color, self.anotar.grueso) = ([a.min(4), b.min(4)], [c.min(2), d.min(2)]);
-        } else {
-            (self.anotar.color, self.anotar.grueso) = ([1, 0], [1, 1]);
-        }
+        (self.anotar.color, self.anotar.grueso) = match n[..] {
+            [a, b, c, d] => ([a.min(4), b.min(4), 1, 2], [c.min(2), d.min(2), 1, 1]),
+            [a, b, c, d, e, f, g, h] => ([a, b, e, f].map(|x| x.min(4)), [c, d, g, h].map(|x| x.min(2))),
+            _ => ([1, 0, 1, 2], [1; 4]),
+        };
     }
     fn guarda_pinceles(&self) {
         let a = &self.anotar;
-        recientes::escribe("pinceles.txt", &format!("{} {} {} {}\n", a.color[0], a.color[1], a.grueso[0], a.grueso[1]));
+        recientes::escribe("pinceles.txt", &format!("{} {} {} {} {} {} {} {}\n", a.color[0], a.color[1], a.grueso[0], a.grueso[1], a.color[2], a.color[3], a.grueso[2], a.grueso[3]));
     }
 }
 

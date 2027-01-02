@@ -1,9 +1,10 @@
-//! Lo que se pone encima de una página: subrayados, notas, dibujos y firmas a mano. Son anotaciones corrientes, con su aspecto ya
+//! Lo que se pone encima de una página: subrayados, notas, dibujos, textos, figuras, medidas y firmas a mano. Son anotaciones corrientes, con su aspecto ya
 //! dibujado, así que se ven igual en cualquier otro lector.
 //!
 //! Todo va en puntos de pantalla, como las letras: desde la esquina de arriba de la página, ya derecha.
 use crate::doc::{Doc, Pagina};
 use crate::escribe::{ahora, azar, dic, fecha, flujo, reales, texto, Obra};
+use crate::formulario::Escritura;
 use crate::geom::{Rect, M};
 use crate::hoja::medidas_de;
 use crate::indice::renglones;
@@ -11,9 +12,16 @@ use crate::obj::*;
 use std::fmt::Write;
 use std::sync::Arc;
 
+mod figuras;
+mod letrero;
+mod medidas;
+pub use figuras::{figura, lineas, mide, LETRA};
+pub use letrero::{pon_texto, sin_letra, CUERPO};
+pub use medidas::{medida, Escala};
+
 pub type Punto = [f32; 2];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clase {
     Resaltado,
     Subrayado,
@@ -22,7 +30,16 @@ pub enum Clase {
     Dibujo,
     /// Una firma a mano, o un sello.
     Firma,
-    /// Un texto escrito encima, una flecha, un fichero...: se puede quitar, pero no cambiar.
+    /// Un texto escrito encima.
+    Letrero,
+    Flecha,
+    Recuadro,
+    /// Un recuadro hecho de arcos, como se señalan los cambios en un plano.
+    Nube,
+    /// Una medida de un punto a otro, y la de lo que encierran varios.
+    Distancia,
+    Area,
+    /// Un fichero, un polígono...: se puede quitar, pero no cambiar.
     Otra,
 }
 #[derive(Clone, Debug)]
@@ -33,12 +50,13 @@ pub struct Anotacion {
     /// Lo que ocupa: izquierda, arriba, derecha y abajo.
     pub caja: [f32; 4],
     pub color: Option<[u8; 3]>,
+    /// El de su línea. De un texto, lo que mide la letra.
     pub grosor: f32,
     pub texto: String,
     pub autor: String,
     /// De lo que va sobre letras, las esquinas de cada trozo.
     pub trozos: Vec<[f32; 8]>,
-    /// De un dibujo, por dónde pasa cada trazo.
+    /// De un dibujo o una figura, por dónde pasa cada trazo.
     pub trazos: Vec<Vec<Punto>>,
     /// Quien la puso no quiere que se toque.
     pub fija: bool,
@@ -53,7 +71,7 @@ pub struct Hecho {
 #[derive(Clone, Debug, Default)]
 pub struct Estilo {
     pub color: [u8; 3],
-    /// El de la línea de un dibujo, en puntos.
+    /// El de la línea de un dibujo, en puntos. De un texto, lo que mide la letra.
     pub grosor: f32,
     /// Un dibujo que deja ver lo de debajo, como un rotulador.
     pub rotulador: bool,
@@ -92,7 +110,8 @@ fn lee(doc: &Doc, base: &M, id: u64, o: &Obj) -> Option<Anotacion> {
         b"Text" => Clase::Nota,
         b"Ink" => Clase::Dibujo,
         b"Stamp" => Clase::Firma,
-        _ => Clase::Otra,
+        b"FreeText" if letrero::es(doc, d) => Clase::Letrero,
+        s => figuras::clase(doc, d, s),
     };
     // ni lo escondido, ni las respuestas a otra nota
     if fl & (2 | 32) != 0 || d.has("IRT") {
@@ -105,14 +124,26 @@ fn lee(doc: &Doc, base: &M, id: u64, o: &Obj) -> Option<Anotacion> {
     };
     let q = doc.nums(d.get("QuadPoints")).unwrap_or_default();
     let trozos = q.chunks_exact(8).map(|q| derecho([punto(&q[0..]), punto(&q[2..]), punto(&q[4..]), punto(&q[6..])])).collect();
-    let trazos = doc.at(d, "InkList").as_array().map(|a| a.iter().filter_map(|t| Some(doc.nums(t)?.chunks_exact(2).map(punto).collect())).collect()).unwrap_or_default();
+    let mut trazos: Vec<Vec<Punto>> = doc.at(d, "InkList").as_array().map(|a| a.iter().filter_map(|t| Some(doc.nums(t)?.chunks_exact(2).map(punto).collect())).collect()).unwrap_or_default();
+    if let Some(mut v) = figuras::puntos(doc, clase, d) {
+        if clase != Clase::Flecha && clase != Clase::Distancia {
+            v.push(v[0]);
+        }
+        trazos = vec![v.iter().map(|p| punto(&[p.0, p.1])).collect()];
+    }
     let escala = base.estira().0;
+    let (tinta, grosor) = if clase == Clase::Letrero {
+        let l = letrero::letra(doc, d);
+        (Some(l.0), l.1)
+    } else {
+        (color(&doc.nums(d.get("C")).unwrap_or_default()), grosor(doc, d))
+    };
     Some(Anotacion {
         id,
         clase,
         caja: [r.x0, r.y0, r.x1, r.y1].map(|v| v as f32),
-        color: color(&doc.nums(d.get("C")).unwrap_or_default()),
-        grosor: (grosor(doc, d) * escala) as f32,
+        color: tinta,
+        grosor: (grosor * escala) as f32,
         texto: doc.at(d, "Contents").as_str().map(renglones).unwrap_or_default(),
         autor: doc.at(d, "T").as_str().map(renglones).unwrap_or_default(),
         trozos,
@@ -150,7 +181,10 @@ impl Anotacion {
             return false;
         }
         match self.clase {
-            Clase::Dibujo if !self.trazos.is_empty() => self.trazo_en(x, y, holgura).is_some(),
+            // una medida también se coge por lo que dice, que va a su lado
+            Clase::Distancia | Clase::Area if self.trazo_en(x, y, holgura + self.grosor * LETRA * 1.5).is_some() => true,
+            Clase::Area => self.encierra(x, y),
+            _ if !self.trazos.is_empty() => self.trazo_en(x, y, holgura).is_some(),
             _ if !self.trozos.is_empty() => self.trozos.iter().any(|q| {
                 let v = q.as_chunks::<2>().0;
                 // por dentro queda siempre al mismo lado
@@ -159,6 +193,10 @@ impl Anotacion {
             }),
             _ => true,
         }
+    }
+    fn encierra(&self, x: f32, y: f32) -> bool {
+        let Some(t) = self.trazos.first() else { return false };
+        t.windows(2).filter(|s| (s[0][1] > y) != (s[1][1] > y) && x < s[0][0] + (y - s[0][1]) / (s[1][1] - s[0][1]) * (s[1][0] - s[0][0])).count() % 2 == 1
     }
     /// Qué trazo del dibujo pasa por ahí.
     pub fn trazo_en(&self, x: f32, y: f32, holgura: f32) -> Option<usize> {
@@ -203,6 +241,14 @@ fn aspecto(obra: &mut Obra, caja: &Rect, m: Option<&M>, multiplica: bool, s: Str
     }
     d.set("Resources", Obj::Dict(Arc::new(res)));
     obra.nuevo(flujo(d, c + &s))
+}
+/// Le da a un aspecto recién hecho la fuente con la que está escrito.
+fn con_letra(obra: &mut Obra, ap: &Obj, e: &Escritura) {
+    if let (Obj::Ref(num, _), Obj::Stream(s)) = (ap, obra.doc.resolve(ap)) {
+        let mut d = (*s.dict).clone();
+        d.set("Resources", e.recursos());
+        obra.pon(*num, Obj::Stream(Arc::new(Stream { dict: Arc::new(d), ..(*s).clone() })));
+    }
 }
 /// Lo que va sobre las letras. Las esquinas, ya en puntos del documento.
 fn sobre_letras(clase: Clase, c: [u8; 3], q: &[[(f64, f64); 4]]) -> (Rect, String) {
@@ -494,18 +540,24 @@ fn cambia(doc: &Doc, pagina: usize, id: u64, f: impl FnOnce(&mut Obra, &Sobre, &
 }
 /// Cambia lo que dice.
 pub fn escribe(doc: &Doc, pagina: usize, id: u64, contenido: &str) -> Option<Hecho> {
-    cambia(doc, pagina, id, |_, _, d| {
+    cambia(doc, pagina, id, |obra, s, d| {
         let mut d = d.clone();
         d.set("Contents", texto(contenido));
+        if doc.at(&d, "Subtype").is_name("FreeText") {
+            return if letrero::es(doc, &d) { letrero::rehace(obra, s, &d) } else { None };
+        }
         // lo mismo con letras de colores: ya no dice lo mismo
         Some(Dict::from_vec(d.iter().filter(|(k, _)| &***k != b"RC").map(|(k, v)| (k.clone(), v.clone())).collect()))
     })
 }
-/// Le cambia el color a algo subrayado, a una nota o a un dibujo.
+/// Le cambia el color a algo subrayado, a una nota, a un texto, a un dibujo o a una figura.
 pub fn pinta(doc: &Doc, pagina: usize, id: u64, color: [u8; 3]) -> Option<Hecho> {
     cambia(doc, pagina, id, |obra, s, d| {
         let a = lee(doc, &s.a_pantalla, id, &Obj::Dict(Arc::new(d.clone())))?;
         let e = Estilo { color, grosor: a.grosor, rotulador: se_funde(doc, d), autor: String::new() };
+        if a.clase == Clase::Letrero {
+            return letrero::pinta(obra, s, d, color);
+        }
         let mut d = d.clone();
         d.set("C", de_color(color));
         let (caja, m, multiplica, c) = match a.clase {
@@ -520,7 +572,8 @@ pub fn pinta(doc: &Doc, pagina: usize, id: u64, color: [u8; 3]) -> Option<Hecho>
                 let t = lista_de_trazos(doc, &d);
                 return Some((**redibuja(obra, &d, &t, &e, grosor(doc, &d)).as_dict()?).clone());
             }
-            _ => return None,
+            Clase::Firma | Clase::Letrero | Clase::Otra => return None,
+            Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area => return figuras::rehace(obra, s, &d),
         };
         quita_aspecto(obra, &d);
         let ap = aspecto(obra, &caja, m.as_ref(), multiplica, c);
@@ -532,10 +585,16 @@ fn se_funde(doc: &Doc, d: &Dict) -> bool {
 }
 /// La lleva a otro sitio, y con otra medida si hace falta. Lo que va sobre letras no se mueve.
 pub fn coloca(doc: &Doc, pagina: usize, id: u64, caja: [f32; 4]) -> Option<Hecho> {
-    cambia(doc, pagina, id, |_, s, d| {
+    cambia(doc, pagina, id, |obra, s, d| {
         let (r, antes) = (s.caja(caja), doc.caja(d, "Rect")?);
         if d.has("QuadPoints") || !(r.w() > 0.0 && r.h() > 0.0) {
             return None;
+        }
+        match lee(doc, &s.a_pantalla, id, &Obj::Dict(Arc::new(d.clone())))?.clase {
+            Clase::Letrero => return letrero::lleva(obra, s, d, &r),
+            Clase::Flecha | Clase::Recuadro | Clase::Nube | Clase::Distancia | Clase::Area => return figuras::lleva(obra, s, d, &antes, &r),
+            Clase::Otra => return None,
+            _ => {}
         }
         let mut d = d.clone();
         d.set("Rect", en_papel(&r));

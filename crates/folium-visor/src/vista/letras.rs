@@ -91,6 +91,19 @@ impl Vista {
             self.ensena(v);
         }
     }
+    /// Las que se han encontrado, con su frase.
+    pub fn encontradas(&self) -> Vec<(Vez, [String; 3])> {
+        self.busqueda.as_ref().map(|b| b.lista()).unwrap_or_default()
+    }
+    /// La que se está enseñando.
+    pub fn actual(&self) -> Option<Vez> {
+        self.actual
+    }
+    /// Enseña una de ellas.
+    pub fn ve_a_vez(&mut self, v: Vez) {
+        self.espera = false;
+        self.ensena(v);
+    }
     /// Qué número hace la que se enseña, y cómo va la búsqueda.
     pub fn cuenta(&self) -> Option<(usize, Marcha)> {
         let b = self.busqueda.as_ref()?;

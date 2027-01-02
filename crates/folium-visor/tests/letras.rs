@@ -40,6 +40,11 @@ fn busqueda() {
     assert_eq!(b.otra(p, true), Some((0, 0)));
     assert_eq!(b.otra((0, 0), true), Some((0, 1)));
     assert_eq!(b.otra((0, 0), false), Some((2, 0)));
+    // y la lista, con lo que hay alrededor
+    let v = b.lista();
+    assert_eq!(v.iter().map(|v| v.0).collect::<Vec<_>>(), [(0, 0), (0, 1), (2, 0)]);
+    assert_eq!(v[0].1, ["Una ", "casa", " azul y otra casa"]);
+    assert_eq!(v[1].1, ["Una casa azul y otra ", "casa", ""]);
 }
 
 #[test]
