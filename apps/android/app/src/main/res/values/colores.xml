@@ -1,13 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primario">#FF14695A</color>
-    <color name="sobre_primario">#FFFFFFFF</color>
-    <color name="contenedor">#FFA9F1DD</color>
-    <color name="sobre_contenedor">#FF00201A</color>
-    <color name="fondo">#FFF6FBF6</color>
-    <color name="superficie">#FFE9F0EA</color>
-    <color name="superficie_alta">#FFDFE7E0</color>
-    <color name="sobre">#FF171D1A</color>
-    <color name="sobre_suave">#FF404945</color>
-    <color name="mesa">#FFDDE4DF</color>
+    <!-- los colores de Folium, los mismos que en Windows. Los de noche están en values-night -->
+    <color name="acento">#FFB51A27</color>
+    <color name="sobre_acento">#FFFFFFFF</color>
+    <!-- el acento, escrito o dibujado sobre el fondo -->
+    <color name="acento_letra">#FFB51A27</color>
+    <!-- lo que está puesto, más suave que el acento -->
+    <color name="tinte">#FFFBDDDF</color>
+    <color name="sobre_tinte">#FF7A0F19</color>
+    <!-- barras y fichas; huecos y campos; lo de detrás de las páginas -->
+    <color name="fondo">#FFFFFFFF</color>
+    <color name="hueco">#FFEEF1F3</color>
+    <color name="mesa">#FFE4E8EA</color>
+    <color name="letra">#FF1B2024</color>
+    <color name="suave">#FF535D64</color>
+    <color name="raya">#FFD5DADD</color>
+    <color name="apagado">#FF79858C</color>
+    <color name="velo">#73101416</color>
 </resources>

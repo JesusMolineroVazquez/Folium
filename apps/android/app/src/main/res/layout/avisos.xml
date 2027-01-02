@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:clipToPadding="false">
+
+    <ProgressBar
+        android:id="@+id/trabajo"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="center"
+        android:indeterminateTint="@color/acento"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/numero"
+        style="@style/Titular"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:alpha="0"
+        android:background="@drawable/rotulo"
+        android:fontFeatureSettings="tnum"
+        android:importantForAccessibility="no"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/regreso"
+        style="@style/Titular"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="bottom|center_horizontal"
+        android:background="@drawable/pildora"
+        android:clickable="true"
+        android:drawableStart="@drawable/i_atras"
+        android:drawablePadding="10dp"
+        android:drawableTint="@color/letra"
+        android:elevation="3dp"
+        android:focusable="true"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:paddingStart="16dp"
+        android:paddingEnd="20dp"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/rotulo"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:background="@drawable/rotulo"
+        android:elevation="3dp"
+        android:gravity="center"
+        android:importantForAccessibility="noHideDescendants"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/rotulo_pagina"
+            style="@style/Titular"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFeatureSettings="tnum"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/rotulo_apartado"
+            style="@style/Suave"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxWidth="260dp"
+            android:maxLines="2" />
+    </LinearLayout>
+</FrameLayout>

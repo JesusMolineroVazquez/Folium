@@ -113,9 +113,9 @@ class Hojuela(c: Context, private val minis: Miniaturas) : View(c) {
         val (w, h) = (width - 2 * aire).toInt().coerceAtLeast(1) to (height - aire - PIE * densidad).toInt().coerceAtLeast(1)
         val b = minis.toma(x, w, h)
         val (bw, bh) = if (b != null) b.width.toFloat() to b.height.toFloat() else (if (x.giro % 2 == 0) minOf(w.toFloat(), h / 1.414f) else w.toFloat()).let { it to if (x.giro % 2 == 0) it * 1.414f else it / 1.414f }
-        val acento = context.getColor(R.color.primario)
+        val acento = context.getColor(R.color.acento)
         caja.set((width - bw) / 2, aire + (h - bh) / 2, (width + bw) / 2, aire + (h + bh) / 2)
-        val g = if (elegida) 4 * densidad else densidad
+        val g = if (elegida) 6 * densidad else densidad
         caja.inset(-g, -g)
         pincel.color = if (elegida) acento else 0x40808080
         c.drawRoundRect(caja, g, g, pincel)
@@ -131,13 +131,13 @@ class Hojuela(c: Context, private val minis: Miniaturas) : View(c) {
             visto.moveTo(cx - 0.42f * r, cy + 0.02f * r)
             visto.lineTo(cx - 0.08f * r, cy + 0.36f * r)
             visto.lineTo(cx + 0.45f * r, cy - 0.32f * r)
-            pincel.color = context.getColor(R.color.sobre_primario)
+            pincel.color = context.getColor(R.color.sobre_acento)
             pincel.style = Paint.Style.STROKE
             pincel.strokeWidth = 2 * densidad
             c.drawPath(visto, pincel)
             pincel.style = Paint.Style.FILL
         }
-        letra.color = context.getColor(if (elegida) R.color.primario else R.color.sobre_suave)
+        letra.color = context.getColor(if (elegida) R.color.acento_letra else R.color.suave)
         c.drawText(String.format(Locale.getDefault(), "%d", numero), width / 2f, height - 9 * densidad, letra)
     }
 
@@ -170,9 +170,9 @@ class Rejilla(c: Context, a: AttributeSet?) : GridView(c, a) {
                 v.draw(c)
                 if (cuantas < 2) return
                 val (x, y, r) = Triple(v.width / 2f, v.height * 0.4f, 20 * densidad)
-                raya.color = context.getColor(R.color.primario)
+                raya.color = context.getColor(R.color.acento)
                 c.drawCircle(x, y, r, raya)
-                raya.color = context.getColor(R.color.sobre_primario)
+                raya.color = context.getColor(R.color.sobre_acento)
                 raya.textAlign = Paint.Align.CENTER
                 raya.textSize = 16 * densidad
                 c.drawText("$cuantas", x, y + 6 * densidad, raya)
@@ -250,7 +250,7 @@ class Rejilla(c: Context, a: AttributeSet?) : GridView(c, a) {
         val detras = k > 0 && (k >= childCount || hueco % col == 0 && donde.first > width / 2f)
         val v = getChildAt(if (detras) k - 1 else k) ?: return
         val x = (if (detras != (layoutDirection == LAYOUT_DIRECTION_RTL)) v.right else v.left).toFloat()
-        raya.color = context.getColor(R.color.primario)
+        raya.color = context.getColor(R.color.acento)
         val g = 2 * densidad
         c.drawRoundRect(x - g, v.top + 6 * densidad, x + g, v.bottom - 30 * densidad, g, g, raya)
     }

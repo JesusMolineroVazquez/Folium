@@ -27,6 +27,8 @@ pub enum Que {
     Buscador,
     Orden(usize),
     Mas,
+    /// Las herramientas de la tarea que no caben.
+    Sobran,
 }
 /// Cómo está algo que se puede pedir: si vale ahora, y si está puesto.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -85,6 +87,9 @@ const BOTON: f64 = 42.0;
 const CAMPO: f64 = 380.0;
 /// Con menos sitio que este, del buscador solo queda la lupa.
 const CAMPO_MINIMO: f64 = 170.0;
+
+/// Con menos ancho que este, las tareas se montan con lo de la derecha.
+pub const ANCHO_MINIMO: f64 = 580.0;
 
 /// Lo que ocupa la franja. A pantalla completa no está.
 pub fn alto(a: &App) -> i32 {
@@ -150,8 +155,16 @@ impl Ve {
                 izq += an;
             }
             // si no cabe todo, lo que también está en «Más opciones» se queda allí
-            let caben = x - izq > e(4.0 * BOTON + CAMPO_MINIMO + 24.0);
-            for id in if caben { &[IMPRIMIR, COMPARTIR, REHACER, DESHACER][..] } else { &[REHACER, DESHACER] } {
+            let hueco = x - izq;
+            let a_mano = if hueco > e(4.0 * BOTON + CAMPO_MINIMO + 24.0) {
+                &[IMPRIMIR, COMPARTIR, REHACER, DESHACER][..]
+            } else if hueco > e(3.0 * BOTON) {
+                &[REHACER, DESHACER][..]
+            } else {
+                // tienen su tecla, y las encuentra el buscador
+                &[]
+            };
+            for id in a_mano {
                 pon(&mut v, Que::Orden(*id), x - e(BOTON), x, b0, b1, false);
                 x -= e(BOTON);
             }
@@ -185,7 +198,15 @@ impl Ve {
             // con letrero, con el letrero más apretado, o solo los iconos
             let aire = [24.0, 14.0].into_iter().find(|a| largo(*a) <= self.w);
             let (mut x, mut antes) = (e(12.0), h.first().map_or(0, |o| o.1));
-            for (o, g) in h {
+            let quedan = h.len();
+            for (i, (o, g)) in h.into_iter().enumerate() {
+                // si ni así caben, las últimas salen en un menú
+                let falta = if i + 1 < quedan { 2 } else { 1 } * e(40.0) + if g != antes { e(13.0) } else { 0 };
+                if aire.is_none() && x + falta > self.w {
+                    pon(&mut v, Que::Sobran, x, x + e(40.0), y0, y1, false);
+                    x += e(40.0);
+                    break;
+                }
                 if g != antes {
                     rayas.push(x + e(6.0));
                     x += e(13.0);
@@ -308,7 +329,7 @@ impl Cinta {
                     p.texto(if ve.hay { t("Buscar o hacer algo") } else { t("Buscar qué hacer") }, 13.5, 400, c.floja, RECT { x0: r.x0 + e(39.0), x1: r.x1 - an, ..r }, IZQUIERDA | PUNTOS);
                 }
             }
-            Que::Mas => {
+            Que::Mas | Que::Sobran => {
                 if si {
                     p.redonda(dentro(2.0), 6.0, c.hueco, 255);
                 }
@@ -352,6 +373,7 @@ impl Cinta {
                 if a.is_empty() { o.nombre().into() } else { format!("{}  ({a})", o.nombre()) }
             }),
             Que::Mas => Some(t("Más opciones").into()),
+            Que::Sobran => Some(t("Más herramientas").into()),
             _ => None,
         }
     }
@@ -447,6 +469,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
                 Some(Que::Buscador) => orden(padre, BUSCADOR),
                 Some(Que::Orden(id)) if con(|b| b.ve.estado(id).vale) == Some(true) => orden(padre, id),
                 Some(Que::Mas) => mas(padre),
+                Some(Que::Sobran) => sobran(padre),
                 _ => {}
             }
             return 0;
@@ -491,6 +514,22 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
         _ => {}
     }
     DefWindowProcW(v, m, w, l)
+}
+
+/// El menú con las herramientas que no caben.
+fn sobran(v: H) {
+    let Some(Some((p, h))) = con(|b| {
+        let r = b.piezas.iter().find(|p| p.que == Que::Sobran)?.r;
+        let fuera = |id: usize| !b.piezas.iter().any(|p| p.que == Que::Orden(id));
+        let h: Vec<_> = catalogo::herramientas(b.ve.tarea).map(|o| o.0).filter(|o| fuera(o.id) && b.ve.estado(o.id).vale).collect();
+        Some((r, h.into_iter().map(|o| (o.id, o.nombre(), b.ve.estado(o.id).puesta)).collect::<Vec<_>>()))
+    }) else {
+        return;
+    };
+    let id = elige_de(v, p.x0, p.y1, &h);
+    if id != 0 {
+        orden(v, id);
+    }
 }
 
 /// El menú de «Más opciones», debajo de su botón.

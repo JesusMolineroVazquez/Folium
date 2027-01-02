@@ -151,6 +151,12 @@ fn de_marco(que: usize) -> Option<Que> {
 /// y los gestos siguen siendo los suyos. Nada si el aviso no era de esto.
 unsafe fn marco(v: H, m: u32, w: usize, l: isize) -> Option<isize> {
     match m {
+        // cinco puntos, y el cuarto es lo menos que puede medir la ventana
+        WM_GETMINMAXINFO => {
+            let k = con(|a| a.normal * 0.75)?;
+            (*(l as *mut [POINT; 5]))[3] = POINT { x: (cinta::ANCHO_MINIMO * k) as i32, y: (360.0 * k) as i32 };
+            Some(0)
+        }
         WM_NCCALCSIZE if w != 0 && GetWindowLongPtrW(v, -16) & 0x00C00000 == 0x00C00000 => {
             let r = &mut *(l as *mut RECT);
             let y = r.y0;

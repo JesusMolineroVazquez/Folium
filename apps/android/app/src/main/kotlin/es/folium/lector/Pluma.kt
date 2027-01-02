@@ -16,17 +16,19 @@ import kotlin.math.hypot
 
 /** Lo que se hace al tocar el documento. De las figuras y las medidas, [figura] es la clase de [Nota] que sale. */
 enum class Util(val figura: Int = -1) {
-    NADA, LAPIZ, ROTULADOR, GOMA, NOTA, MANO, CERTIFICADO, TEXTO, FLECHA(Nota.FLECHA), RECUADRO(Nota.RECUADRO), NUBE(Nota.NUBE),
+    NADA, RESALTAR, SUBRAYAR, TACHAR, LAPIZ, ROTULADOR, GOMA, NOTA, MANO, CERTIFICADO, TEXTO, FLECHA(Nota.FLECHA), RECUADRO(Nota.RECUADRO), NUBE(Nota.NUBE),
     DISTANCIA(Nota.DISTANCIA), AREA(Nota.AREA),
 
     /** Una línea sobre una cota que se conoce, para saber a qué escala está el plano. */
     ESCALA(Nota.DISTANCIA);
 
+    /** Se hace pasando el dedo por el texto. */
+    val marca get() = this == RESALTAR || this == SUBRAYAR || this == TACHAR
     val mide get() = this == DISTANCIA || this == AREA || this == ESCALA
 
     /** Se hace tocando un sitio, y no dibujando. */
     val pone get() = this == NOTA || this == MANO || this == CERTIFICADO || this == TEXTO
-    val conTinta get() = this == LAPIZ || this == ROTULADOR || this == TEXTO || figura >= 0
+    val conTinta get() = marca || this == LAPIZ || this == ROTULADOR || this == TEXTO || figura >= 0
 }
 
 /** De qué color y cómo de grueso va cada cosa. Se recuerda de un documento a otro. */
@@ -45,7 +47,7 @@ class Tintas(c: Context) {
         }
     }
 
-    fun cual(u: Util) = if (u == Util.LAPIZ) 0 else if (u == Util.TEXTO) 2 else if (u.figura >= 0) 3 else 1
+    fun cual(u: Util) = if (u == Util.LAPIZ || u == Util.SUBRAYAR || u == Util.TACHAR) 0 else if (u == Util.TEXTO) 2 else if (u.figura >= 0) 3 else 1
     fun puesto(u: Util) = color[cual(u)] to grueso[cual(u)]
     fun tinta(u: Util) = COLORES[cual(u)][color[cual(u)]]
     fun grosor(u: Util) = GRUESOS[cual(u)][grueso[cual(u)]]
@@ -82,7 +84,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
             figuras.deja()
             suelta()
         }
-    private val dibuja get() = util == Util.LAPIZ || util == Util.ROTULADOR || util == Util.GOMA || util.figura >= 0
+    private val dibuja get() = util == Util.LAPIZ || util == Util.ROTULADOR || util == Util.GOMA || util.marca || util.figura >= 0
 
     /** Un trazo que aún no sale en las teselas: el que se está haciendo, o uno hecho en la versión [desde] de su página. */
     private class Trazo(val pagina: Int, val tinta: Int, val grosor: Float, val rotulador: Boolean) {
@@ -139,6 +141,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
             if (!dosDedos) {
                 deja()
                 figuras.deshazToque()
+                if (util.marca) vista.suelta()
             }
             dosDedos = true
             // al levantar uno el centro salta: se empieza a contar otra vez
@@ -160,6 +163,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
             MotionEvent.ACTION_UP -> acaba()
             MotionEvent.ACTION_CANCEL -> {
                 deja()
+                if (util.marca) vista.suelta()
                 figuras.deshazToque()
             }
         }
@@ -174,6 +178,10 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     private fun empieza(x: Float, y: Float) {
         if (util.figura >= 0) return figuras.empieza(util, x, y)
+        if (util.marca) {
+            vista.cogeDesde(x, y)
+            return
+        }
         val i = vista.paginaEn(x, y) ?: return
         vivo = Trazo(i, tintas.tinta(util), tintas.grosor(util), util == Util.ROTULADOR).also { it.pon(vista.enPuntos(i, x, y)) }
         vista.invalidate()
@@ -181,6 +189,7 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
 
     private fun sigue(x: Float, y: Float) {
         if (borrando) return borra(x, y)
+        if (util.marca) vista.cogeHasta(x, y)
         figuras.sigue(x, y)
         val t = vivo ?: return
         t.pon(vista.enPuntos(t.pagina, x, y))
@@ -198,6 +207,10 @@ class Pluma(private val vista: VistaPdf, private val doc: Documento, private val
     }
 
     private fun acaba() {
+        if (util.marca) {
+            if (vista.acabaDeCoger()) vista.alMarcar?.invoke(util)
+            return
+        }
         figuras.acaba()?.let { vista.alHacer?.invoke(it) }
         val t = vivo ?: return
         vivo = null

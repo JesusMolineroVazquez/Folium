@@ -218,11 +218,11 @@ class Figuras(private val vista: VistaPdf, private val doc: Documento, private v
         val x = if (2 * w > vista.width) vista.width / 2f else punta[0].coerceIn(w, vista.width - w)
         caja.set(x - w, y - h, x + w, y + h)
         pincel.style = Paint.Style.FILL
-        pincel.color = vista.context.getColor(if (vista.noche) R.color.pildora_noche else R.color.superficie_alta)
+        pincel.color = vista.context.getColor(if (vista.noche) R.color.rotulo_noche else R.color.rotulo)
         pincel.setShadowLayer(3 * densidad, 0f, densidad, 0x40000000)
         c.drawRoundRect(caja, h, h, pincel)
         pincel.clearShadowLayer()
-        letra.color = vista.context.getColor(if (vista.noche) R.color.sobre_noche else R.color.sobre)
+        letra.color = vista.context.getColor(if (vista.noche) R.color.sobre_rotulo_noche else R.color.sobre_rotulo)
         c.drawText(dice, x, y - (letra.ascent() + letra.descent()) / 2, letra)
     }
 

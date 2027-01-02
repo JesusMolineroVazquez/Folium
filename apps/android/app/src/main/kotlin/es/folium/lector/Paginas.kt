@@ -14,16 +14,23 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
-import android.widget.PopupMenu
+import android.widget.FrameLayout
 import android.widget.ProgressBar
-import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import es.folium.lector.ui.Barras
+import es.folium.lector.ui.Buscador
+import es.folium.lector.ui.Catalogo
+import es.folium.lector.ui.Estado
+import es.folium.lector.ui.Interfaz
+import es.folium.lector.ui.Quien
+import es.folium.lector.ui.Tarea
+import es.folium.lector.ui.Temas
+import es.folium.lector.ui.pregunta
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -32,7 +39,7 @@ import kotlin.concurrent.thread
  * Organizar las páginas: unir documentos, cambiarlas de orden, girarlas, quitarlas o sacar unas pocas, y pasar fotos a PDF. Lo que sale es
  * siempre un documento nuevo; los de partida no se tocan.
  */
-class Paginas : Activity() {
+class Paginas : Activity(), Quien {
     /** De dónde han salido las páginas. Las fotos no tienen dirección: ya están leídas enteras. */
     private class Fuente(val doc: Documento, val uri: Uri?)
 
@@ -40,6 +47,10 @@ class Paginas : Activity() {
     private val fuentes = ArrayList<Fuente>()
     private lateinit var rejilla: Rejilla
     private lateinit var trabajo: ProgressBar
+    private lateinit var ui: Interfaz
+
+    /** Se ha venido del documento: se puede volver a él a hacer otra cosa. */
+    private var deDocumento = false
     private val minis = Miniaturas { aqui.post { (rejilla.adapter as BaseAdapter).notifyDataSetChanged() } }
     private val aqui = Handler(Looper.getMainLooper())
     private val senal = Motor.senal()
@@ -47,9 +58,15 @@ class Paginas : Activity() {
 
     /** Cómo se propone que se llame lo que salga. */
     private var nombre = ""
+    private var titulo = ""
 
     /** Lo que hay no está en ningún otro sitio, aunque no se haya cambiado nada: son fotos, o varios documentos. */
     private var nueva = false
+
+    override fun attachBaseContext(c: Context) {
+        super.attachBaseContext(c)
+        Temas.viste(this, Recientes(c).noche)
+    }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -58,9 +75,12 @@ class Paginas : Activity() {
         Barras.claras(window, !resources.getBoolean(R.bool.oscuro))
         rejilla = findViewById(R.id.rejilla)
         trabajo = findViewById(R.id.trabajo)
-        Barras.alCambiar(findViewById(R.id.raiz)) { q, _ ->
-            findViewById<View>(R.id.raiz).setPadding(q.left, q.top, q.right, 0)
-            findViewById<View>(R.id.acciones).apply { setPadding(paddingLeft, paddingTop, paddingRight, paddingTop + q.bottom) }
+        deDocumento = entrega != null
+        ui = Interfaz(this, findViewById<FrameLayout>(R.id.mandos), this, alBuscar, deDocumento, Catalogo.MAS_PAGINAS)
+        Barras.alCambiar(findViewById(R.id.raiz)) { q, t ->
+            libre = q
+            ui.margenes(q, t)
+            alMedir()
         }
         rejilla.adapter = Hojas()
         rejilla.setOnItemClickListener { _, _, i, _ ->
@@ -75,23 +95,14 @@ class Paginas : Activity() {
             true
         }
         rejilla.alSoltar = { i -> if (mesa.lleva(i)) alDia() }
-        fun toca(v: Int, f: () -> Unit) = findViewById<View>(v).setOnClickListener { if (!ocupada) f() }
-        findViewById<View>(R.id.atras).setOnClickListener { sal() }
-        toca(R.id.deshacer) { if (mesa.deshace(true)) alDia() }
-        toca(R.id.rehacer) { if (mesa.deshace(false)) alDia() }
-        toca(R.id.mas) { menu() }
-        toca(R.id.anadir) { anade() }
-        toca(R.id.girar) {
-            mesa.cambia { it.copy(giro = (it.giro + 1) % 4) }
-            alDia()
-        }
-        toca(R.id.quitar) { if (mesa.quita()) alDia() }
-        toca(R.id.enviar) { conCuales(::envia) }
-        toca(R.id.guardar) { conCuales(::guarda) }
         nombre = getString(R.string.nombre_nuevo, java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date()))
         alDia()
         empieza()
     }
+
+    private var libre = android.graphics.Rect()
+
+    override fun alMedir() = findViewById<View>(R.id.contenido).setPadding(libre.left, libre.top + ui.arriba, libre.right, libre.bottom + ui.abajo)
 
     private fun empieza() {
         val suyo = entrega
@@ -104,8 +115,10 @@ class Paginas : Activity() {
             suyo != null -> {
                 fuentes.add(Fuente(suyo.doc, suyo.uri))
                 mesa.empieza(de(suyo.doc))
-                nombre = suyo.nombre.removeSuffix(".pdf") + " (2)"
+                titulo = suyo.nombre.removeSuffix(".pdf")
+                nombre = "$titulo (2)"
                 alDia()
+                intent.getStringExtra(ORDEN)?.let { haz(Orden.valueOf(it)) }
             }
             varios != null || uno != null -> mete(varios ?: listOf(uno!!))
             intent.hasExtra(CON_FOTOS) -> if (intent.getBooleanExtra(CON_FOTOS, false)) eligeFotos() else eligePdf()
@@ -137,20 +150,11 @@ class Paginas : Activity() {
     private fun alDia() {
         (rejilla.adapter as BaseAdapter).notifyDataSetChanged()
         val (n, e) = mesa.cuantas to mesa.elegidas.size
-        findViewById<TextView>(R.id.cuantas).text = if (e > 0) getString(R.string.n_elegidas, e, n) else if (n == 0) getString(R.string.organizar_titulo) else resources.getQuantityString(R.plurals.n_paginas, n, n)
+        ui.cabecera.titula(titulo.ifEmpty { getString(R.string.organizar_titulo) })
+        ui.cabecera.di(if (e > 0) getString(R.string.n_elegidas, e, n) else if (n == 0) "" else resources.getQuantityString(R.plurals.n_paginas, n, n))
         findViewById<View>(R.id.vacio).visibility = if (n == 0 && !ocupada) View.VISIBLE else View.GONE
         findViewById<View>(R.id.pista).visibility = if (n == 0) View.GONE else View.VISIBLE
-        fun puede(v: Int, si: Boolean) = findViewById<View>(v).apply {
-            isEnabled = si && !ocupada
-            alpha = if (isEnabled) 1f else 0.4f
-        }
-        puede(R.id.deshacer, mesa.puedeDeshacer)
-        puede(R.id.rehacer, mesa.puedeRehacer)
-        puede(R.id.anadir, true)
-        puede(R.id.girar, n > 0)
-        puede(R.id.quitar, e > 0)
-        puede(R.id.enviar, n > 0)
-        puede(R.id.guardar, n > 0)
+        ui.alDia(Tarea.PAGINAS, null)
         vuelve()
     }
 
@@ -161,35 +165,64 @@ class Paginas : Activity() {
         alDia()
     }
 
-    private fun menu() = PopupMenu(this, findViewById(R.id.mas)).apply {
+    // ---- lo que se puede pedir ----
+
+    override fun estado(o: Orden): Estado {
         val (n, e) = mesa.cuantas to mesa.elegidas.size
-        menu.add(0, 1, 0, R.string.todas).isEnabled = e < n
-        menu.add(0, 2, 0, R.string.ninguna).isEnabled = e > 0
-        // quien no puede arrastrar también las puede mover
-        menu.add(0, 3, 0, R.string.mover_antes).isEnabled = e > 0
-        menu.add(0, 4, 0, R.string.mover_despues).isEnabled = e > 0
-        setOnMenuItemClickListener {
-            when (it.itemId) {
-                1 -> mesa.eligeTodas(true)
-                2 -> mesa.eligeTodas(false)
-                3 -> mesa.empuja(false)
-                4 -> mesa.empuja(true)
-            }
-            alDia()
-            true
+        return when (o) {
+            Orden.PAG_TODAS -> Estado(n > 0 && !ocupada, n > 0 && e == n)
+            Orden.PAG_GIRA, Orden.COMPARTIR, Orden.GUARDAR -> Estado(n > 0 && !ocupada)
+            // quien no puede arrastrar también las puede mover
+            Orden.PAG_QUITA, Orden.PAG_SACA, Orden.PAG_ANTES, Orden.PAG_DESPUES -> Estado(e > 0 && !ocupada)
+            Orden.PAG_ANADE, Orden.PAG_PDF, Orden.PAG_FOTOS, Orden.BUSCAR -> Estado(!ocupada)
+            Orden.DESHACER -> Estado(mesa.puedeDeshacer && !ocupada)
+            Orden.REHACER -> Estado(mesa.puedeRehacer && !ocupada)
+            Orden.ORGANIZAR, Orden.IR -> Estado(false)
+            // lo demás es del documento
+            else -> Estado(deDocumento && !ocupada)
         }
-    }.show()
+    }
+
+    override fun haz(o: Orden) {
+        if (!estado(o).puede && o != Orden.ORGANIZAR) return
+        when (o) {
+            Orden.PAG_TODAS -> mesa.eligeTodas(mesa.elegidas.size < mesa.cuantas)
+            Orden.PAG_GIRA -> mesa.cambia { it.copy(giro = (it.giro + 1) % 4) }
+            Orden.PAG_QUITA -> mesa.quita()
+            Orden.PAG_ANTES -> mesa.empuja(false)
+            Orden.PAG_DESPUES -> mesa.empuja(true)
+            Orden.DESHACER -> mesa.deshace(true)
+            Orden.REHACER -> mesa.deshace(false)
+            Orden.PAG_ANADE -> ui.abreOpciones(getString(R.string.o_pag_anade), listOf(Orden.PAG_PDF, Orden.PAG_FOTOS))
+            Orden.PAG_PDF -> eligePdf()
+            Orden.PAG_FOTOS -> eligeFotos()
+            Orden.PAG_SACA -> avisa(mesa.elegidas, ::guarda)
+            Orden.GUARDAR -> avisa(mesa.todas, ::guarda)
+            Orden.COMPARTIR -> conCuales(::envia)
+            Orden.BUSCAR -> ui.buscador.abre()
+            Orden.ORGANIZAR -> Unit
+            else -> sal(null, o)
+        }
+        alDia()
+    }
+
+    override fun cambia(t: Tarea) {
+        if (t != Tarea.PAGINAS) sal(t)
+    }
+
+    override fun atras() = sal()
+    override fun alAbrir() = vuelve()
+
+    /** Aquí no hay un documento en el que buscar: solo salen herramientas. */
+    private val alBuscar = object : Buscador.Quien {
+        override fun vale(o: Orden) = o != Orden.BUSCAR && estado(o).puede
+        override fun haz(o: Orden) = this@Paginas.haz(o)
+        override fun escrito(que: String) = vuelve()
+        override fun ve(i: Int) = Unit
+        override fun cerrado() = vuelve()
+    }
 
     // ---- añadir ----
-
-    private fun anade() = PopupMenu(this, findViewById(R.id.anadir)).apply {
-        menu.add(Menu.NONE, 1, 0, R.string.anadir_pdf)
-        menu.add(Menu.NONE, 2, 0, R.string.anadir_fotos)
-        setOnMenuItemClickListener {
-            if (it.itemId == 1) eligePdf() else eligeFotos()
-            true
-        }
-    }.show()
 
     private fun pide(i: Intent, cual: Int): Boolean = try {
         @Suppress("DEPRECATION")
@@ -374,18 +407,29 @@ class Paginas : Activity() {
     /** Hay algo que se perdería al salir. */
     private val algo get() = ocupada || mesa.cuantas > 0 && (nueva || mesa.puedeDeshacer)
 
-    private fun sal() {
-        if (!algo) return finish()
-        AlertDialog.Builder(this).setMessage(R.string.salir_sin_guardar).setNegativeButton(R.string.cancelar, null).setPositiveButton(R.string.salir) { _, _ -> finish() }.show()
+    /** Sale, a seguir con una tarea o a pedir algo de ella si se dice. */
+    private fun sal(t: Tarea? = null, o: Orden? = null) {
+        val ya = {
+            if (t != null || o != null) setResult(RESULT_OK, Intent().putExtra(TAREA, t?.name).putExtra(ORDEN, o?.name))
+            finish()
+            if (deDocumento) overridePendingTransition(0, 0)
+        }
+        if (!algo) return ya()
+        AlertDialog.Builder(this).setMessage(R.string.salir_sin_guardar).setNegativeButton(R.string.cancelar, null).setPositiveButton(R.string.salir) { _, _ -> ya() }.show()
     }
 
+    private fun recoge() {
+        if (ui.cajon.abierto) ui.cajon.cierra() else if (ui.buscador.abierto) ui.buscador.cierra() else sal()
+    }
+
+    private val recogible get() = algo || ui.cajon.abierto || ui.buscador.abierto || deDocumento
     private var alVolver: Any? = null
 
     /** Android 13 pregunta antes de volver: hay que decirle si se perdería algo. */
     private fun vuelve() {
-        if (Build.VERSION.SDK_INT < 33 || algo == (alVolver != null)) return
-        if (algo) {
-            val f = OnBackInvokedCallback { sal() }
+        if (Build.VERSION.SDK_INT < 33 || recogible == (alVolver != null)) return
+        if (recogible) {
+            val f = OnBackInvokedCallback { recoge() }
             alVolver = f
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, f)
         } else {
@@ -395,23 +439,31 @@ class Paginas : Activity() {
     }
 
     @Deprecated("Desde Android 13 lo hace [vuelve]")
-    override fun onBackPressed() = sal()
+    override fun onBackPressed() = recoge()
 
     companion object {
         private const val METE = 1
         private const val SITIO = 2
         private const val CON_FOTOS = "fotos"
+        private const val TAREA = "tarea"
+        private const val ORDEN = "orden"
+
+        /** Lo que se ha pedido al salir. */
+        fun tarea(i: Intent) = i.getStringExtra(TAREA)?.let(Tarea::valueOf)
+        fun orden(i: Intent) = i.getStringExtra(ORDEN)?.let(Orden::valueOf)
 
         private class Entrega(val doc: Documento, val uri: Uri?, val nombre: String)
 
         /** El documento que se está viendo, con los cambios sin guardar: no cabe en un aviso de una pantalla a otra. */
         private var entrega: Entrega? = null
 
-        /** Organiza las páginas de un documento que está abierto. */
-        fun abre(c: Context, d: Documento, u: Uri?, nombre: String) {
+        /** Organiza las páginas de un documento que está abierto, y empieza por [o] si se dice. Lo que se pida al salir vuelve con [cual]. */
+        fun abre(a: Activity, d: Documento, u: Uri?, nombre: String, o: Orden?, cual: Int) {
             entrega?.doc?.cierra()
             entrega = Entrega(d.otro() ?: return, u, nombre)
-            c.startActivity(Intent(c, Paginas::class.java))
+            @Suppress("DEPRECATION")
+            a.startActivityForResult(Intent(a, Paginas::class.java).putExtra(ORDEN, o?.name), cual)
+            a.overridePendingTransition(0, 0)
         }
 
         /** Hace uno nuevo, con fotos o con otros documentos. */

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/pestanas"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="20dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/segmentos">
+
+        <TextView
+            android:id="@+id/pestana_indice"
+            style="@style/Segmento"
+            android:text="@string/o_indice" />
+
+        <TextView
+            android:id="@+id/pestana_paginas"
+            style="@style/Segmento"
+            android:text="@string/t_paginas" />
+
+        <TextView
+            android:id="@+id/pestana_marcadores"
+            style="@style/Segmento"
+            android:text="@string/marcas" />
+
+        <TextView
+            android:id="@+id/pestana_notas"
+            style="@style/Segmento"
+            android:text="@string/notas" />
+    </LinearLayout>
+
+    <ListView
+        android:id="@+id/renglones"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:divider="@null"
+        android:dividerHeight="0dp"
+        android:fastScrollEnabled="true"
+        android:scrollbarStyle="outsideOverlay" />
+
+    <GridView
+        android:id="@+id/paginas"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:columnWidth="112dp"
+        android:fastScrollEnabled="true"
+        android:listSelector="@drawable/toque"
+        android:numColumns="auto_fit"
+        android:paddingHorizontal="8dp"
+        android:scrollbarStyle="outsideOverlay"
+        android:stretchMode="columnWidth"
+        android:visibility="gone" />
+
+    <ListView
+        android:id="@+id/marcadores"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:divider="@null"
+        android:dividerHeight="0dp"
+        android:scrollbarStyle="outsideOverlay"
+        android:visibility="gone" />
+
+    <ListView
+        android:id="@+id/apuntadas"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:divider="@null"
+        android:dividerHeight="0dp"
+        android:fastScrollEnabled="true"
+        android:scrollbarStyle="outsideOverlay"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/sin_nada"
+        style="@style/Suave"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:lineSpacingMultiplier="1.15"
+        android:padding="32dp"
+        android:textSize="16sp"
+        android:visibility="gone" />
+</LinearLayout>

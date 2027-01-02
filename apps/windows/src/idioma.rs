@@ -234,6 +234,7 @@ const LETREROS: &[(&str, &str)] = &[
     ("Márgenes", "Margins"),
     ("Más", "More"),
     ("Más opciones", "More options"),
+    ("Más herramientas", "More tools"),
     ("No está", "Not found"),
     ("No hay cambios que guardar", "There are no changes to save"),
     ("No hay nada con ese nombre", "Nothing with that name"),

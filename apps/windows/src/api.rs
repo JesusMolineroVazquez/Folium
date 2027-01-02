@@ -387,6 +387,7 @@ pub fn de_dll(dll: &str, n: &str) -> Option<*const c_void> {
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_ACTIVATE: u32 = 0x0006;
 /// Lo de alrededor de la ventana: cuánto ocupa, qué hay en un punto, pintarlo, y el ratón por encima.
+pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_NCCALCSIZE: u32 = 0x0083;
 pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WM_NCACTIVATE: u32 = 0x0086;
