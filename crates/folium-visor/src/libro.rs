@@ -1,10 +1,12 @@
 //! Un documento abierto, para usarlo desde varios hilos.
 use folium_core::anota::Escala;
+use folium_core::data::Data;
 use folium_core::doc::Doc;
 pub use folium_core::doc::Fallo;
 use folium_core::indice::{self, Enlace, Entrada};
 use crate::mira::Mira;
 use folium_core::hoja::{con_pila, medidas, medidas_todas, Formato, Hoja, M};
+use folium_core::monta::{monta, Foto, Pieza};
 use folium_core::texto::Texto;
 use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -51,6 +53,16 @@ impl Libro {
     }
     pub fn de_fichero(f: std::fs::File, clave: &str) -> Result<Libro, Fallo> {
         let d = folium_core::data::desde_fichero(f).map_err(|e| Fallo::Otro(e.to_string()))?;
+        Self::de_datos(d, clave)
+    }
+    /// Una foto en JPEG, como un documento de una página. Nada si no se entiende.
+    pub fn de_foto(jpeg: Vec<u8>) -> Option<Libro> {
+        let foto = a_salvo(|| Foto::de_jpeg(jpeg)).flatten()?;
+        let mut v = vec![];
+        monta(&[Pieza::Foto { foto: &foto, giro: 0 }], &mut v, &|_| true).ok()?;
+        Self::de_datos(Data::Vec(v), "").ok()
+    }
+    fn de_datos(d: Data, clave: &str) -> Result<Libro, Fallo> {
         let doc = a_salvo(|| con_pila(|| Doc::open(d, clave.as_bytes()))).unwrap_or_else(|| Err(Fallo::Otro("error interno".into())))?;
         let paginas = a_salvo(|| doc.num_paginas()).unwrap_or(0);
         if paginas == 0 {

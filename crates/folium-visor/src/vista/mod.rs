@@ -77,6 +77,8 @@ pub struct Vista {
     figura: Option<encima::Figura>,
     /// Lo elegido para moverlo: en qué página y qué ocupa.
     pub marco: Option<(usize, [f32; 4])>,
+    /// Se puede mover, pero no cambiar de tamaño.
+    pub marco_fijo: bool,
     /// Si se señalan los campos que se pueden rellenar.
     pub campos: bool,
 }
@@ -110,9 +112,16 @@ impl Vista {
         let a = avisa.clone();
         let taller = Taller::nuevo(libro.clone(), tope, Box::new(move || a()));
         let lector = Lector::nuevo(libro.clone(), avisa.clone());
-        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false, trazos: vec![], dibujo: None, figura: None, marco: None, campos: true }
+        Vista { lector, avisa, sel: None, base: None, busqueda: None, actual: None, espera: false, marcas: vec![], indice, atras: vec![], adelante: vec![], libro, taller, plano, originales: vec![(primera.0 as f32, primera.1 as f32); n], reparto: Reparto::default(), giro: 0, recortes: None, cajas: vec![], de_una: false, fila: 0, marcadas: vec![], medidas, w: 1, h: 1, escala: normal, normal, ajuste: Ajuste::Ancho, x: 0.0, y: 0.0, noche: false, trazos: vec![], dibujo: None, figura: None, marco: None, marco_fijo: false, campos: true }
     }
 
+    /// Deja de verse, o se vuelve a ver: mientras no se vea no dibuja nada, y solo puede guardar `tope` bytes de lo dibujado.
+    pub fn descansa(&self, tope: usize) {
+        self.taller.pide(&[]);
+        self.taller.pide_minis(&[]);
+        self.taller.pon_tope(tope);
+        self.libro.aligera();
+    }
     /// ¿Queda algo por dibujar?
     pub fn ocupada(&self) -> bool {
         self.taller.ocupado()

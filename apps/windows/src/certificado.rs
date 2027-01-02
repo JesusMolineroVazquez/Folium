@@ -4,6 +4,7 @@
 use crate::anotar::{self, elige_donde, mismo, no_se_guarda, Util};
 use crate::api::*;
 use crate::app::*;
+use crate::idioma::{di, t};
 use crate::{campos, mano};
 use folium_core::firma::{self, Certificado, Despues, Estado, Firma, Firmando, Pedido};
 use std::cell::RefCell;
@@ -228,7 +229,7 @@ unsafe extern "system" fn proc_(v: H, m: u32, w: usize, l: isize) -> isize {
 fn elige(v: H, con_sitio: bool) -> Option<bool> {
     let mut hay = los_que_hay();
     if hay.is_empty() {
-        avisa(v, "No hay ningún certificado con el que firmar.\n\nSi tienes uno en un archivo .pfx o .p12, ábrelo con doble clic para instalarlo en Windows. Si es una tarjeta, conéctala antes.", 0x40);
+        avisa(v, t("No hay ningún certificado con el que firmar.\n\nSi tienes uno en un archivo .pfx o .p12, ábrelo con doble clic para instalarlo en Windows. Si es una tarjeta, conéctala antes."), 0x40);
         return None;
     }
     let k = con(|a| a.normal * 0.75).unwrap_or(1.0);
@@ -238,31 +239,31 @@ fn elige(v: H, con_sitio: bool) -> Option<bool> {
         let c = std::cell::Cell::new([null_mut(); 4]);
         let r = crate::pregunta::dialogo(
             v,
-            "Firmar con certificado",
+            t("Firmar con certificado"),
             "FoliumCertificado",
             proc_,
             d as isize,
             (560, 392),
             k,
             |_, pon| {
-                pon("STATIC", "¿Con qué certificado quieres firmar?", 0, 0, [18, 14, 508, 22], 0);
+                pon("STATIC", t("¿Con qué certificado quieres firmar?"), 0, 0, [18, 14, 508, 22], 0);
                 let lista = pon("LISTBOX", "", 0x00210101, 0x200, [18, 40, 508, 130], 20);
                 for (_, d) in &hay {
-                    SendMessageW(lista, 0x180, 0, ancho(&format!("{} (hasta el {}), de {}", d.quien, dia(d.vale.1), d.emisor)).as_ptr() as isize);
+                    SendMessageW(lista, 0x180, 0, ancho(&di("{} (hasta el {}), de {}", &[&d.quien, &dia(d.vale.1), &d.emisor])).as_ptr() as isize);
                 }
                 SendMessageW(lista, 0x194, (900.0 * k) as usize, 0);
                 SendMessageW(lista, 0x186, 0, 0);
-                pon("STATIC", "Motivo, si quieres ponerlo:", 0, 0, [18, 182, 508, 20], 0);
+                pon("STATIC", t("Motivo, si quieres ponerlo:"), 0, 0, [18, 182, 508, 20], 0);
                 let motivo = pon("EDIT", "", 0x00010080, 0x200, [18, 204, 508, 26], 21);
-                let ve = if con_sitio { pon("BUTTON", "Que la firma se vea en la página (después haces clic donde la quieras)", 0x00010003, 0, [18, 242, 508, 24], 22) } else { null_mut() };
-                let a_mano = if mano::guardada().is_some() { pon("BUTTON", "Con mi firma a mano al lado, si se ve", 0x00010003, 0, [18, if con_sitio { 268 } else { 242 }, 508, 24], 23) } else { null_mut() };
+                let ve = if con_sitio { pon("BUTTON", t("Que la firma se vea en la página (después haces clic donde la quieras)"), 0x00010003, 0, [18, 242, 508, 24], 22) } else { null_mut() };
+                let a_mano = if mano::guardada().is_some() { pon("BUTTON", t("Con mi firma a mano al lado, si se ve"), 0x00010003, 0, [18, if con_sitio { 268 } else { 242 }, 508, 24], 23) } else { null_mut() };
                 for c in [ve, a_mano] {
                     if !c.is_null() {
                         SendMessageW(c, 0xF1, 1, 0);
                     }
                 }
-                pon("BUTTON", "Firmar", 0x00010001, 0, [332, 308, 92, 30], 1);
-                pon("BUTTON", "Cancelar", 0x00010000, 0, [434, 308, 92, 30], 2);
+                pon("BUTTON", t("Firmar"), 0x00010001, 0, [332, 308, 92, 30], 1);
+                pon("BUTTON", t("Cancelar"), 0x00010000, 0, [434, 308, 92, 30], 2);
                 c.set([lista, motivo, ve, a_mano]);
                 lista
             },
@@ -295,7 +296,7 @@ pub fn empieza(v: H) {
         Some(true) => {
             con(|a| {
                 a.anotar.util = Util::Certificado;
-                a.dice("Haz clic donde quieras que se vea la firma. Esc para dejarlo");
+                a.dice(t("Haz clic donde quieras que se vea la firma. Esc para dejarlo"));
             });
         }
         Some(false) => firma(v, None, None),
@@ -306,7 +307,7 @@ pub fn empieza(v: H) {
 fn cabe(v: H) -> bool {
     let Some(Some(l)) = con(|a| a.vista.as_ref().map(|v| v.libro.clone())) else { return false };
     if l.permiso() == Some(1) {
-        avisa(v, "Quien firmó este documento no dejó que se cambiara nada, ni que se firmara otra vez.", 0x30);
+        avisa(v, t("Quien firmó este documento no dejó que se cambiara nada, ni que se firmara otra vez."), 0x30);
         return false;
     }
     true
@@ -326,7 +327,7 @@ pub fn firma(v: H, sitio: Option<(usize, [f32; 4])>, campo: Option<u32>) {
     let nuevo = if tallo.ends_with("(firmado)") { format!("{} 2).pdf", tallo.trim_end_matches(')')) } else { format!("{tallo} (firmado).pdf") };
     let Some(otra) = elige_donde(v, &ruta.with_file_name(nuevo)) else { return };
     if mismo(&otra, &ruta) {
-        avisa(v, "Guárdalo con otro nombre: así te quedas también con el documento sin firmar.", 0x30);
+        avisa(v, t("Guárdalo con otro nombre: así te quedas también con el documento sin firmar."), 0x30);
         return;
     }
     let cert = e.cert.der();
@@ -336,9 +337,9 @@ pub fn firma(v: H, sitio: Option<(usize, [f32; 4])>, campo: Option<u32>) {
     let mut cadena = vec![cert];
     cadena.extend(mas.into_iter().enumerate().skip(1).filter(|(i, _)| i + 1 < n).map(|c| c.1));
     let t = ahora();
-    let mut letrero = format!("Firmado digitalmente por\n{}\nFecha: {}", e.datos.quien, hora(t));
+    let mut letrero = di("Firmado digitalmente por\n{}\nFecha: {}", &[&e.datos.quien, &hora(t)]);
     if !e.motivo.is_empty() {
-        letrero += &format!("\nMotivo: {}", e.motivo);
+        letrero += &di("\nMotivo: {}", &[&e.motivo]);
     }
     let mano = mano::guardada().filter(|_| e.mano);
     let estilo = mano.as_ref().map(|m| m.estilo()).unwrap_or_default();
@@ -363,14 +364,14 @@ pub fn firma(v: H, sitio: Option<(usize, [f32; 4])>, campo: Option<u32>) {
             Ok(()) => {
                 // los cambios que hubiera van en el firmado
                 l.doc().guardado();
-                con(|a| a.al_abrir = Some(format!("Firmado y guardado en «{}»", nombre(&otra))));
+                con(|a| a.al_abrir = Some(di("Firmado y guardado en «{}»", &[&nombre(&otra)])));
                 anotar::sigue_con(v, otra);
             }
             Err(e) => no_se_guarda(v, &e),
         },
         // se ha dejado en la pregunta del PIN
         Err(t) if t.is_empty() => {}
-        Err(t) => avisa(v, &format!("No se ha podido firmar: {t}."), 0x10),
+        Err(e) => avisa(v, &di("No se ha podido firmar: {}.", &[&e]), 0x10),
     }
 }
 /// Le pide a Windows que firme con la clave de ese certificado. Sin texto en el fallo, es que se ha cancelado.
@@ -378,10 +379,10 @@ unsafe fn pide_firma(v: H, c: &Suyo, f: &Firmando) -> Result<Vec<u8>, String> {
     let fallo = |n: u32| match n {
         // cancelado, en sus distintas formas
         0x8010006E | 0x80090036 | 1223 => String::new(),
-        0x8010006B => "el PIN no es ese".into(),
-        0x8010006C => "la tarjeta está bloqueada por demasiados PIN equivocados".into(),
-        0x8010000C | 0x80100069 => "no está la tarjeta".into(),
-        n => format!("Windows no deja usar la clave del certificado (0x{n:08X})"),
+        0x8010006B => t("el PIN no es ese").into(),
+        0x8010006C => t("la tarjeta está bloqueada por demasiados PIN equivocados").into(),
+        0x8010000C | 0x80100069 => t("no está la tarjeta").into(),
+        n => di("Windows no deja usar la clave del certificado ({})", &[&format!("0x{n:08X}")]),
     };
     let (mut k, mut spec, mut suelta) = (0usize, 0u32, 0);
     // las de ahora si puede ser, y si pregunta algo, que sea delante de nuestra ventana
@@ -452,7 +453,7 @@ fn ultimo_fallo() -> u32 {
 
 /// Lo que dice Windows del certificado de una firma.
 fn se_fia(f: &Firma) -> &'static str {
-    let Some(c) = f.cadena.first() else { return "no trae certificado" };
+    let Some(c) = f.cadena.first() else { return t("no trae certificado") };
     let fallos = unsafe {
         let s = CertOpenStore(2 as *const u8, 0, 0, 0, null());
         for c in &f.cadena {
@@ -465,11 +466,11 @@ fn se_fia(f: &Firma) -> &'static str {
         r
     };
     match fallos {
-        Some(0) => "de confianza para Windows",
-        Some(f) if f & 1 != 0 => "caducado o aún sin validez cuando se firmó",
-        Some(f) if f & 0x4 != 0 => "revocado",
-        Some(f) if f & 0x10020 != 0 => "de una autoridad que Windows no conoce: no se puede asegurar quién es",
-        _ => "no se ha podido comprobar",
+        Some(0) => t("de confianza para Windows"),
+        Some(f) if f & 1 != 0 => t("caducado o aún sin validez cuando se firmó"),
+        Some(f) if f & 0x4 != 0 => t("revocado"),
+        Some(f) if f & 0x10020 != 0 => t("de una autoridad que Windows no conoce: no se puede asegurar quién es"),
+        _ => t("no se ha podido comprobar"),
     }
 }
 /// Cuenta las firmas que trae el documento.
@@ -478,41 +479,41 @@ pub fn ensena(v: H) {
     unsafe { SetCursor(LoadCursorW(null_mut(), 32514)) };
     let f = l.firmas();
     if f.is_empty() {
-        avisa(v, "Este documento no tiene firmas digitales.", 0x40);
+        avisa(v, t("Este documento no tiene firmas digitales."), 0x40);
         return;
     }
     let mal = f.iter().any(|f| f.estado == Estado::Alterada || f.despues == Despues::Paginas);
-    let mut t: Vec<String> = f.iter().map(cuenta).collect();
+    let mut dice: Vec<String> = f.iter().map(cuenta).collect();
     if f.iter().any(|f| !f.solo_hora) {
-        t.push("No se ha preguntado a las autoridades si alguno de los certificados se anuló después.".into());
+        dice.push(t("No se ha preguntado a las autoridades si alguno de los certificados se anuló después.").into());
     }
-    avisa(v, &t.join("\n\n"), if mal { 0x30 } else { 0x40 });
+    avisa(v, &dice.join("\n\n"), if mal { 0x30 } else { 0x40 });
 }
 fn cuenta(f: &Firma) -> String {
-    let quien = if f.quien.is_empty() { "alguien sin nombre" } else { &f.quien };
-    let mut t = if f.solo_hora { format!("SELLO DE TIEMPO de {quien}") } else { format!("FIRMADO POR {quien}") };
-    t += match (f.estado, f.despues) {
-        (Estado::Alterada, _) => "\nNO VALE: el documento se ha cambiado después de firmarlo, o la firma está dañada.",
-        (Estado::NoSeSabe, _) => "\nEstá hecha de una forma que Folium no sabe comprobar.",
-        (_, Despues::Nada) => "\nBien: el documento no se ha cambiado desde que se firmó.",
-        (_, Despues::Encima) => "\nBien: lo que se firmó sigue igual. Después se han añadido otras firmas, notas o datos en los campos.",
-        (_, Despues::Paginas) => "\nOJO: después de firmarlo se ha cambiado lo que dicen las páginas.",
+    let quien = if f.quien.is_empty() { t("alguien sin nombre") } else { &f.quien };
+    let mut dice = if f.solo_hora { di("SELLO DE TIEMPO de {}", &[&quien]) } else { di("FIRMADO POR {}", &[&quien]) };
+    dice += match (f.estado, f.despues) {
+        (Estado::Alterada, _) => t("\nNO VALE: el documento se ha cambiado después de firmarlo, o la firma está dañada."),
+        (Estado::NoSeSabe, _) => t("\nEstá hecha de una forma que Folium no sabe comprobar."),
+        (_, Despues::Nada) => t("\nBien: el documento no se ha cambiado desde que se firmó."),
+        (_, Despues::Encima) => t("\nBien: lo que se firmó sigue igual. Después se han añadido otras firmas, notas o datos en los campos."),
+        (_, Despues::Paginas) => t("\nOJO: después de firmarlo se ha cambiado lo que dicen las páginas."),
     };
     if f.estado != Estado::Alterada {
-        t += &format!("\nCertificado: {}", se_fia(f));
+        dice += &di("\nCertificado: {}", &[&se_fia(f)]);
         if !f.emisor.is_empty() {
-            t += &format!(" (lo da {})", f.emisor);
+            dice += &di(" (lo da {})", &[&f.emisor]);
         }
     }
     match (f.sello, f.hora) {
-        (Some(s), _) => t += &format!("\nFecha: {}, con sello de tiempo", hora(s)),
-        (_, Some(s)) => t += &format!("\nFecha: {}, según el equipo de quien firmó", hora(s)),
+        (Some(s), _) => dice += &di("\nFecha: {}, con sello de tiempo", &[&hora(s)]),
+        (_, Some(s)) => dice += &di("\nFecha: {}, según el equipo de quien firmó", &[&hora(s)]),
         _ => {}
     }
-    for (k, x) in [("Motivo", &f.motivo), ("Lugar", &f.lugar)] {
+    for (k, x) in [(t("Motivo"), &f.motivo), (t("Lugar"), &f.lugar)] {
         if !x.trim().is_empty() {
-            t += &format!("\n{k}: {}", x.trim());
+            dice += &format!("\n{k}: {}", x.trim());
         }
     }
-    t
+    dice
 }

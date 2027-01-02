@@ -1,10 +1,10 @@
 //! La ventana principal: crearla y repartir lo que avisa Windows.
-use crate::anotar::{self, se_deja, sin_guardar, Gesto, Util};
+use crate::anotar::{self, se_coge, Gesto, Util};
 use crate::api::*;
 use crate::app::*;
 use crate::ordenes::{menu_de_boton, menus, orden, tecla, ADELANTE, ATRAS};
-use crate::{barra, campos, imprime, lateral, panel, portapapeles};
-use folium_core::anota::Clase;
+use crate::idioma::t;
+use crate::{barra, campos, compartir, fotos, imprime, instala, lateral, organiza, panel, pestanas, portapapeles};
 use folium_core::formulario::Tipo;
 use folium_core::indice::Destino;
 use folium_visor::vista::{Ajuste, Vista};
@@ -17,7 +17,42 @@ use std::time::{Duration, Instant};
 /// veces más.
 const PUNTOS: usize = 10_000_000;
 
+/// Lo que se le manda a otra ventana de Folium para que abra un fichero.
+const ABRE: usize = 0xF0110;
+
+/// Le pide a una ventana que ya esté abierta que lo abra ella en otra pestaña. Falso si no la hay o está con una pregunta.
+unsafe fn a_la_de_antes(f: &std::ffi::OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let v = FindWindowW(ancho("Folium").as_ptr(), null());
+    let Ok(ruta) = std::path::absolute(f) else { return false };
+    if v.is_null() || IsWindowEnabled(v) == 0 {
+        return false;
+    }
+    let ruta: Vec<u16> = ruta.as_os_str().encode_wide().collect();
+    let d = COPYDATASTRUCT { que: ABRE, n: ruta.len() as u32 * 2, p: ruta.as_ptr() as *const _ };
+    // es a este programa al que se acaba de llamar: puede poner delante a quien quiera
+    if IsIconic(v) != 0 {
+        ShowWindow(v, 9);
+    }
+    SetForegroundWindow(v);
+    SendMessageW(v, WM_COPYDATA, 0, &d as *const _ as isize) == 1
+}
+
 pub fn arranca() {
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if instala::manda(&args) {
+        return;
+    }
+    let sola = args.first().is_some_and(|a| a == "--aparte");
+    if sola {
+        args.remove(0);
+    }
+    // al abrir varios a la vez Windows llama una vez por cada uno: que el segundo espere a que el primero tenga ventana
+    let turno = unsafe { CreateMutexW(null_mut(), 0, ancho("Folium-arranca").as_ptr()) };
+    unsafe { WaitForSingleObject(turno, 5000) };
+    if !sola && !args.is_empty() && args.iter().all(|f| unsafe { a_la_de_antes(f) }) {
+        return;
+    }
     // hay alguien esperando a que se vea nítido: cuenta más acabar pronto que el último punto
     folium_core::freno::limita(folium_core::freno::hilos(), PUNTOS, usize::MAX);
     folium_core::freno::sin_repaso();
@@ -64,9 +99,8 @@ pub fn arranca() {
         }
         ShowWindow(v, 1);
         DragAcceptFiles(v, 1);
-        if let Some(f) = std::env::args_os().nth(1) {
-            abre(v, PathBuf::from(f), String::new());
-        }
+        ReleaseMutex(turno);
+        abre_varios(v, args.into_iter().map(PathBuf::from).collect());
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);
@@ -96,11 +130,11 @@ static ALT_GASTADO: AtomicBool = AtomicBool::new(false);
 unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
     let (lx, ly) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32);
     // el documento empieza donde acaba el panel
-    let dx = match m {
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_SETCURSOR | WM_GESTURE => con(|a| a.izq()).unwrap_or(0),
-        _ => 0,
+    let (dx, dy) = match m {
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_SETCURSOR | WM_GESTURE => con(|a| (a.izq(), a.arr())).unwrap_or((0, 0)),
+        _ => (0, 0),
     };
-    let (rx, lx) = (lx, if matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) { lx } else { lx - dx });
+    let (lx, ly) = if matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) { (lx, ly) } else { (lx - dx, ly - dy) };
     match m {
         WM_PAINT => {
             let mut p: PAINTSTRUCT = std::mem::zeroed();
@@ -136,6 +170,31 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             llega(v);
             return 0;
         }
+        WM_TIMER if w == RELOJ_LIBRO => {
+            KillTimer(v, RELOJ_LIBRO);
+            llega(v);
+            return 0;
+        }
+        WM_COPYDATA if l != 0 => {
+            let d = &*(l as *const COPYDATASTRUCT);
+            if d.que != ABRE || d.p.is_null() || d.n > 65536 {
+                return 0;
+            }
+            let ruta = ruta_de(std::slice::from_raw_parts(d.p as *const u16, d.n as usize / 2));
+            abre(v, ruta, String::new());
+            return 1;
+        }
+        HAY_COMPARTIR => {
+            compartir::llega(v);
+            return 0;
+        }
+        HAY_NOTAS => {
+            con(|a| {
+                a.lee_notas();
+                a.al_dia();
+            });
+            return 0;
+        }
         panel::VE_A_ENTRADA => {
             panel::llega(v, w);
             return 0;
@@ -157,10 +216,10 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             va_imprimiendo(v);
             return 0;
         }
-        WM_CLOSE if !se_deja(v) => return 0,
+        WM_CLOSE if !pestanas::se_dejan(v) => return 0,
         WM_CLOSE if imprime::en_marcha() => {
             // a medias no se puede dejar: o se acaba o se cancela
-            if MessageBoxW(v, ancho("Todavía se está imprimiendo. ¿Quieres cerrar y dejarlo a medias?").as_ptr(), ancho("Folium").as_ptr(), 0x134) != 6 {
+            if MessageBoxW(v, ancho(t("Todavía se está imprimiendo. ¿Quieres cerrar y dejarlo a medias?")).as_ptr(), ancho("Folium").as_ptr(), 0x134) != 6 {
                 return 0;
             }
             imprime::cancela();
@@ -201,7 +260,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
         // si se apaga, Windows dirá que falta algo por guardar
         WM_QUERYENDSESSION => {
             campos::acaba(true);
-            return !sin_guardar() as isize;
+            return !pestanas::sin_guardar() as isize;
         }
         WM_ENDSESSION if w != 0 => {
             con(|a| a.guarda());
@@ -233,7 +292,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             let d = (w >> 16) as u16 as i16 as f64 / 120.0;
             let mut p = POINT { x: lx, y: ly };
             ScreenToClient(v, &mut p);
-            p.x -= dx;
+            (p.x, p.y) = (p.x - dx, p.y - dy);
             let lado = m == WM_MOUSEHWHEEL || w & 4 != 0;
             let ctrl = w & 8 != 0 || GetKeyState(VK_CONTROL as i32) < 0;
             if p.x < 0 && !ctrl && !lado && lateral::rueda(d) {
@@ -264,7 +323,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_RBUTTONUP => {
-            menu_de_boton(v, rx, ly);
+            menu_de_boton(v, lx, ly);
             return 0;
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -330,7 +389,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             con(|a| a.apunta_a(None));
             return 0;
         }
-        WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Mano | Util::Certificado)) == Some(true) => {
+        WM_LBUTTONUP if con(|a| a.anotar.gesto != Gesto::Nada || matches!(a.anotar.util, Util::Nota | Util::Mano | Util::Certificado | Util::Texto)) == Some(true) => {
             // se suelta ya: lo que venga puede sacar otra ventana
             let g = con(|a| std::mem::take(&mut a.anotar.gesto));
             ReleaseCapture();
@@ -361,6 +420,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                 // nos lo han quitado a medias
                 if let (true, Some(v)) = (std::mem::take(&mut a.anotar.gesto) != Gesto::Nada, &mut a.vista) {
                     v.deja_trazo();
+                    v.deja_figura();
                 }
             });
             return 0;
@@ -400,7 +460,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             let mut p = POINT::default();
             GetCursorPos(&mut p);
             ScreenToClient(v, &mut p);
-            p.x -= dx;
+            (p.x, p.y) = (p.x - dx, p.y - dy);
             let c = con(|a| {
                 if a.inicio.encima.is_some() {
                     return Some(32649);
@@ -411,7 +471,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                         Some(true) => return Some(32642),
                         Some(false) => return Some(32646),
                         None if a.anotar.gesto == Gesto::Nada && !a.coge => {
-                            if v.nota_en(x, y).is_some_and(|n| matches!(n.1.clase, Clase::Nota | Clase::Dibujo | Clase::Firma)) {
+                            if v.nota_en(x, y).is_some_and(|n| se_coge(n.1.clase)) {
                                 return Some(32649);
                             }
                             if let Some((_, c)) = v.campo_en(x, y) {
@@ -454,7 +514,7 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
                 if lee(l, &mut g) != 0 && g.id == 3 {
                     let mut p = POINT { x: g.x as i32, y: g.y as i32 };
                     ScreenToClient(v, &mut p);
-                    p.x -= dx;
+                    (p.x, p.y) = (p.x - dx, p.y - dy);
                     con(|a| {
                         if g.op & 1 == 0 && a.pellizco > 0.0 {
                             let k = g.arg as f64 / a.pellizco;
@@ -468,11 +528,12 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             }
         }
         WM_DROPFILES => {
-            let mut b = vec![0u16; 32768];
-            DragQueryFileW(w as H, 0, b.as_mut_ptr(), b.len() as u32);
-            DragFinish(w as H);
-            if se_deja(v) {
-                abre(v, ruta_de(&b), String::new());
+            let rutas = organiza::soltados(w as H);
+            // las fotos sueltas son para hacer un documento
+            let (fotos, docs): (Vec<PathBuf>, Vec<PathBuf>) = rutas.into_iter().partition(|r| fotos::es_foto(r));
+            abre_varios(v, docs);
+            if !fotos.is_empty() {
+                organiza::con_fotos(v, fotos);
             }
             return 0;
         }
@@ -493,7 +554,11 @@ unsafe extern "system" fn ventana(v: H, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         WM_DESTROY => {
-            con(|a| a.cierra());
+            con(|a| {
+                while !a.abiertos.is_empty() {
+                    a.cierra();
+                }
+            });
             PostQuitMessage(0);
             return 0;
         }

@@ -323,6 +323,8 @@ impl Vista {
             }
         };
         let [x0, y0, x1, y1] = c;
+        // sin tirador si no se puede estirar
+        let k = if self.marco_fijo { 0.0 } else { k };
         for b in [[x0 - g, y0 - g, x1 + g, y0], [x0 - g, y1, x1 + g, y1 + g], [x0 - g, y0, x0, y1], [x1, y0, x1 + g, y1], [x1 - k, y1 - k, x1 + k, y1 + k]] {
             llena(b);
         }
@@ -332,7 +334,7 @@ impl Vista {
         let (i, c) = self.marco?;
         let c = self.en_ventana(i, c);
         let k = self.tirador();
-        if (x - c[2]).abs() <= k && (y - c[3]).abs() <= k {
+        if !self.marco_fijo && (x - c[2]).abs() <= k && (y - c[3]).abs() <= k {
             Some(true)
         } else {
             (x >= c[0] && x <= c[2] && y >= c[1] && y <= c[3]).then_some(false)

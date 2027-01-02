@@ -1,5 +1,6 @@
 //! Lo que se ve sin ningún documento abierto: los últimos, con su portada y por dónde iba cada uno.
 use crate::api::*;
+use crate::idioma::{di, t};
 use crate::recientes::{carpeta, Recientes};
 use folium_core::hoja::Formato;
 use folium_visor::libro::Libro;
@@ -127,8 +128,8 @@ impl Inicio {
                 DeleteObject(f);
             };
             let x0 = ficha(0, k, w as i32).x0;
-            pon("Seguir leyendo", 26.0, 600, letra, RECT { x0, y0: e(18.0), x1: w as i32, y1: e(52.0) }, 0x824);
-            pon("O arrastra aquí un PDF, o ábrelo con Ctrl+O", 13.0, 400, floja, RECT { x0, y0: e(50.0), x1: w as i32, y1: e(70.0) }, 0x824);
+            pon(t("Seguir leyendo"), 26.0, 600, letra, RECT { x0, y0: e(18.0), x1: w as i32, y1: e(52.0) }, 0x824);
+            pon(t("O arrastra aquí un PDF, o ábrelo con Ctrl+O"), 13.0, 400, floja, RECT { x0, y0: e(50.0), x1: w as i32, y1: e(70.0) }, 0x824);
             for (i, u) in rec.v.iter().take(n).enumerate() {
                 let r = ficha(i, k, w as i32);
                 if r.y0 > h as i32 {
@@ -138,7 +139,7 @@ impl Inicio {
                 let nombre = u.ruta.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 // en una línea y, si no cabe, con puntos
                 pon(&nombre, 13.5, 600, letra, RECT { y0: y, y1: y + e(20.0), ..r }, 0x8824);
-                let t = if u.paginas > 0 { format!("Página {} de {}", u.leyendo + 1, u.paginas) } else { format!("Página {}", u.leyendo + 1) };
+                let t = if u.paginas > 0 { di("Página {} de {}", &[&(u.leyendo + 1), &u.paginas]) } else { di("Página {}", &[&(u.leyendo + 1)]) };
                 pon(&t, 12.5, 400, floja, RECT { y0: y + e(20.0), y1: y + e(38.0), ..r }, 0x8824);
                 if u.paginas > 1 {
                     let y = y + e(44.0);

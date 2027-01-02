@@ -8,6 +8,7 @@ pub mod libro;
 pub mod margenes;
 pub mod mira;
 pub mod notas;
+pub mod paginas;
 pub mod plano;
 pub mod taller;
 pub mod vista;

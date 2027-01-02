@@ -156,6 +156,13 @@ pub struct DOCINFOW {
     pub modo: u32,
 }
 
+/// Lo que se le manda a la ventana de otro programa.
+#[repr(C)]
+pub struct COPYDATASTRUCT {
+    pub que: usize,
+    pub n: u32,
+    pub p: *const c_void,
+}
 #[repr(C)]
 pub struct TRACKMOUSEEVENT {
     pub tam: u32,
@@ -283,6 +290,10 @@ extern "system" {
     pub fn GetMonitorInfoW(m: H, i: *mut MONITORINFO) -> i32;
     pub fn SetFocus(v: H) -> H;
     pub fn EnableWindow(v: H, s: i32) -> i32;
+    pub fn IsWindowEnabled(v: H) -> i32;
+    pub fn IsIconic(v: H) -> i32;
+    pub fn GetDlgItem(v: H, id: i32) -> H;
+    pub fn FindWindowW(clase: *const u16, t: *const u16) -> H;
     pub fn SetForegroundWindow(v: H) -> i32;
     pub fn GetParent(v: H) -> H;
     pub fn IsWindowVisible(v: H) -> i32;
@@ -351,6 +362,11 @@ extern "system" {
     pub fn GlobalUnlock(h: H) -> i32;
     pub fn GlobalFree(h: H) -> H;
     pub fn GetProcAddress(m: H, n: *const u8) -> *const c_void;
+    pub fn LoadLibraryExW(n: *const u16, a: H, f: u32) -> H;
+    pub fn GetUserDefaultUILanguage() -> u16;
+    pub fn CreateMutexW(s: H, mio: i32, n: *const u16) -> H;
+    pub fn WaitForSingleObject(h: H, ms: u32) -> u32;
+    pub fn ReleaseMutex(h: H) -> i32;
 }
 
 pub fn ancho(s: &str) -> Vec<u16> {
@@ -363,10 +379,20 @@ pub fn quiza(dll: &str, n: &str) -> Option<*const c_void> {
     (!p.is_null()).then_some(p)
 }
 
+/// Una función de una librería de Windows que puede no estar cargada, o no existir.
+pub fn de_dll(dll: &str, n: &str) -> Option<*const c_void> {
+    // solo de la carpeta de Windows
+    let h = unsafe { LoadLibraryExW(ancho(dll).as_ptr(), std::ptr::null_mut(), 0x800) };
+    let p = if h.is_null() { std::ptr::null() } else { unsafe { GetProcAddress(h, format!("{n}\0").as_ptr()) } };
+    (!p.is_null()).then_some(p)
+}
+
 // ---- mensajes ----
 
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_GETMINMAXINFO: u32 = 0x0024;
+pub const WM_GETDLGCODE: u32 = 0x0087;
 pub const WM_PAINT: u32 = 0x000F;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_QUIT: u32 = 0x0012;
@@ -381,6 +407,8 @@ pub const WM_SETCURSOR: u32 = 0x0020;
 pub const WM_SETFONT: u32 = 0x0030;
 pub const EM_SETSEL: u32 = 0x00B1;
 pub const EM_LIMITTEXT: u32 = 0x00C5;
+pub const EM_REPLACESEL: u32 = 0x00C2;
+pub const WM_COPYDATA: u32 = 0x004A;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
 /// Ha cambiado lo escrito en un campo: viene en un `WM_COMMAND`.
@@ -457,6 +485,8 @@ pub const VK_F3: usize = 0x72;
 pub const VK_F4: usize = 0x73;
 pub const VK_F5: usize = 0x74;
 pub const VK_F6: usize = 0x75;
+pub const VK_F7: usize = 0x76;
+pub const VK_F8: usize = 0x77;
 pub const VK_F11: usize = 0x7A;
 pub const VK_F12: usize = 0x7B;
 pub const VK_OEM_PLUS: usize = 0xBB;

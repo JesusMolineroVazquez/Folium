@@ -13,6 +13,8 @@ pub struct Uno {
     /// La página que se estaba leyendo, y cuántas tiene. Cero si no se sabe: las primeras versiones no lo apuntaban.
     pub leyendo: usize,
     pub paginas: usize,
+    /// Cuánto se había ampliado, y qué parte del ancho quedaba a la izquierda. Nada si estaba ajustado a la ventana.
+    pub zoom: Option<(f64, f64)>,
 }
 pub struct Recientes {
     /// El último, primero.
@@ -36,7 +38,8 @@ pub fn escribe(n: &str, t: &str) {
 }
 
 impl Uno {
-    /// Página, parte y ruta, como hasta la 0.2.0; o página, parte, la que se leía, cuántas y ruta. Una ruta entera no es un número.
+    /// Página, parte y ruta, como hasta la 0.2.0; o página, parte, la que se leía, cuántas y ruta; y desde la 0.6.0, el zoom y el lado
+    /// antes de la ruta si no estaba ajustado. Una ruta entera no es un número.
     fn de(l: &str) -> Option<Uno> {
         let (pagina, l) = l.split_once('\t')?;
         let (parte, l) = l.split_once('\t')?;
@@ -47,18 +50,25 @@ impl Uno {
             Some((a.parse().ok()?, b.parse().ok()?, l))
         };
         let (leyendo, paginas, ruta) = mas().unwrap_or((pagina, 0, l));
-        (!ruta.is_empty()).then(|| Uno { ruta: ruta.into(), pagina, parte, leyendo, paginas })
+        let zoom = || {
+            let (z, l) = ruta.split_once('\t')?;
+            let (x, l) = l.split_once('\t')?;
+            Some(((z.parse().ok()?, x.parse().ok()?), l))
+        };
+        let (zoom, ruta) = zoom().map_or((None, ruta), |(z, l)| (Some(z), l));
+        (!ruta.is_empty()).then(|| Uno { ruta: ruta.into(), pagina, parte, leyendo, paginas, zoom })
     }
     fn linea(&self) -> String {
-        format!("{}\t{:.4}\t{}\t{}\t{}\n", self.pagina, self.parte, self.leyendo, self.paginas, self.ruta.display())
+        let zoom = self.zoom.map_or(String::new(), |(z, x)| format!("{z:.4}\t{x:.4}\t"));
+        format!("{}\t{:.4}\t{}\t{}\t{zoom}{}\n", self.pagina, self.parte, self.leyendo, self.paginas, self.ruta.display())
     }
 }
 impl Recientes {
     pub fn lee() -> Recientes {
         Recientes { v: lee("recientes.txt").lines().filter_map(Uno::de).collect() }
     }
-    pub fn donde(&self, r: &Path) -> Option<(usize, f64)> {
-        self.v.iter().find(|x| x.ruta == r).map(|x| (x.pagina, x.parte))
+    pub fn donde(&self, r: &Path) -> Option<(usize, f64, Option<(f64, f64)>)> {
+        self.v.iter().find(|x| x.ruta == r).map(|x| (x.pagina, x.parte, x.zoom))
     }
     pub fn apunta(&mut self, u: Uno) {
         self.v.retain(|x| x.ruta != u.ruta);
@@ -79,7 +89,7 @@ pub struct Ajustes {
     pub noche: bool,
     /// Se quiere ver el panel de la izquierda: con el índice, solo cuando lo haya.
     pub indice: bool,
-    /// Lo que hay puesto en él: 0, el índice; 1, las páginas, y 2, los marcadores.
+    /// Lo que hay puesto en él: 0, el índice; 1, las páginas; 2, los marcadores; 3, las notas, y 4, las capas.
     pub hoja: usize,
     /// Página a página, en vez de seguidas; de dos en dos, y con la primera aparte.
     pub de_una: bool,
@@ -90,7 +100,7 @@ impl Ajustes {
     pub fn lee() -> Ajustes {
         let t = lee("ajustes.txt");
         let si = |n: &str, d: bool| t.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('=')).map_or(d, |v| v.trim() == "1");
-        let hoja = t.lines().find_map(|l| l.strip_prefix("panel=")?.trim().parse().ok()).filter(|h| *h < 3).unwrap_or(0);
+        let hoja = t.lines().find_map(|l| l.strip_prefix("panel=")?.trim().parse().ok()).filter(|h| *h < 5).unwrap_or(0);
         Ajustes { noche: si("noche", false), indice: si("indice", true), hoja, de_una: si("de_una", false), doble: si("doble", false), portada: si("portada", false) }
     }
     pub fn guarda(&self) {
@@ -109,7 +119,9 @@ mod pruebas {
         let vieja = Uno::de("3\t0.2500\tC:\\a b\\c.pdf").unwrap();
         assert_eq!((vieja.pagina, vieja.parte, vieja.leyendo, vieja.paginas), (3, 0.25, 3, 0));
         assert_eq!(vieja.ruta, PathBuf::from("C:\\a b\\c.pdf"));
-        let u = Uno { ruta: "C:\\x.pdf".into(), pagina: 1, parte: 0.5, leyendo: 2, paginas: 9 };
+        let u = Uno { ruta: "C:\\x.pdf".into(), pagina: 1, parte: 0.5, leyendo: 2, paginas: 9, zoom: None };
+        assert_eq!(Uno::de(u.linea().trim_end()), Some(u.clone()));
+        let u = Uno { zoom: Some((2.5, -0.125)), ..u };
         assert_eq!(Uno::de(u.linea().trim_end()), Some(u));
         assert_eq!(Uno::de("roto"), None);
     }

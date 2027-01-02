@@ -21,7 +21,7 @@ pub use medidas::{medida, Escala};
 
 pub type Punto = [f32; 2];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clase {
     Resaltado,
     Subrayado,

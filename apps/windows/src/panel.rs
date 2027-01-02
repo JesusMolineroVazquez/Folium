@@ -1,6 +1,7 @@
 //! El índice del documento, a la izquierda de la ventana: un árbol de los de Windows.
 use crate::api::*;
 use crate::app::{con, va_a_entrada};
+use crate::idioma::t;
 use crate::ordenes::tecla;
 use folium_core::indice::Entrada;
 use std::ptr::{null, null_mut};
@@ -52,7 +53,7 @@ impl Panel {
             InitCommonControlsEx(&INITCOMMONCONTROLSEX { tam: 8, que: 2 });
             // botones para desplegar, sin líneas, y la fila entera marcada aunque no tenga el foco
             let est = 0x40000000 | 0x1 | 0x4 | 0x20 | 0x1000;
-            self.v = CreateWindowExW(0, ancho("SysTreeView32").as_ptr(), ancho("Índice").as_ptr(), est, 0, 0, 10, 10, padre, 20 as H, GetModuleHandleW(null()), null_mut());
+            self.v = CreateWindowExW(0, ancho("SysTreeView32").as_ptr(), ancho(t("Índice")).as_ptr(), est, 0, 0, 10, 10, padre, 20 as H, GetModuleHandleW(null()), null_mut());
             DE_ANTES.store(SetWindowLongPtrW(self.v, -4, proc_ as *const () as isize), Ordering::Relaxed);
         }
     }

@@ -212,3 +212,27 @@ fn lista_de_notas() {
     assert!(n.al_dia() && n.filas().len() == 1);
     let _ = std::fs::remove_file(&f);
 }
+
+/// Unas páginas de un documento y una foto, en un fichero nuevo.
+#[test]
+fn paginas_sueltas() {
+    use folium_visor::paginas::{escribe_en, se_pierde, Suelta};
+    // de una foto solo hace falta la cabecera: 40 por 30, en gris
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 30, 0, 40, 1, 1, 0x11, 0, 0xFF, 0xD9];
+    let l = Arc::new(Libro::de_foto(jpeg.to_vec()).unwrap());
+    assert_eq!(l.paginas(), 1);
+    assert!(Libro::de_foto(b"no es una foto".to_vec()).is_none());
+    let v: Vec<Suelta> = (0..3).map(|giro| Suelta { libro: l.clone(), pagina: 0, giro }).collect();
+    assert_eq!(se_pierde(&v), (false, false));
+    let r = std::env::temp_dir().join(format!("folium-sueltas-{}.pdf", std::process::id()));
+    let van = std::sync::atomic::AtomicUsize::new(0);
+    escribe_en(&v, &r, &|_| van.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 9).unwrap();
+    let n = Libro::abrir(&r, "").unwrap();
+    assert_eq!((n.paginas(), van.into_inner()), (3, 3));
+    let (a, b) = (n.medidas(0), n.medidas(1));
+    assert!((a.0 - b.1).abs() < 0.01 && (a.1 - b.0).abs() < 0.01);
+    // dejarlo a medias no estropea lo que había
+    assert!(escribe_en(&v[..1], &r, &|_| false).is_err());
+    assert_eq!(Libro::abrir(&r, "").unwrap().paginas(), 3);
+    let _ = std::fs::remove_file(r);
+}

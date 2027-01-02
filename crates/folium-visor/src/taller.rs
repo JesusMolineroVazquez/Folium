@@ -3,7 +3,7 @@ use crate::libro::Libro;
 use crate::mira::Mira;
 use folium_core::hoja::Formato;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Lado de una tesela, en píxeles.
@@ -47,12 +47,22 @@ struct Estado {
     turno: u64,
     fin: bool,
 }
+impl Estado {
+    /// Suelta las que hace más que no se usan, hasta que quepan.
+    fn recoge(&mut self, tope: usize) {
+        while self.bytes > tope && self.hechas.len() > 1 {
+            let v = *self.hechas.iter().min_by_key(|x| x.1 .1).unwrap().0;
+            let t = self.hechas.remove(&v).unwrap();
+            self.bytes -= t.0.px.len();
+        }
+    }
+}
 struct Comun {
     libro: Arc<Libro>,
     e: Mutex<Estado>,
     hay: Condvar,
     cancela: AtomicBool,
-    tope: usize,
+    tope: AtomicUsize,
     avisa: Box<dyn Fn() + Send + Sync>,
 }
 pub struct Taller {
@@ -67,7 +77,7 @@ impl Taller {
             e: Mutex::new(Estado { pedidos: vec![], minis: vec![], haciendo: None, en_pequeno: false, hechas: HashMap::new(), bytes: 0, turno: 0, fin: false }),
             hay: Condvar::new(),
             cancela: AtomicBool::new(false),
-            tope,
+            tope: AtomicUsize::new(tope),
             avisa,
         });
         let d = c.clone();
@@ -97,6 +107,11 @@ impl Taller {
             self.c.cancela.store(true, Ordering::Relaxed);
         }
         self.c.hay.notify_one();
+    }
+    /// Cambia lo que pueden ocupar.
+    pub fn pon_tope(&self, tope: usize) {
+        self.c.tope.store(tope, Ordering::Relaxed);
+        self.c.e.lock().unwrap().recoge(tope);
     }
     pub fn toma(&self, k: &Clave) -> Option<Arc<Tesela>> {
         let mut e = self.c.e.lock().unwrap();
@@ -172,11 +187,7 @@ fn trabaja(c: &Comun) {
             e.bytes -= t.0.px.len();
         }
         // fuera las que hace más que no se usan
-        while e.bytes > c.tope && e.hechas.len() > 1 {
-            let v = *e.hechas.iter().min_by_key(|x| x.1 .1).unwrap().0;
-            let t = e.hechas.remove(&v).unwrap();
-            e.bytes -= t.0.px.len();
-        }
+        e.recoge(c.tope.load(Ordering::Relaxed));
         drop(e);
         (c.avisa)();
     }
